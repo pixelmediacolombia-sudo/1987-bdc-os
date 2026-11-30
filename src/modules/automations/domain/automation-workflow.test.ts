@@ -196,6 +196,24 @@ test("accepts conversation assignment only for conversation events and valid dea
   assert.deepEqual(validateAutomationWorkflowDefinition(unassign), []);
 });
 
+test("accepts conversation read-state actions only for conversation events and boolean status", () => {
+  const definition = validDefinition();
+  const trigger = definition.nodes.find((node) => node.type === "trigger.event")!;
+  const actionId = randomUUID();
+  const completeEnd = definition.nodes.find((node) => node.type === "flow.end" && node.config.outcome === "complete")!;
+  definition.nodes = [trigger, { id: actionId, type: "conversation.update_read_status", position: { x: 430, y: 100 }, config: { isRead: true } }, completeEnd];
+  definition.edges = [
+    { id: randomUUID(), source: trigger.id, sourcePort: "next", target: actionId, targetPort: "in" },
+    { id: randomUUID(), source: actionId, sourcePort: "next", target: completeEnd.id, targetPort: "in" },
+  ];
+  definition.nodes = definition.nodes.map((node) => node.type === "trigger.event" ? { ...node, config: { eventType: "conversation.assigned" } } : node);
+  assert.deepEqual(validateAutomationWorkflowDefinition(definition), []);
+  const invalidTrigger = { ...definition, nodes: definition.nodes.map((node) => node.type === "trigger.event" ? { ...node, config: { eventType: "message.received" } } : node) };
+  assert.ok(validateAutomationWorkflowDefinition(invalidTrigger).some((issue) => issue.code === "invalid_node" && issue.nodeId === actionId));
+  const invalidStatus = { ...definition, nodes: definition.nodes.map((node) => node.id === actionId ? { ...node, config: { isRead: "yes" } } : node) };
+  assert.ok(validateAutomationWorkflowDefinition(invalidStatus).some((issue) => issue.code === "invalid_node" && issue.nodeId === actionId));
+});
+
 test("accepts opportunity assignment only for opportunity events and valid dealer user IDs", () => {
   const definition = validDefinition();
   const trigger = definition.nodes.find((node) => node.type === "trigger.event")!;

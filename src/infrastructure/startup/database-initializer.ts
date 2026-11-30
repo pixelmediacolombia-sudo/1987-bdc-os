@@ -16,6 +16,7 @@ import { bootstrapLocalAdmin } from "@/features/identity/infrastructure/persiste
 import { ensureMetaMessagingTables } from "@/features/meta/infrastructure/persistence/postgres/meta-messaging.migration";
 import { ensureOpportunitiesTable } from "@/features/opportunities/infrastructure/persistence/postgres/opportunities.migration";
 import { ensureAppointmentsTables } from "@/features/appointments/infrastructure/persistence/postgres/appointments.migration";
+import { ensureTasksTable } from "@/features/tasks/infrastructure/persistence/postgres/tasks.migration";
 import { ensureRuntimeRolePrivileges } from "@/infrastructure/database/runtime-role.migration";
 import { ensureAutomationEventOutbox } from "@/modules/automations/infrastructure/persistence/postgres/automation-event-outbox.migration";
 import { ensureAutomationWorkflows } from "@/modules/automations/infrastructure/persistence/postgres/automation-workflows.migration";
@@ -29,6 +30,7 @@ export async function initializeDatabase(pool: Pool): Promise<void> {
   await ensureAdminAuditTable(pool);
   await ensureOpportunitiesTable(pool);
   await ensureAppointmentsTables(pool);
+  await ensureTasksTable(pool);
   await ensureAutomationEventOutbox(pool);
   await ensureAutomationWorkflows(pool);
   await ensureAutomationEngine(pool);

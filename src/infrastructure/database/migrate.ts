@@ -15,6 +15,7 @@ import { ensureAdminAuditTable } from "@/features/identity/infrastructure/persis
 import { ensureTenantRowLevelSecurity } from "@/features/identity/infrastructure/persistence/postgres/tenant-rls.migration";
 import { ensureOpportunitiesTable } from "@/features/opportunities/infrastructure/persistence/postgres/opportunities.migration";
 import { ensureAppointmentsTables } from "@/features/appointments/infrastructure/persistence/postgres/appointments.migration";
+import { ensureTasksTable } from "@/features/tasks/infrastructure/persistence/postgres/tasks.migration";
 import { ensureAutomationEventOutbox } from "@/modules/automations/infrastructure/persistence/postgres/automation-event-outbox.migration";
 import { ensureAutomationWorkflows } from "@/modules/automations/infrastructure/persistence/postgres/automation-workflows.migration";
 import { ensureAutomationEngine } from "@/modules/automations/infrastructure/persistence/postgres/automation-engine.migration";
@@ -30,6 +31,7 @@ async function main(): Promise<void> {
     await ensureAdminAuditTable(pool);
     await ensureOpportunitiesTable(pool);
     await ensureAppointmentsTables(pool);
+    await ensureTasksTable(pool);
     await ensureAutomationEventOutbox(pool);
     await ensureAutomationWorkflows(pool);
     await ensureAutomationEngine(pool);

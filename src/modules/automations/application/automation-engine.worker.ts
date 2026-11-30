@@ -142,8 +142,12 @@ export class AutomationEngineWorker {
                   ? await executeAppointmentStatusNode(client, run.tenant_id, run.id, event, definition, node)
                 : node.type === "conversation.assign"
                 ? await executeConversationAssignmentNode(client, run.tenant_id, run.id, event, definition, node)
+                : node.type === "conversation.update_read_status"
+                  ? await executeConversationReadStatusNode(client, run.tenant_id, run.id, event, definition, node)
+                : node.type === "task.create"
+                  ? await executeCreateTaskNode(client, run.tenant_id, run.id, event, definition, node)
               : executeControlNode(event, definition, node);
-        const stepInput = { eventId: event.eventId, eventType: event.type, nodeId: node.id, ...(node.type === "opportunity.update_stage" ? { stage: node.config.stage } : {}), ...(node.type === "appointment.update_status" ? { status: node.config.status } : {}), ...(node.type === "contact.manage_tag" ? node.config : {}), ...(node.type === "contact.update_field" ? { field: node.config.field } : {}), ...(node.type === "conversation.assign" || node.type === "opportunity.assign" ? { assignedUserId: node.config.assignedUserId } : {}) };
+        const stepInput = { eventId: event.eventId, eventType: event.type, nodeId: node.id, ...(node.type === "opportunity.update_stage" ? { stage: node.config.stage } : {}), ...(node.type === "appointment.update_status" ? { status: node.config.status } : {}), ...(node.type === "contact.manage_tag" ? node.config : {}), ...(node.type === "contact.update_field" ? { field: node.config.field } : {}), ...(node.type === "conversation.assign" || node.type === "opportunity.assign" ? { assignedUserId: node.config.assignedUserId } : {}), ...(node.type === "conversation.update_read_status" ? { isRead: node.config.isRead } : {}), ...(node.type === "task.create" ? { title: node.config.title, assignedUserId: node.config.assignedUserId, dueInHours: node.config.dueInHours } : {}) };
         await client.query(
           `INSERT INTO public.automation_run_steps (tenant_id,run_id,node_id,node_type,status,attempts,input_snapshot,output_snapshot,started_at,finished_at)
            VALUES ($1::uuid,$2::uuid,$3::uuid,$4,'succeeded',1,$5::jsonb,$6::jsonb,now(),now())
@@ -217,7 +221,7 @@ function workflowDefinition(value: unknown): AutomationWorkflowDefinition {
   return value as AutomationWorkflowDefinition;
 }
 
-function executeControlNode(event: AutomationEvent, definition: AutomationWorkflowDefinition, node: Exclude<AutomationWorkflowNode, { type: "opportunity.update_stage" | "opportunity.assign" | "appointment.update_status" | "contact.manage_tag" | "contact.update_field" | "conversation.assign" }>): { nextNodeId?: string; finished: boolean; waitSeconds?: number; output: Record<string, unknown> } {
+function executeControlNode(event: AutomationEvent, definition: AutomationWorkflowDefinition, node: Exclude<AutomationWorkflowNode, { type: "opportunity.update_stage" | "opportunity.assign" | "appointment.update_status" | "contact.manage_tag" | "contact.update_field" | "conversation.assign" | "conversation.update_read_status" | "task.create" }>): { nextNodeId?: string; finished: boolean; waitSeconds?: number; output: Record<string, unknown> } {
   if (node.type === "trigger.event") {
     if (node.config.eventType !== event.type) throw new Error("El trigger no coincide con el evento de entrada.");
     return { nextNodeId: findAutomationNextNode(definition, node.id, "next"), finished: false, output: { acceptedEventId: event.eventId } };
@@ -438,6 +442,71 @@ async function executeConversationAssignmentNode(
     finished: false,
     output: { conversationId: event.entity.id, assignedUserId: node.config.assignedUserId, changed },
   };
+}
+
+async function executeConversationReadStatusNode(
+  client: PoolClient, tenantId: string, runId: string, event: AutomationEvent, definition: AutomationWorkflowDefinition,
+  node: Extract<AutomationWorkflowNode, { type: "conversation.update_read_status" }>,
+): Promise<{ nextNodeId?: string; finished: false; waitSeconds?: undefined; output: Record<string, unknown> }> {
+  if (event.entity.type !== "conversation") throw new Error("El nodo requiere un evento de conversación.");
+  const conversation = await client.query<{ is_read: boolean }>("SELECT read_at IS NOT NULL AS is_read FROM public.conversations WHERE tenant_id=$1::uuid AND id=$2::uuid FOR UPDATE", [tenantId, event.entity.id]);
+  const current = conversation.rows[0];
+  if (!current) throw new Error("No encontramos la conversación dentro del dealer del workflow.");
+  const changed = current.is_read !== node.config.isRead;
+  if (changed) {
+    await client.query("SELECT set_config('app.automation_origin','system',true)");
+    await client.query("UPDATE public.conversations SET read_at=CASE WHEN $3::boolean THEN COALESCE(read_at,now()) ELSE NULL END WHERE tenant_id=$1::uuid AND id=$2::uuid AND (read_at IS NOT NULL) IS DISTINCT FROM $3::boolean", [tenantId, event.entity.id, node.config.isRead]);
+    const dealer = await client.query<{ dealer_name: string }>("SELECT dealer_name FROM public.tenants WHERE dealer_id=$1::uuid", [tenantId]);
+    await client.query("INSERT INTO public.admin_audit_events (actor_user_id,actor_email,actor_name,target_tenant_id,dealer_name,category,action,outcome,summary,reference_id,entity_id) VALUES (NULL,'automation@system.local','Automatización BDC OS',$1::uuid,$2,'contacts','conversation.read_status_updated_by_automation','success',$3,$4,$5)", [tenantId, dealer.rows[0]?.dealer_name ?? null, node.config.isRead ? "La automatización marcó la conversación como leída." : "La automatización marcó la conversación como no leída.", "automation:" + runId + ":" + node.id, event.entity.id]);
+  }
+  return { nextNodeId: findAutomationNextNode(definition, node.id, "next"), finished: false, output: { conversationId: event.entity.id, previousIsRead: current.is_read, isRead: node.config.isRead, changed } };
+}
+async function executeCreateTaskNode(
+  client: PoolClient, tenantId: string, runId: string, event: AutomationEvent, definition: AutomationWorkflowDefinition,
+  node: Extract<AutomationWorkflowNode, { type: "task.create" }>,
+): Promise<{ nextNodeId?: string; finished: false; waitSeconds?: undefined; output: Record<string, unknown> }> {
+  const entityType = event.entity.type;
+  if (!["contact","conversation","opportunity","appointment"].includes(entityType)) throw new Error("El evento no tiene una entidad compatible para crear una tarea.");
+  if (node.config.assignedUserId) {
+    const member = await client.query(
+      "SELECT 1 FROM public.user_tenant_memberships m JOIN public.app_users u ON u.id=m.user_id WHERE m.tenant_id=$1::uuid AND m.user_id=$2::uuid AND u.account_type='user' AND u.status='active'",
+      [tenantId,node.config.assignedUserId],
+    );
+    if (!member.rowCount) throw new Error("El responsable debe ser un usuario activo del dealer del workflow.");
+  }
+  let contactId: string | null = null;
+  if (entityType === "contact") {
+    const contact = await client.query("SELECT id FROM public.contacts WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantId,event.entity.id]);
+    if (!contact.rowCount) throw new Error("No encontramos el contacto dentro del dealer del workflow.");
+    contactId = event.entity.id;
+  } else {
+    const relation = entityType === "conversation" ? "public.conversations" : entityType === "opportunity" ? "public.opportunities" : "public.appointments";
+    const linked = await client.query<{ contact_id: string | null }>("SELECT contact_id::text AS contact_id FROM " + relation + " WHERE tenant_id=$1::uuid AND id=$2::uuid FOR UPDATE",[tenantId,event.entity.id]);
+    if (!linked.rows[0]) throw new Error("No encontramos el registro del evento dentro del dealer del workflow.");
+    contactId = linked.rows[0].contact_id;
+  }
+  const referenceId = "automation:" + runId + ":" + node.id;
+  const inserted = await client.query<{ id: string; due_at: Date | string }>(
+    `INSERT INTO public.crm_tasks (tenant_id,contact_id,source_entity_type,source_entity_id,title,description,assigned_user_id,due_at,automation_reference_id)
+     VALUES ($1::uuid,$2::uuid,$3,$4::uuid,$5,$6,$7::uuid,now()+make_interval(hours=>$8::integer),$9)
+     ON CONFLICT (tenant_id,automation_reference_id) WHERE automation_reference_id IS NOT NULL DO NOTHING
+     RETURNING id::text AS id,due_at`,
+    [tenantId,contactId,entityType,event.entity.id,node.config.title.trim(),node.config.description?.trim() || null,node.config.assignedUserId,node.config.dueInHours,referenceId],
+  );
+  const created = inserted.rows[0];
+  const task = created ?? (await client.query<{ id: string; due_at: Date | string }>(
+    "SELECT id::text AS id,due_at FROM public.crm_tasks WHERE tenant_id=$1::uuid AND automation_reference_id=$2",
+    [tenantId,referenceId],
+  )).rows[0];
+  if (!task) throw new Error("No pudimos recuperar la tarea creada por esta ejecución.");
+  if (created) {
+    const dealer = await client.query<{ dealer_name: string }>("SELECT dealer_name FROM public.tenants WHERE dealer_id=$1::uuid",[tenantId]);
+    await client.query(
+      "INSERT INTO public.admin_audit_events (actor_user_id,actor_email,actor_name,target_tenant_id,dealer_name,category,action,outcome,summary,reference_id,entity_id) VALUES (NULL,'automation@system.local','Automatización BDC OS',$1::uuid,$2,'tasks','task.created_by_automation','success',$3,$4,$5)",
+      [tenantId,dealer.rows[0]?.dealer_name ?? null,"La automatización creó la tarea " + node.config.title.trim() + ".",referenceId,task.id],
+    );
+  }
+  return { nextNodeId: findAutomationNextNode(definition,node.id,"next"),finished:false,output:{ taskId:task.id,contactId,sourceEntityType:entityType,sourceEntityId:event.entity.id,dueAt:new Date(task.due_at).toISOString(),created:Boolean(created) } };
 }
 
 async function executeOpportunityAssignmentNode(

@@ -16,6 +16,7 @@ import { ensureOpportunitiesTable } from "@/features/opportunities/infrastructur
 import { ensureWebhookTables } from "@/modules/webhooks/infrastructure/persistence/postgres/webhooks.migration";
 import { ensureConversationWorkflowColumns } from "@/features/contacts/infrastructure/persistence/postgres/conversation-workflow.migration";
 import { ensureAppointmentsTables } from "@/features/appointments/infrastructure/persistence/postgres/appointments.migration";
+import { ensureTasksTable } from "@/features/tasks/infrastructure/persistence/postgres/tasks.migration";
 
 const enabled = process.env.AUTOMATION_WORKFLOWS_E2E === "1" && Boolean(process.env.DATABASE_URL);
 test("local automation workflow drafts persist revisions and remain dealer-scoped", { skip: !enabled }, async () => {
@@ -23,7 +24,7 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
   const pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl });
   const apiPool = new Pool({ connectionString: process.env.RUNTIME_DATABASE_URL ?? process.env.DATABASE_URL, ssl, ...(process.env.RUNTIME_DATABASE_URL ? {} : { options: "-c role=bdc" }) });
   const migrationPool = new Pool({ connectionString: process.env.DATABASE_MIGRATION_URL ?? process.env.DATABASE_URL, ssl });
-  await ensureAdminAuditTable(migrationPool); await ensureWebhookTables(migrationPool); await ensureConversationWorkflowColumns(migrationPool); await ensureOpportunitiesTable(migrationPool); await ensureAppointmentsTables(migrationPool); await ensureAutomationWorkflows(migrationPool); await ensureAutomationEventOutbox(migrationPool); await ensureAutomationEngine(migrationPool); await ensureTenantRowLevelSecurity(migrationPool); await ensureRuntimeRolePrivileges(migrationPool); await migrationPool.end();
+  await ensureAdminAuditTable(migrationPool); await ensureWebhookTables(migrationPool); await ensureConversationWorkflowColumns(migrationPool); await ensureOpportunitiesTable(migrationPool); await ensureAppointmentsTables(migrationPool); await ensureTasksTable(migrationPool); await ensureAutomationWorkflows(migrationPool); await ensureAutomationEventOutbox(migrationPool); await ensureAutomationEngine(migrationPool); await ensureTenantRowLevelSecurity(migrationPool); await ensureRuntimeRolePrivileges(migrationPool); await migrationPool.end();
   const fixture = await pool.connect();
   const tenantIds = [randomUUID(), randomUUID()]; const userIds: string[] = [];
   const tokens = tenantIds.map(() => randomBytes(32).toString("base64url")); const hashes = tokens.map((token) => createHash("sha256").update(token).digest("hex"));
@@ -40,7 +41,7 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
       await fixture.query("INSERT INTO public.app_sessions (user_id,token_hash,expires_at) VALUES ($1,$2,now()+interval '15 minutes')", [userIds[i], hashes[i]]);
     }
     server = app.listen(0, "127.0.0.1"); await once(server, "listening"); const address = server.address(); assert.ok(address && typeof address !== "string"); const port = address.port;
-    const create = await request(port, tokens[0]!, "/auth/automation/workflows", { method: "POST", body: JSON.stringify({ dealerId: tenantIds[0], name: "New message follow-up" }) }); assert.equal(create.status, 201);
+    const create = await request(port, tokens[0]!, "/auth/automation/workflows", { method: "POST", body: JSON.stringify({ dealerId: tenantIds[0], name: "New message follow-up" }) }); assert.equal(create.status, 201, await create.clone().text());
     const created = await create.json() as { workflow: { id: string; draft: { revision: number; definition: { name: string }; }; published: unknown }; validationIssues: Array<{ code: string }> };
     assert.equal(created.workflow.draft.revision, 1); assert.equal(created.workflow.published, null); assert.ok(created.validationIssues.some((issue) => issue.code === "missing_trigger"));
     const draft = { schemaVersion: 1, name: "New message follow-up", nodes: [], edges: [] };
@@ -52,6 +53,33 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
     const list = await request(port, tokens[0]!, `/auth/automation/workflows?dealerId=${tenantIds[0]}`); assert.equal(list.status, 200);
     const listBody = await list.json() as { workflows: Array<{ id: string; draftRevision: number; publishedRevision: number | null }> };
     assert.deepEqual(listBody.workflows.map((item) => [item.id, item.draftRevision, item.publishedRevision]), [[created.workflow.id, 2, null]]);
+
+    const switchCreate = await request(port, tokens[0]!, "/auth/automation/workflows", { method: "POST", body: JSON.stringify({ dealerId: tenantIds[0], name: "Switch control-node publish" }) });
+    assert.equal(switchCreate.status, 201);
+    const switchCreated = await switchCreate.json() as { workflow: { id: string } };
+    const switchTriggerId = randomUUID(); const switchId = randomUUID(); const switchTagId = randomUUID();
+    const manualCaseId = randomUUID(); const importCaseId = randomUUID(); const manualEndId = randomUUID(); const importEndId = randomUUID(); const defaultEndId = randomUUID();
+    const switchDefinition = { schemaVersion: 1, name: "Switch control-node publish", nodes: [
+      { id: switchTriggerId, type: "trigger.event", position: { x: 0, y: 0 }, config: { eventType: "contact.updated" } },
+      { id: switchId, type: "condition.switch", position: { x: 300, y: 0 }, config: { field: "contact.source", cases: [{ id: manualCaseId, value: "manual" }, { id: importCaseId, value: "import" }] } },
+      { id: switchTagId, type: "contact.update_field", position: { x: 600, y: 0 }, config: { field: "preferredLanguage", value: "en" } },
+      { id: manualEndId, type: "flow.end", position: { x: 900, y: 0 }, config: { outcome: "complete" } },
+      { id: importEndId, type: "flow.end", position: { x: 900, y: 180 }, config: { outcome: "complete" } },
+      { id: defaultEndId, type: "flow.end", position: { x: 900, y: 360 }, config: { outcome: "complete" } },
+    ], edges: [
+      { id: randomUUID(), source: switchTriggerId, sourcePort: "next", target: switchId, targetPort: "in" },
+      { id: randomUUID(), source: switchId, sourcePort: "case:" + manualCaseId, target: switchTagId, targetPort: "in" },
+      { id: randomUUID(), source: switchTagId, sourcePort: "next", target: manualEndId, targetPort: "in" },
+      { id: randomUUID(), source: switchId, sourcePort: "case:" + importCaseId, target: importEndId, targetPort: "in" },
+      { id: randomUUID(), source: switchId, sourcePort: "default", target: defaultEndId, targetPort: "in" },
+    ] };
+    const switchDraft = await request(port, tokens[0]!, "/auth/automation/workflows/" + switchCreated.workflow.id + "/draft?dealerId=" + tenantIds[0], { method: "PUT", body: JSON.stringify({ dealerId: tenantIds[0], name: switchDefinition.name, definition: switchDefinition, expectedRevision: 1 }) });
+    assert.equal(switchDraft.status, 200, "Switch with complete case/default routes and a CRM action saves");
+    const switchPublish = await request(port, tokens[0]!, "/auth/automation/workflows/" + switchCreated.workflow.id + "/publish", { method: "POST", body: JSON.stringify({ dealerId: tenantIds[0], expectedRevision: 2 }) });
+    assert.equal(switchPublish.status, 200, "condition.switch is recognized as a control node when publishing: " + await switchPublish.clone().text());
+    const switchPublishedBody = await switchPublish.json() as { workflow: { published: { revision: number; definition: { nodes: Array<{ type: string }> } } } };
+    assert.equal(switchPublishedBody.workflow.published.revision, 2);
+    assert.ok(switchPublishedBody.workflow.published.definition.nodes.some((node) => node.type === "condition.switch"));
 
     const triggerId = randomUUID(); const actionId = randomUUID(); const endId = randomUUID(); const opportunityId = randomUUID();
     const executableDefinition = { schemaVersion: 1, name: "Oportunidad nueva a en proceso", nodes: [
@@ -97,6 +125,8 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
     await fixture.query("BEGIN"); await fixture.query("SET LOCAL ROLE bdc"); await fixture.query("SELECT set_config('app.tenant_id',$1,true)", [tenantIds[0]]);
     await fixture.query("INSERT INTO public.opportunities (id,tenant_id,title,contact_name,amount_cents,stage) VALUES ($1::uuid,$2::uuid,'CRM-05 transient retry','Lead retry',125000,'new')", [retryOpportunityId, tenantIds[0]]);
     await fixture.query("COMMIT");
+
+
     await fixture.query("CREATE SEQUENCE IF NOT EXISTS public.crm05f_retry_fault_seq");
     await fixture.query("GRANT USAGE, SELECT ON SEQUENCE public.crm05f_retry_fault_seq TO bdc");
     await fixture.query("CREATE OR REPLACE FUNCTION public.crm05f_retry_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.id::text=TG_ARGV[0] AND current_setting('app.automation_origin',true)='system' AND nextval('public.crm05f_retry_fault_seq')=1 THEN RAISE EXCEPTION 'CRM-05-F transient test failure'; END IF; RETURN NEW; END $$");
@@ -504,7 +534,7 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
       [foreignOpportunityId, tenantIds[1]],
     );
     await fixture.query(
-      "INSERT INTO public.conversations (id,tenant_id,contact_id,provider_conversation_id,channel,state) VALUES ($1::uuid,$2::uuid,$3::uuid,$4,'messenger','open')",
+      "INSERT INTO public.conversations (id,tenant_id,contact_id,provider_conversation_id,channel,state,read_at) VALUES ($1::uuid,$2::uuid,$3::uuid,$4,'messenger','open',NULL)",
       [foreignConversationId, tenantIds[1], foreignContactId, `crm05f:${randomUUID()}`],
     );
     await fixture.query("COMMIT");
@@ -624,6 +654,12 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
       verifyUnchanged: async () => assert.equal((await fixture.query<{ assigned_user_id: string | null }>("SELECT assigned_user_id::text FROM public.conversations WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantIds[1], foreignConversationId])).rows[0]?.assigned_user_id, null),
     });
 
+    await assertForeignEntityActionRejected({
+      name: "Foreign conversation read-state guard", eventType: "conversation.assigned", entityType: "conversation", entityId: foreignConversationId,
+      payload: { contactId: foreignContactId, previousAssigneeId: null, assigneeId: null }, actionType: "conversation.update_read_status", config: { isRead: true },
+      verifyUnchanged: async () => assert.equal((await fixture.query<{ is_read: boolean }>("SELECT read_at IS NOT NULL AS is_read FROM public.conversations WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantIds[1], foreignConversationId])).rows[0]?.is_read, false),
+    });
+
     await fixture.query("CREATE SEQUENCE IF NOT EXISTS public.crm05f_retry_fault_seq");
     await fixture.query("GRANT USAGE, SELECT ON SEQUENCE public.crm05f_retry_fault_seq TO bdc");
     await fixture.query("CREATE OR REPLACE FUNCTION public.crm05f_retry_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.id::text=TG_ARGV[0] AND current_setting('app.automation_origin',true)='system' AND nextval('public.crm05f_retry_fault_seq')=1 THEN RAISE EXCEPTION 'CRM-05-F transient test failure'; END IF; RETURN NEW; END $$");
@@ -739,6 +775,14 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
         verifyBefore: async () => assert.equal((await fixture.query<{ assigned_user_id: string | null }>("SELECT assigned_user_id::text FROM public.conversations WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantIds[0], conversationId])).rows[0]?.assigned_user_id, userIds[0]),
         verifyAfter: async () => assert.equal((await fixture.query<{ assigned_user_id: string | null }>("SELECT assigned_user_id::text FROM public.conversations WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantIds[0], conversationId])).rows[0]?.assigned_user_id, null),
       });
+      await fixture.query("UPDATE public.conversations SET read_at=now() WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantIds[0], conversationId]);
+      await assertTransientActionRetry({
+        name: "Transient conversation read-state retry", eventType: "conversation.assigned", entityType: "conversation", entityId: conversationId,
+        payload: { contactId, previousAssigneeId: null, assigneeId: userIds[0] }, actionType: "conversation.update_read_status", config: { isRead: false },
+        table: "conversations", auditAction: "conversation.read_status_updated_by_automation",
+        verifyBefore: async () => assert.equal((await fixture.query<{ is_read: boolean }>("SELECT read_at IS NOT NULL AS is_read FROM public.conversations WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantIds[0], conversationId])).rows[0]?.is_read, true),
+        verifyAfter: async () => assert.equal((await fixture.query<{ is_read: boolean }>("SELECT read_at IS NOT NULL AS is_read FROM public.conversations WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantIds[0], conversationId])).rows[0]?.is_read, false),
+      });
       await assertTransientActionRetry({
         name: "Transient appointment status retry", eventType: "appointment.status_changed", entityType: "appointment", entityId: appointmentId,
         payload: { previousStatus: "scheduled", status: "confirmed" }, actionType: "appointment.update_status", config: { status: "no_show" },
@@ -754,6 +798,59 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
       await fixture.query("DROP FUNCTION IF EXISTS public.crm05f_retry_fault()");
       await fixture.query("DROP SEQUENCE IF EXISTS public.crm05f_retry_fault_seq");
     }
+    const taskTriggerId = randomUUID(); const taskActionId = randomUUID(); const taskEndId = randomUUID(); const taskEventId = randomUUID();
+    const taskDefinition = { schemaVersion: 1, name: "CRM-05-F crear tarea", nodes: [
+      { id: taskTriggerId, type: "trigger.event", position: { x: 0, y: 0 }, config: { eventType: "contact.created" } },
+      { id: taskActionId, type: "task.create", position: { x: 300, y: 0 }, config: { title: "Llamar para seguimiento", description: "Confirmar recepción", assignedUserId: userIds[0], dueInHours: 48 } },
+      { id: taskEndId, type: "flow.end", position: { x: 600, y: 0 }, config: { outcome: "complete" } },
+    ], edges: [
+      { id: randomUUID(), source: taskTriggerId, sourcePort: "next", target: taskActionId, targetPort: "in" },
+      { id: randomUUID(), source: taskActionId, sourcePort: "next", target: taskEndId, targetPort: "in" },
+    ] };
+    const saveTaskDraft = await request(port, tokens[0]!, "/auth/automation/workflows/" + created.workflow.id + "/draft?dealerId=" + tenantIds[0], {
+      method: "PUT", body: JSON.stringify({ dealerId: tenantIds[0], name: taskDefinition.name, definition: taskDefinition, expectedRevision: workflowRevision }),
+    });
+    assert.equal(saveTaskDraft.status, 200, "task.create draft validates and saves"); workflowRevision += 1;
+    const publishTask = await request(port, tokens[0]!, "/auth/automation/workflows/" + created.workflow.id + "/publish", {
+      method: "POST", body: JSON.stringify({ dealerId: tenantIds[0], expectedRevision: workflowRevision }),
+    });
+    assert.equal(publishTask.status, 200, "task.create is a publishable CRM action");
+    await fixture.query("BEGIN"); await fixture.query("SET LOCAL ROLE bdc"); await fixture.query("SELECT set_config('app.tenant_id',$1,true)", [tenantIds[0]]);
+    await fixture.query(
+      "INSERT INTO public.automation_event_outbox (id,tenant_id,event_type,origin,actor_type,actor_id,entity_type,entity_id,payload) VALUES ($1::uuid,$2::uuid,'contact.created','crm','user','crm05f-task-e2e','contact',$3::uuid,'{\"source\":\"manual\"}'::jsonb)",
+      [taskEventId, tenantIds[0], contactId],
+    );
+    await fixture.query("COMMIT");
+    const taskWorker = new AutomationEngineWorker(apiPool, 20); await taskWorker.start();
+    let taskRun: { id: string; status: string; step_status: string | null; task_id: string | null } | undefined;
+    try {
+      for (let attempt = 0; attempt < 100; attempt++) {
+        taskRun = (await fixture.query<{ id: string; status: string; step_status: string | null; task_id: string | null }>(
+          "SELECT r.id::text AS id,r.status,s.status AS step_status,s.output_snapshot->>'taskId' AS task_id FROM public.automation_runs r JOIN public.automation_event_outbox e ON e.tenant_id=r.tenant_id AND e.id=r.event_id LEFT JOIN public.automation_run_steps s ON s.tenant_id=r.tenant_id AND s.run_id=r.id AND s.node_id=$3::uuid WHERE r.tenant_id=$1::uuid AND r.workflow_id=$2::uuid AND e.id=$4::uuid",
+          [tenantIds[0], created.workflow.id, taskActionId, taskEventId],
+        )).rows[0];
+        if (taskRun?.status === "succeeded") break;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    } finally { await taskWorker.stop(); }
+    assert.equal(taskRun?.status, "succeeded", "task.create completes its automation run");
+    assert.equal(taskRun?.step_status, "succeeded"); assert.ok(taskRun?.task_id);
+    const taskRow = await fixture.query<{ tenant_id: string; contact_id: string; title: string; description: string; status: string; assigned_user_id: string; due_at: Date }>(
+      "SELECT tenant_id::text,contact_id::text,title,description,status,assigned_user_id::text,due_at FROM public.crm_tasks WHERE tenant_id=$1::uuid AND id=$2::uuid",
+      [tenantIds[0], taskRun!.task_id],
+    );
+    assert.deepEqual({ ...taskRow.rows[0], tenant_id: undefined, contact_id: undefined, assigned_user_id: undefined, due_at: undefined }, { title: "Llamar para seguimiento", description: "Confirmar recepción", status: "open", tenant_id: undefined, contact_id: undefined, assigned_user_id: undefined, due_at: undefined });
+    assert.equal(taskRow.rows[0]?.tenant_id, tenantIds[0]); assert.equal(taskRow.rows[0]?.contact_id, contactId); assert.equal(taskRow.rows[0]?.assigned_user_id, userIds[0]);
+    assert.ok(taskRow.rows[0]?.due_at && taskRow.rows[0].due_at.getTime() > Date.now() + 47 * 60 * 60 * 1000);
+    const taskList = await request(port, tokens[0]!, "/auth/tasks?dealerId=" + tenantIds[0] + "&status=open"); assert.equal(taskList.status, 200);
+    const listedTasks = await taskList.json() as { tasks: Array<{ id: string; title: string }> };
+    assert.ok(listedTasks.tasks.some((item) => item.id === taskRun!.task_id && item.title === "Llamar para seguimiento"));
+    const taskCompleted = await request(port, tokens[0]!, "/auth/tasks/" + taskRun!.task_id + "?dealerId=" + tenantIds[0], { method: "PATCH", body: JSON.stringify({ status: "completed" }) });
+    assert.equal(taskCompleted.status, 200, "task status can be updated from the CRM");
+    assert.equal(((await taskCompleted.json()) as { task: { status: string } }).task.status, "completed");
+    const taskAudit = await fixture.query<{ total: number }>("SELECT COUNT(*)::int AS total FROM public.admin_audit_events WHERE target_tenant_id=$1::uuid AND entity_id::text=$2::text AND category='tasks'", [tenantIds[0], taskRun!.task_id]);
+    assert.equal(taskAudit.rows[0]?.total, 2, "task creation and completion are audited");
+
     const controlTriggerId = randomUUID(); const controlEndId = randomUUID(); const eventId = randomUUID(); const runId = randomUUID();
     const snapshot = { schemaVersion: 1, name: "Run controls E2E", nodes: [
       { id: controlTriggerId, type: "trigger.event", position: { x: 0, y: 0 }, config: { eventType: "message.received" } },

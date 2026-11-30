@@ -1,7 +1,7 @@
 import { AUTOMATION_EVENT_TYPES, type AutomationEventType } from "./automation-event";
 
 export const AUTOMATION_WORKFLOW_SCHEMA_VERSION = 1 as const;
-export const AUTOMATION_WORKFLOW_NODE_TYPES = ["trigger.event", "condition.if", "condition.switch", "flow.wait", "opportunity.update_stage", "opportunity.assign", "appointment.update_status", "contact.manage_tag", "contact.update_field", "conversation.assign", "flow.end"] as const;
+export const AUTOMATION_WORKFLOW_NODE_TYPES = ["trigger.event", "condition.if", "condition.switch", "flow.wait", "opportunity.update_stage", "opportunity.assign", "appointment.update_status", "contact.manage_tag", "contact.update_field", "task.create", "conversation.assign", "conversation.update_read_status", "flow.end"] as const;
 export type AutomationWorkflowNodeType = (typeof AUTOMATION_WORKFLOW_NODE_TYPES)[number];
 export type AutomationWorkflowConditionField =
   | "event.type"
@@ -23,7 +23,9 @@ export type AutomationWorkflowNode =
   | { id: string; type: "appointment.update_status"; position: { x: number; y: number }; config: { status: "scheduled" | "confirmed" | "cancelled" | "completed" | "no_show" } }
   | { id: string; type: "contact.manage_tag"; position: { x: number; y: number }; config: { action: "add" | "remove"; tag: string } }
   | { id: string; type: "contact.update_field"; position: { x: number; y: number }; config: { field: "displayName" | "preferredLanguage"; value: string } }
+  | { id: string; type: "task.create"; position: { x: number; y: number }; config: { title: string; description?: string; assignedUserId: string | null; dueInHours: number } }
   | { id: string; type: "conversation.assign"; position: { x: number; y: number }; config: { assignedUserId: string | null } }
+  | { id: string; type: "conversation.update_read_status"; position: { x: number; y: number }; config: { isRead: boolean } }
   | { id: string; type: "flow.end"; position: { x: number; y: number }; config: { outcome: "complete" | "stop" } };
 
 export type AutomationWorkflowEdge = {
@@ -166,11 +168,11 @@ export function validateAutomationWorkflowDefinition(value: unknown): Automation
     }
   }
 
-  const conversationActions = [...byId.values()].filter((node) => node.type === "conversation.assign");
+  const conversationActions = [...byId.values()].filter((node) => node.type === "conversation.assign" || node.type === "conversation.update_read_status");
   if (conversationActions.length) {
     const trigger = triggers[0];
     if (!trigger || !["conversation.assigned", "conversation.status_changed"].includes(trigger.config.eventType)) {
-      for (const node of conversationActions) issues.push({ code: "invalid_node", message: "La asignación requiere un trigger de conversación.", nodeId: node.id });
+      for (const node of conversationActions) issues.push({ code: "invalid_node", message: "La acción requiere un trigger de conversación.", nodeId: node.id });
     }
   }
   const opportunityActions = [...byId.values()].filter((node) => node.type === "opportunity.assign");
@@ -270,9 +272,22 @@ function isNodeConfigValid(value: Record<string, unknown>): boolean {
       && maxLength > 0 && typeof valueText === "string" && valueText.trim().length > 0 && valueText.trim().length <= maxLength
       && (field !== "preferredLanguage" || /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i.test(valueText.trim()));
   }
+  if (value.type === "task.create") {
+    const config = value.config;
+    return exactKeys(value, ["id", "type", "position", "config"])
+      && (exactKeys(config, ["title", "assignedUserId", "dueInHours"]) || exactKeys(config, ["title", "description", "assignedUserId", "dueInHours"]))
+      && typeof config.title === "string" && config.title.trim().length >= 2 && config.title.trim().length <= 160
+      && (config.description === undefined || (typeof config.description === "string" && config.description.length <= 1000))
+      && (config.assignedUserId === null || (typeof config.assignedUserId === "string" && UUID.test(config.assignedUserId)))
+      && Number.isInteger(config.dueInHours) && Number(config.dueInHours) >= 1 && Number(config.dueInHours) <= 8760;
+  }
   if (value.type === "conversation.assign") {
     return exactKeys(value, ["id", "type", "position", "config"]) && exactKeys(value.config, ["assignedUserId"])
       && (value.config.assignedUserId === null || (typeof value.config.assignedUserId === "string" && UUID.test(value.config.assignedUserId)));
+  }
+  if (value.type === "conversation.update_read_status") {
+    return exactKeys(value, ["id", "type", "position", "config"]) && exactKeys(value.config, ["isRead"])
+      && typeof value.config.isRead === "boolean";
   }
   return false;
 }
