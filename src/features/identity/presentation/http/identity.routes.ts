@@ -9,6 +9,7 @@ import { createContactsRouter } from "@/features/contacts/presentation/http/cont
 import { createOpportunitiesRouter } from "@/features/opportunities/presentation/http/opportunities.routes";
 import { createAppointmentsRouter } from "@/features/appointments/presentation/http/appointments.routes";
 import { createTasksRouter } from "@/features/tasks/presentation/http/tasks.routes";
+import { createNotificationsRouter } from "@/features/notifications/presentation/http/notifications.routes";
 import { createAutomationWorkflowsRouter } from "@/modules/automations/presentation/http/automation-workflows.routes";
 import type { IdentityRouteOptions } from "./routes/route-helpers";
 
@@ -23,6 +24,7 @@ export function createIdentityRouter(pool: Pool, options: IdentityRouteOptions):
   router.use(createOpportunitiesRouter(pool));
   router.use(createAppointmentsRouter(pool));
   router.use(createTasksRouter(pool));
+  router.use(createNotificationsRouter(pool));
   router.use(createAutomationWorkflowsRouter(pool, options.automationAiClassificationEnabled ?? false));
   return router;
 }

@@ -17,6 +17,7 @@ import { ensureWebhookTables } from "@/modules/webhooks/infrastructure/persisten
 import { ensureConversationWorkflowColumns } from "@/features/contacts/infrastructure/persistence/postgres/conversation-workflow.migration";
 import { ensureAppointmentsTables } from "@/features/appointments/infrastructure/persistence/postgres/appointments.migration";
 import { ensureTasksTable } from "@/features/tasks/infrastructure/persistence/postgres/tasks.migration";
+import { ensureNotificationsTable } from "@/features/notifications/infrastructure/persistence/postgres/notifications.migration";
 
 const enabled = process.env.AUTOMATION_WORKFLOWS_E2E === "1" && Boolean(process.env.DATABASE_URL);
 test("local automation workflow drafts persist revisions and remain dealer-scoped", { skip: !enabled }, async () => {
@@ -24,7 +25,7 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
   const pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl });
   const apiPool = new Pool({ connectionString: process.env.RUNTIME_DATABASE_URL ?? process.env.DATABASE_URL, ssl, ...(process.env.RUNTIME_DATABASE_URL ? {} : { options: "-c role=bdc" }) });
   const migrationPool = new Pool({ connectionString: process.env.DATABASE_MIGRATION_URL ?? process.env.DATABASE_URL, ssl });
-  await ensureAdminAuditTable(migrationPool); await ensureWebhookTables(migrationPool); await ensureConversationWorkflowColumns(migrationPool); await ensureOpportunitiesTable(migrationPool); await ensureAppointmentsTables(migrationPool); await ensureTasksTable(migrationPool); await ensureAutomationWorkflows(migrationPool); await ensureAutomationEventOutbox(migrationPool); await ensureAutomationEngine(migrationPool); await ensureTenantRowLevelSecurity(migrationPool); await ensureRuntimeRolePrivileges(migrationPool); await migrationPool.end();
+  await ensureAdminAuditTable(migrationPool); await ensureWebhookTables(migrationPool); await ensureConversationWorkflowColumns(migrationPool); await ensureOpportunitiesTable(migrationPool); await ensureAppointmentsTables(migrationPool); await ensureTasksTable(migrationPool); await ensureNotificationsTable(migrationPool); await ensureAutomationWorkflows(migrationPool); await ensureAutomationEventOutbox(migrationPool); await ensureAutomationEngine(migrationPool); await ensureTenantRowLevelSecurity(migrationPool); await ensureRuntimeRolePrivileges(migrationPool); await migrationPool.end();
   const fixture = await pool.connect();
   const tenantIds = [randomUUID(), randomUUID()]; const userIds: string[] = [];
   const tokens = tenantIds.map(() => randomBytes(32).toString("base64url")); const hashes = tokens.map((token) => createHash("sha256").update(token).digest("hex"));
@@ -358,7 +359,8 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
     } finally { await replayWorker.stop(); }
-    assert.deepEqual(fieldResults, { total: 2, changed: 1 });
+    const fieldRunDiagnostics = await fixture.query("SELECT e.id::text AS event_id,e.origin,e.created_at,r.id::text AS run_id,r.status,s.output_snapshot AS step_output FROM public.automation_event_outbox e LEFT JOIN public.automation_runs r ON r.tenant_id=e.tenant_id AND r.event_id=e.id AND r.workflow_id=$2::uuid LEFT JOIN public.automation_run_steps s ON s.tenant_id=r.tenant_id AND s.run_id=r.id AND s.node_id=$4::uuid WHERE e.tenant_id=$1::uuid AND e.entity_id=$3::uuid AND e.event_type=$5 ORDER BY e.created_at,e.id",[tenantIds[0],created.workflow.id,contactId,fieldActionId,"contact.updated"]);
+    assert.deepEqual(fieldResults, { total: 2, changed: 1 }, JSON.stringify(fieldRunDiagnostics.rows));
     const updatedField = await fixture.query<{ preferred_language: string }>("SELECT preferred_language FROM public.contacts WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantIds[0], contactId]);
     assert.equal(updatedField.rows[0]?.preferred_language, "es");
     const fieldAudit = await fixture.query<{ total: number }>("SELECT COUNT(*)::int AS total FROM public.admin_audit_events WHERE target_tenant_id=$1::uuid AND entity_id::text=$2::text AND action='contact.field_updated_by_automation'", [tenantIds[0], contactId]);
@@ -870,6 +872,111 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
     const taskAudit = await fixture.query<{ total: number }>("SELECT COUNT(*)::int AS total FROM public.admin_audit_events WHERE target_tenant_id=$1::uuid AND entity_id::text=$2::text AND category='tasks'", [tenantIds[0], taskRun!.task_id]);
     assert.equal(taskAudit.rows[0]?.total, 2, "task creation and completion are audited");
 
+    const notificationWorkflow = await request(port,tokens[0]!,"/auth/automation/workflows",{method:"POST",body:JSON.stringify({dealerId:tenantIds[0],name:"CRM-05-H internal notification"})});
+    assert.equal(notificationWorkflow.status,201);
+    const notificationWorkflowId=((await notificationWorkflow.json()) as {workflow:{id:string}}).workflow.id;
+    const notificationTriggerId=randomUUID(); const notificationActionId=randomUUID(); const notificationEndId=randomUUID(); const notificationEventId=randomUUID();
+    const notificationDefinition={schemaVersion:1,name:"CRM-05-H internal notification",nodes:[
+      {id:notificationTriggerId,type:"trigger.event",position:{x:0,y:0},config:{eventType:"contact.created"}},
+      {id:notificationActionId,type:"notification.create",position:{x:300,y:0},config:{recipientUserId:userIds[0],title:"Lead requiere seguimiento",body:"Revisa la consulta recién recibida."}},
+      {id:notificationEndId,type:"flow.end",position:{x:600,y:0},config:{outcome:"complete"}},
+    ],edges:[
+      {id:randomUUID(),source:notificationTriggerId,sourcePort:"next",target:notificationActionId,targetPort:"in"},
+      {id:randomUUID(),source:notificationActionId,sourcePort:"next",target:notificationEndId,targetPort:"in"},
+    ]};
+    const saveNotificationDraft=await request(port,tokens[0]!,"/auth/automation/workflows/"+notificationWorkflowId+"/draft?dealerId="+tenantIds[0],{method:"PUT",body:JSON.stringify({dealerId:tenantIds[0],name:notificationDefinition.name,definition:notificationDefinition,expectedRevision:1})});
+    assert.equal(saveNotificationDraft.status,200,"notification.create draft validates and saves");
+    const publishNotification=await request(port,tokens[0]!,"/auth/automation/workflows/"+notificationWorkflowId+"/publish",{method:"POST",body:JSON.stringify({dealerId:tenantIds[0],expectedRevision:2})});
+    assert.equal(publishNotification.status,200,"notification.create is publishable");
+    await fixture.query("BEGIN"); await fixture.query("SET LOCAL ROLE bdc"); await fixture.query("SELECT set_config('app.tenant_id',$1,true)",[tenantIds[0]]);
+    await fixture.query("INSERT INTO public.automation_event_outbox (id,tenant_id,event_type,origin,actor_type,actor_id,entity_type,entity_id,payload) VALUES ($1::uuid,$2::uuid,'contact.created','crm','user','crm05h-notification-e2e','contact',$3::uuid,'{\"source\":\"manual\"}'::jsonb)",[notificationEventId,tenantIds[0],contactId]);
+    await fixture.query("COMMIT");
+    const notificationWorker=new AutomationEngineWorker(apiPool,20); await notificationWorker.start();
+    let notificationRun:{id:string;status:string;step_status:string|null;notification_id:string|null}|undefined;
+    try {
+      for(let attempt=0;attempt<100;attempt++) {
+        notificationRun=(await fixture.query<{id:string;status:string;step_status:string|null;notification_id:string|null}>(
+          "SELECT r.id::text AS id,r.status,s.status AS step_status,s.output_snapshot->>'notificationId' AS notification_id FROM public.automation_runs r JOIN public.automation_event_outbox e ON e.tenant_id=r.tenant_id AND e.id=r.event_id LEFT JOIN public.automation_run_steps s ON s.tenant_id=r.tenant_id AND s.run_id=r.id AND s.node_id=$3::uuid WHERE r.tenant_id=$1::uuid AND r.workflow_id=$2::uuid AND e.id=$4::uuid",
+          [tenantIds[0],notificationWorkflowId,notificationActionId,notificationEventId],
+        )).rows[0];
+        if(notificationRun?.status==="succeeded") break;
+        await new Promise((resolve)=>setTimeout(resolve,20));
+      }
+    } finally { await notificationWorker.stop(); }
+    assert.equal(notificationRun?.status,"succeeded"); assert.equal(notificationRun?.step_status,"succeeded"); assert.ok(notificationRun?.notification_id);
+    const notificationRow=await fixture.query<{tenant_id:string;recipient_user_id:string;title:string;body:string;reference:string}>(
+      "SELECT tenant_id::text,recipient_user_id::text,title,body,automation_reference_id AS reference FROM public.crm_notifications WHERE tenant_id=$1::uuid AND id=$2::uuid",
+      [tenantIds[0],notificationRun!.notification_id],
+    );
+    assert.deepEqual(notificationRow.rows[0],{tenant_id:tenantIds[0],recipient_user_id:userIds[0],title:"Lead requiere seguimiento",body:"Revisa la consulta recién recibida.",reference:"automation:"+notificationRun!.id+":"+notificationActionId});
+    const notificationList=await request(port,tokens[0]!,"/auth/notifications"); assert.equal(notificationList.status,200);
+    const listedNotifications=await notificationList.json() as {notifications:Array<{id:string;dealerId:string;title:string;readAt:string|null}>};
+    assert.ok(listedNotifications.notifications.some((item)=>item.id===notificationRun!.notification_id&&item.dealerId===tenantIds[0]&&item.title==="Lead requiere seguimiento"&&!item.readAt));
+    const foreignNotificationList=await request(port,tokens[1]!,"/auth/notifications"); assert.equal(foreignNotificationList.status,200);
+    assert.deepEqual((await foreignNotificationList.json() as {notifications:Array<{id:string}>}).notifications,[]);
+    const markNotificationRead=await request(port,tokens[0]!,"/auth/notifications/"+notificationRun!.notification_id+"/read?dealerId="+tenantIds[0],{method:"PATCH"}); assert.equal(markNotificationRead.status,200);
+    assert.ok(((await markNotificationRead.json()) as {notification:{readAt:string|null}}).notification.readAt);
+    const crossDealerNotificationRead=await request(port,tokens[1]!,"/auth/notifications/"+notificationRun!.notification_id+"/read?dealerId="+tenantIds[0],{method:"PATCH"}); assert.equal(crossDealerNotificationRead.status,403);
+    const sandboxContactId=randomUUID(); const sandboxConversationId=randomUUID();
+    const sandboxWorkflow=await request(port,tokens[0]!,"/auth/automation/workflows",{method:"POST",body:JSON.stringify({dealerId:tenantIds[0],name:"CRM-05-H sandbox message"})}); assert.equal(sandboxWorkflow.status,201);
+    const sandboxWorkflowId=((await sandboxWorkflow.json()) as {workflow:{id:string}}).workflow.id;
+    const sandboxTriggerId=randomUUID(); const sandboxActionId=randomUUID(); const sandboxEndId=randomUUID(); let sandboxEventId=""; const sandboxMessageId=randomUUID();
+    const sandboxDefinition={schemaVersion:1,name:"CRM-05-H sandbox message",nodes:[
+      {id:sandboxTriggerId,type:"trigger.event",position:{x:0,y:0},config:{eventType:"message.received"}},
+      {id:sandboxActionId,type:"message.send",position:{x:300,y:0},config:{body:"Gracias por escribirnos. (simulación local)"}},
+      {id:sandboxEndId,type:"flow.end",position:{x:600,y:0},config:{outcome:"complete"}},
+    ],edges:[
+      {id:randomUUID(),source:sandboxTriggerId,sourcePort:"next",target:sandboxActionId,targetPort:"in"},
+      {id:randomUUID(),source:sandboxActionId,sourcePort:"next",target:sandboxEndId,targetPort:"in"},
+    ]};
+    const saveSandbox=await request(port,tokens[0]!,"/auth/automation/workflows/"+sandboxWorkflowId+"/draft?dealerId="+tenantIds[0],{method:"PUT",body:JSON.stringify({dealerId:tenantIds[0],name:sandboxDefinition.name,definition:sandboxDefinition,expectedRevision:1})}); assert.equal(saveSandbox.status,200,"message.send validates only on inbound-message trigger");
+    const publishSandbox=await request(port,tokens[0]!,"/auth/automation/workflows/"+sandboxWorkflowId+"/publish",{method:"POST",body:JSON.stringify({dealerId:tenantIds[0],expectedRevision:2})}); assert.equal(publishSandbox.status,200,"sandbox message action is publishable");
+    await fixture.query("BEGIN"); await fixture.query("SET LOCAL ROLE bdc"); await fixture.query("SELECT set_config('app.tenant_id',$1,true)",[tenantIds[0]]);
+    await fixture.query("INSERT INTO public.contacts (id,tenant_id,provider_contact_id,display_name,preferred_language,consent_state) VALUES ($1::uuid,$2::uuid,$3,$4,'es','granted')",[sandboxContactId,tenantIds[0],`crm05h:${sandboxContactId}`,"CRM05H Sandbox Contact"]);
+    await fixture.query("INSERT INTO public.conversations (id,tenant_id,contact_id,provider_conversation_id,channel,state) VALUES ($1::uuid,$2::uuid,$3::uuid,$4,'messenger','open')",[sandboxConversationId,tenantIds[0],sandboxContactId,`crm05h:${sandboxConversationId}`]);
+    await fixture.query("INSERT INTO public.messages (id,tenant_id,conversation_id,direction,sender_type,content) VALUES ($1::uuid,$2::uuid,$3::uuid,'inbound','client','Quiero conocer más')",[sandboxMessageId,tenantIds[0],sandboxConversationId]);
+    sandboxEventId=(await fixture.query<{id:string}>("SELECT id::text AS id FROM public.automation_event_outbox WHERE tenant_id=$1::uuid AND entity_id=$2::uuid AND event_type='message.received' ORDER BY created_at,id LIMIT 1",[tenantIds[0],sandboxMessageId])).rows[0]?.id??"";
+    assert.ok(sandboxEventId,"the inbound message trigger created a durable event");
+    await fixture.query("COMMIT");
+    let sandboxRun:{id:string;status:string;step_status:string|null;delivery_id:string|null;step_output:unknown;last_error:string|null}|undefined;
+    const readSandboxRun=async()=> (await fixture.query<{id:string;status:string;step_status:string|null;delivery_id:string|null;step_output:unknown;last_error:string|null}>(
+      "SELECT r.id::text AS id,r.status,r.last_error,s.status AS step_status,s.output_snapshot->>'deliveryId' AS delivery_id,s.output_snapshot AS step_output FROM public.automation_runs r JOIN public.automation_event_outbox e ON e.tenant_id=r.tenant_id AND e.id=r.event_id LEFT JOIN public.automation_run_steps s ON s.tenant_id=r.tenant_id AND s.run_id=r.id AND s.node_id=$3::uuid WHERE r.tenant_id=$1::uuid AND r.workflow_id=$2::uuid AND e.id=$4::uuid",
+      [tenantIds[0],sandboxWorkflowId,sandboxActionId,sandboxEventId])).rows[0];
+    const disabledSandboxWorker=new AutomationEngineWorker(apiPool,20); await disabledSandboxWorker.start();
+    try { for(let attempt=0;attempt<100;attempt++) { sandboxRun=await readSandboxRun(); if(sandboxRun?.status==="queued"&&sandboxRun.step_status==="failed") break; await new Promise((resolve)=>setTimeout(resolve,20)); } } finally { await disabledSandboxWorker.stop(); }
+    assert.equal(sandboxRun?.status,"queued"); assert.equal(sandboxRun?.step_status,"failed"); assert.match(sandboxRun?.last_error??"",/sandbox.*deshabilitado/i,"failed sandbox attempts are visible and queued for retry");
+    await fixture.query("BEGIN"); await fixture.query("SET LOCAL ROLE bdc"); await fixture.query("SELECT set_config('app.tenant_id',$1,true)",[tenantIds[0]]); await fixture.query("UPDATE public.automation_runs SET available_at=now() WHERE tenant_id=$1::uuid AND id=$2::uuid",[tenantIds[0],sandboxRun!.id]); await fixture.query("COMMIT");
+    const sandboxWorker=new AutomationEngineWorker(apiPool,20,undefined,true); await sandboxWorker.start();
+    try { for(let attempt=0;attempt<150;attempt++) { sandboxRun=await readSandboxRun(); if(sandboxRun?.status==="succeeded") break; await new Promise((resolve)=>setTimeout(resolve,20)); } } finally { await sandboxWorker.stop(); }
+    assert.equal(sandboxRun?.status,"succeeded"); assert.equal(sandboxRun?.step_status,"succeeded"); assert.ok(sandboxRun?.delivery_id,JSON.stringify(sandboxRun));
+    assert.deepEqual(sandboxRun?.step_output,{status:"simulated",sandbox:true,deliveryId:sandboxRun!.delivery_id,channel:"messenger",created:true});
+    const sandboxRows=await fixture.query<{count:number;tenant_id:string;body:string}>("SELECT COUNT(*)::int AS count,MIN(tenant_id::text) AS tenant_id,MIN(body) AS body FROM public.automation_sandbox_deliveries WHERE tenant_id=$1::uuid AND reference_key=$2",[tenantIds[0],"automation:"+sandboxRun!.id+":"+sandboxActionId]);
+    assert.deepEqual(sandboxRows.rows[0],{count:1,tenant_id:tenantIds[0],body:"Gracias por escribirnos. (simulación local)"},"sandbox delivery is persisted once under the run/dealer idempotency key");
+    const blockedCases=[
+      {name:"consent",content:"Hola",consent:"unknown",ageHours:0,reply:false,reason:"consent_not_granted"},
+      {name:"optout",content:"STOP",consent:"granted",ageHours:0,reply:false,reason:"opt_out"},
+      {name:"window",content:"Hola",consent:"granted",ageHours:25,reply:false,reason:"messaging_window_expired"},
+      {name:"reply",content:"Hola",consent:"granted",ageHours:0,reply:true,reason:"client_replied_after_trigger"},
+    ] as const;
+    const blockedEvents:Array<{name:string;eventId:string;contactId:string;reason:string}> = [];
+    await fixture.query("BEGIN"); await fixture.query("SET LOCAL ROLE bdc"); await fixture.query("SELECT set_config('app.tenant_id',$1,true)",[tenantIds[0]]);
+    for(const scenario of blockedCases) {
+      const blockedContactId=randomUUID(); const blockedConversationId=randomUUID(); const triggeringMessageId=randomUUID();
+      await fixture.query("INSERT INTO public.contacts (id,tenant_id,provider_contact_id,display_name,preferred_language,consent_state) VALUES ($1::uuid,$2::uuid,$3,$4,'es',$5)",[blockedContactId,tenantIds[0],`crm05h:${blockedContactId}`,`CRM05H ${scenario.name}`,scenario.consent]);
+      await fixture.query("INSERT INTO public.conversations (id,tenant_id,contact_id,provider_conversation_id,channel,state) VALUES ($1::uuid,$2::uuid,$3::uuid,$4,'messenger','open')",[blockedConversationId,tenantIds[0],blockedContactId,`crm05h:${blockedConversationId}`]);
+      await fixture.query("INSERT INTO public.messages (id,tenant_id,conversation_id,direction,sender_type,content,created_at) VALUES ($1::uuid,$2::uuid,$3::uuid,'inbound','client',$4,now()-($5::integer*interval '1 hour'))",[triggeringMessageId,tenantIds[0],blockedConversationId,scenario.content,scenario.ageHours]);
+      if(scenario.reply) await fixture.query("INSERT INTO public.messages (tenant_id,conversation_id,direction,sender_type,content) VALUES ($1::uuid,$2::uuid,'inbound','client','Otra pregunta')",[tenantIds[0],blockedConversationId]);
+      const sourceEvent=(await fixture.query<{id:string}>("SELECT id::text AS id FROM public.automation_event_outbox WHERE tenant_id=$1::uuid AND entity_id=$2::uuid AND event_type='message.received' ORDER BY created_at,id LIMIT 1",[tenantIds[0],triggeringMessageId])).rows[0];
+      assert.ok(sourceEvent,`trigger event created for ${scenario.name}`); blockedEvents.push({name:scenario.name,eventId:sourceEvent.id,contactId:blockedContactId,reason:scenario.reason});
+    }
+    await fixture.query("COMMIT");
+    const blockedWorker=new AutomationEngineWorker(apiPool,20,undefined,true); await blockedWorker.start();
+    try { for(let attempt=0;attempt<250;attempt++) { const results=await fixture.query<{event_id:string;status:string}>("SELECT e.id::text AS event_id,r.status FROM public.automation_runs r JOIN public.automation_event_outbox e ON e.tenant_id=r.tenant_id AND e.id=r.event_id WHERE r.tenant_id=$1::uuid AND r.workflow_id=$2::uuid AND e.id=ANY($3::uuid[])",[tenantIds[0],sandboxWorkflowId,blockedEvents.map((item)=>item.eventId)]); if(results.rows.length===blockedEvents.length&&results.rows.every((row)=>row.status==="succeeded")) break; await new Promise((resolve)=>setTimeout(resolve,20)); } } finally { await blockedWorker.stop(); }
+    for(const blocked of blockedEvents) {
+      const blockedRun=await fixture.query<{status:string;output:Record<string,unknown>}>("SELECT r.status,s.output_snapshot AS output FROM public.automation_runs r JOIN public.automation_run_steps s ON s.tenant_id=r.tenant_id AND s.run_id=r.id AND s.node_id=$4::uuid WHERE r.tenant_id=$1::uuid AND r.workflow_id=$2::uuid AND r.event_id=$3::uuid",[tenantIds[0],sandboxWorkflowId,blocked.eventId,sandboxActionId]);
+      assert.equal(blockedRun.rows[0]?.status,"succeeded",`${blocked.name} policy block completes without sending`); assert.equal(blockedRun.rows[0]?.output?.reason,blocked.reason,`${blocked.name} policy is observable in run history`);
+      if(blocked.name==="optout") assert.equal((await fixture.query<{consent_state:string}>("SELECT consent_state FROM public.contacts WHERE tenant_id=$1::uuid AND id=$2::uuid",[tenantIds[0],blocked.contactId])).rows[0]?.consent_state,"denied","STOP permanently updates the contact consent state");
+    }
     const contextWorkflow = await request(port, tokens[0]!, "/auth/automation/workflows", { method: "POST", body: JSON.stringify({ dealerId: tenantIds[0], name: "CRM-05-G message context" }) });
     assert.equal(contextWorkflow.status, 201);
     const contextWorkflowId = ((await contextWorkflow.json()) as { workflow: { id: string } }).workflow.id;

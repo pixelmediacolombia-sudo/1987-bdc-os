@@ -17,6 +17,7 @@ import { ensureMetaMessagingTables } from "@/features/meta/infrastructure/persis
 import { ensureOpportunitiesTable } from "@/features/opportunities/infrastructure/persistence/postgres/opportunities.migration";
 import { ensureAppointmentsTables } from "@/features/appointments/infrastructure/persistence/postgres/appointments.migration";
 import { ensureTasksTable } from "@/features/tasks/infrastructure/persistence/postgres/tasks.migration";
+import { ensureNotificationsTable } from "@/features/notifications/infrastructure/persistence/postgres/notifications.migration";
 import { ensureRuntimeRolePrivileges } from "@/infrastructure/database/runtime-role.migration";
 import { ensureAutomationEventOutbox } from "@/modules/automations/infrastructure/persistence/postgres/automation-event-outbox.migration";
 import { ensureAutomationWorkflows } from "@/modules/automations/infrastructure/persistence/postgres/automation-workflows.migration";
@@ -31,6 +32,7 @@ export async function initializeDatabase(pool: Pool): Promise<void> {
   await ensureOpportunitiesTable(pool);
   await ensureAppointmentsTables(pool);
   await ensureTasksTable(pool);
+  await ensureNotificationsTable(pool);
   await ensureAutomationEventOutbox(pool);
   await ensureAutomationWorkflows(pool);
   await ensureAutomationEngine(pool);

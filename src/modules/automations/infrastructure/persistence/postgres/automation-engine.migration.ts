@@ -38,6 +38,22 @@ CREATE TABLE IF NOT EXISTS public.automation_run_steps (
 CREATE INDEX IF NOT EXISTS automation_run_steps_tenant_run_idx ON public.automation_run_steps (tenant_id,run_id,started_at,id);
 GRANT SELECT,INSERT,UPDATE,DELETE ON public.automation_run_steps TO bdc;
 
+CREATE TABLE IF NOT EXISTS public.automation_sandbox_deliveries (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id UUID NOT NULL REFERENCES public.tenants(dealer_id) ON DELETE CASCADE,
+  run_id UUID NOT NULL, node_id UUID NOT NULL, conversation_id UUID NOT NULL, contact_id UUID NOT NULL,
+  channel TEXT NOT NULL CHECK (channel IN ('messenger','instagram','whatsapp')),
+  body TEXT NOT NULL CHECK (char_length(body) BETWEEN 1 AND 1000), reference_key TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT automation_sandbox_deliveries_run_fk FOREIGN KEY (tenant_id,run_id) REFERENCES public.automation_runs(tenant_id,id) ON DELETE CASCADE,
+  CONSTRAINT automation_sandbox_deliveries_reference_uq UNIQUE (tenant_id,reference_key)
+);
+GRANT SELECT,INSERT,UPDATE,DELETE ON public.automation_sandbox_deliveries TO bdc;
+ALTER TABLE public.automation_sandbox_deliveries ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.automation_sandbox_deliveries FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS automation_sandbox_deliveries_isolation ON public.automation_sandbox_deliveries;
+CREATE POLICY automation_sandbox_deliveries_isolation ON public.automation_sandbox_deliveries FOR ALL TO PUBLIC
+ USING (tenant_id=NULLIF(current_setting('app.tenant_id',true),'')::uuid) WITH CHECK (tenant_id=NULLIF(current_setting('app.tenant_id',true),'')::uuid);
+
 -- Tenant discovery returns identifiers only. All data claims require the active app.tenant_id.
 CREATE OR REPLACE FUNCTION public.list_automation_tenant_ids()
 RETURNS SETOF UUID LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public AS $$

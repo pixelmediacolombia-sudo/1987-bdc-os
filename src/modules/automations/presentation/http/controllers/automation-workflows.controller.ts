@@ -199,17 +199,20 @@ export class AutomationWorkflowsController {
         const definition = asRecord(row.draft_definition);
         const nodes = definition && Array.isArray(definition.nodes) ? definition.nodes.map(asRecord) : [];
         const effects = nodes.filter((node) => node && !["trigger.event", "condition.if", "condition.switch", "flow.wait", "flow.end"].includes(String(node.type)));
-        const supportedActions = new Set(["conversation.evaluate_messages", "conversation.classify_intent", "opportunity.update_stage", "opportunity.assign", "appointment.update_status", "contact.manage_tag", "contact.update_field", "conversation.assign", "conversation.update_read_status", "task.create"]);
+        const supportedActions = new Set(["conversation.evaluate_messages", "conversation.classify_intent", "opportunity.update_stage", "opportunity.assign", "appointment.update_status", "contact.manage_tag", "contact.update_field", "conversation.assign", "conversation.update_read_status", "task.create", "notification.create", "message.send"]);
         if (!effects.some((node) => node && supportedActions.has(String(node.type))) || effects.some((node) => !node || !supportedActions.has(String(node.type)))) {
           return { kind: "unsupported" as const };
         }
         if (!this.aiClassificationEnabled && effects.some((node) => node?.type === "conversation.classify_intent")) return { kind: "aiDisabled" as const };
         for (const node of effects) {
-          if ((node?.type !== "conversation.assign" && node?.type !== "opportunity.assign" && node?.type !== "task.create") || typeof node.config !== "object" || node.config === null || !("assignedUserId" in node.config) || node.config.assignedUserId === null) continue;
+          if (!node || (node.type !== "conversation.assign" && node.type !== "opportunity.assign" && node.type !== "task.create" && node.type !== "notification.create")) continue;
+          const assigneeField = node.type === "notification.create" ? "recipientUserId" : "assignedUserId";
+          const config = asRecord(node.config);
+          if (!config || !(assigneeField in config) || config[assigneeField] === null) continue;
           const assignee = await client.query(
             `SELECT 1 FROM public.user_tenant_memberships AS m JOIN public.app_users AS u ON u.id=m.user_id
               WHERE m.tenant_id=$1::uuid AND m.user_id=$2::uuid AND u.account_type='user' AND u.status='active'`,
-            [dealerId, node.config.assignedUserId],
+            [dealerId, config[assigneeField]],
           );
           if (assignee.rowCount !== 1) return { kind: "invalidAssignee" as const };
         }

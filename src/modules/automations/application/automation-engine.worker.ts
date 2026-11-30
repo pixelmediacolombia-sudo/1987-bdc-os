@@ -24,7 +24,7 @@ export class AutomationEngineWorker {
   private activePoll: Promise<void> | undefined;
   private stopped = true;
 
-  constructor(private readonly pool: Pool, private readonly pollMs = 1000, private readonly intentClassifier?: IntentClassifier) {}
+  constructor(private readonly pool: Pool, private readonly pollMs = 1000, private readonly intentClassifier?: IntentClassifier, private readonly messageSandboxEnabled = false) {}
 
   async start(): Promise<void> {
     if (!this.stopped) return;
@@ -156,12 +156,16 @@ export class AutomationEngineWorker {
                   ? await executeConversationReadStatusNode(client, run.tenant_id, run.id, event, definition, node)
                 : node.type === "task.create"
                   ? await executeCreateTaskNode(client, run.tenant_id, run.id, event, definition, node)
+                  : node.type === "notification.create"
+                    ? await executeCreateNotificationNode(client, run.tenant_id, run.id, definition, node)
+                  : node.type === "message.send"
+                    ? await executeSandboxMessageNode(client, run.tenant_id, run.id, event, definition, node, this.messageSandboxEnabled)
               : node.type === "conversation.evaluate_messages"
                 ? await executeMessageSearchNode(client, run.tenant_id, event, definition, node)
               : node.type === "conversation.classify_intent"
                 ? (() => { throw new Error("La clasificación IA debe ejecutarse fuera de la transacción de persistencia."); })()
               : executeControlNode(event, definition, node);
-        const stepInput = { eventId: event.eventId, eventType: event.type, nodeId: node.id, ...(node.type === "opportunity.update_stage" ? { stage: node.config.stage } : {}), ...(node.type === "appointment.update_status" ? { status: node.config.status } : {}), ...(node.type === "contact.manage_tag" ? node.config : {}), ...(node.type === "contact.update_field" ? { field: node.config.field } : {}), ...(node.type === "conversation.assign" || node.type === "opportunity.assign" ? { assignedUserId: node.config.assignedUserId } : {}), ...(node.type === "conversation.update_read_status" ? { isRead: node.config.isRead } : {}), ...(node.type === "task.create" ? { title: node.config.title, assignedUserId: node.config.assignedUserId, dueInHours: node.config.dueInHours } : {}) };
+        const stepInput = { eventId: event.eventId, eventType: event.type, nodeId: node.id, ...(node.type === "opportunity.update_stage" ? { stage: node.config.stage } : {}), ...(node.type === "appointment.update_status" ? { status: node.config.status } : {}), ...(node.type === "contact.manage_tag" ? node.config : {}), ...(node.type === "contact.update_field" ? { field: node.config.field } : {}), ...(node.type === "conversation.assign" || node.type === "opportunity.assign" ? { assignedUserId: node.config.assignedUserId } : {}), ...(node.type === "conversation.update_read_status" ? { isRead: node.config.isRead } : {}), ...(node.type === "task.create" ? { title: node.config.title, assignedUserId: node.config.assignedUserId, dueInHours: node.config.dueInHours } : {}), ...(node.type === "notification.create" ? { recipientUserId: node.config.recipientUserId, titleLength: node.config.title.length, bodyLength: node.config.body.length } : {}), ...(node.type === "message.send" ? { channel: event.type === "message.received" ? event.payload.channel : "unknown", bodyLength: node.config.body.length, sandbox: true } : {}) };
         await client.query(
           `INSERT INTO public.automation_run_steps (tenant_id,run_id,node_id,node_type,status,attempts,input_snapshot,output_snapshot,started_at,finished_at)
            VALUES ($1::uuid,$2::uuid,$3::uuid,$4,'succeeded',1,$5::jsonb,$6::jsonb,now(),now())
@@ -305,7 +309,7 @@ function workflowDefinition(value: unknown): AutomationWorkflowDefinition {
   return value as AutomationWorkflowDefinition;
 }
 
-function executeControlNode(event: AutomationEvent, definition: AutomationWorkflowDefinition, node: Exclude<AutomationWorkflowNode, { type: "conversation.evaluate_messages" | "conversation.classify_intent" | "opportunity.update_stage" | "opportunity.assign" | "appointment.update_status" | "contact.manage_tag" | "contact.update_field" | "conversation.assign" | "conversation.update_read_status" | "task.create" }>): { nextNodeId?: string; finished: boolean; waitSeconds?: number; output: Record<string, unknown> } {
+function executeControlNode(event: AutomationEvent, definition: AutomationWorkflowDefinition, node: Exclude<AutomationWorkflowNode, { type: "conversation.evaluate_messages" | "conversation.classify_intent" | "opportunity.update_stage" | "opportunity.assign" | "appointment.update_status" | "contact.manage_tag" | "contact.update_field" | "conversation.assign" | "conversation.update_read_status" | "task.create" | "notification.create" | "message.send" }>): { nextNodeId?: string; finished: boolean; waitSeconds?: number; output: Record<string, unknown> } {
   if (node.type === "trigger.event") {
     if (node.config.eventType !== event.type) throw new Error("El trigger no coincide con el evento de entrada.");
     return { nextNodeId: findAutomationNextNode(definition, node.id, "next"), finished: false, output: { acceptedEventId: event.eventId } };
@@ -684,4 +688,79 @@ async function executeOpportunityAssignmentNode(
 function safeError(error: unknown): string {
   const message = error instanceof Error ? error.message : "Error interno de ejecución.";
   return message.replace(/[\r\n\t]+/g, " ").slice(0, 240);
+}
+
+async function executeSandboxMessageNode(
+  client: PoolClient, tenantId: string, runId: string, event: AutomationEvent, definition: AutomationWorkflowDefinition,
+  node: Extract<AutomationWorkflowNode, { type: "message.send" }>, enabled: boolean,
+): Promise<{ nextNodeId?: string; finished: false; waitSeconds?: undefined; output: Record<string, unknown> }> {
+  if (!enabled) throw new Error("El envío sandbox de automatizaciones está deshabilitado en este entorno.");
+  if (event.type !== "message.received" || event.entity.type !== "message") throw new Error("El envío requiere un mensaje entrante reciente como trigger.");
+  const conversationId = event.payload.conversationId;
+  const incoming = await client.query<{ contact_id: string; channel: string; consent_state: string; created_at: Date; content: string }>(
+    `SELECT c.contact_id::text AS contact_id,c.channel,ct.consent_state,m.created_at,m.content
+       FROM public.conversations c JOIN public.contacts ct ON ct.tenant_id=c.tenant_id AND ct.id=c.contact_id
+       JOIN public.messages m ON m.tenant_id=c.tenant_id AND m.conversation_id=c.id AND m.id=$4::uuid AND m.direction='inbound'
+      WHERE c.tenant_id=$1::uuid AND c.id=$2::uuid AND ct.id=$3::uuid AND c.state='open'`,
+    [tenantId, conversationId, event.payload.contactId, event.entity.id],
+  );
+  const current = incoming.rows[0];
+  if (!current) throw new Error("No encontramos una conversación abierta y el mensaje de origen dentro del dealer.");
+  const channel = current.channel.trim().toLocaleLowerCase("en-US");
+  if (!["messenger", "instagram", "whatsapp"].includes(channel)) return { nextNodeId: findAutomationNextNode(definition,node.id,"next"), finished:false, output:{ status:"suppressed", reason:"unsupported_channel", channel } };
+  const recentInbound = await client.query<{ created_at: Date; content: string; newer: boolean }>(
+    `SELECT created_at,content,EXISTS (
+       SELECT 1 FROM public.messages later WHERE later.tenant_id=$1::uuid AND later.conversation_id=$2::uuid
+         AND later.direction='inbound' AND later.id<>$3::uuid AND later.created_at>=m.created_at
+     ) AS newer
+       FROM public.messages m WHERE m.tenant_id=$1::uuid AND m.conversation_id=$2::uuid AND m.id=$3::uuid AND m.direction='inbound'`,
+    [tenantId,conversationId,event.entity.id],
+  );
+  const latest = recentInbound.rows[0];
+  if (!latest) throw new Error("No encontramos un mensaje entrante reciente para esta conversación.");
+  const optOut = /^(?:STOP|SALIR|CANCELAR|BAJA|PARAR|UNSUBSCRIBE|QUIT|END)[.!\s]*$/i.test(latest.content.trim());
+  if (optOut) {
+    await client.query("UPDATE public.contacts SET consent_state='denied' WHERE tenant_id=$1::uuid AND id=$2::uuid AND consent_state IS DISTINCT FROM 'denied'",[tenantId,event.payload.contactId]);
+    return { nextNodeId: findAutomationNextNode(definition,node.id,"next"), finished:false, output:{ status:"suppressed", reason:"opt_out", channel } };
+  }
+  if (latest.newer) return { nextNodeId: findAutomationNextNode(definition,node.id,"next"), finished:false, output:{ status:"suppressed", reason:"client_replied_after_trigger", channel } };
+  if (current.consent_state !== "granted") return { nextNodeId: findAutomationNextNode(definition,node.id,"next"), finished:false, output:{ status:"suppressed", reason:"consent_not_granted", channel } };
+  if (Date.now() - new Date(latest.created_at).getTime() > 24 * 60 * 60 * 1000) return { nextNodeId: findAutomationNextNode(definition,node.id,"next"), finished:false, output:{ status:"suppressed", reason:"messaging_window_expired", channel } };
+  const reference = `automation:${runId}:${node.id}`;
+  const inserted = await client.query<{ id: string }>(
+    `INSERT INTO public.automation_sandbox_deliveries (tenant_id,run_id,node_id,conversation_id,contact_id,channel,body,reference_key)
+     VALUES ($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6,$7,$8) ON CONFLICT (tenant_id,reference_key) DO NOTHING RETURNING id::text AS id`,
+    [tenantId,runId,node.id,conversationId,event.payload.contactId,channel,node.config.body.trim(),reference],
+  );
+  const delivery = inserted.rows[0] ?? (await client.query<{ id: string }>("SELECT id::text AS id FROM public.automation_sandbox_deliveries WHERE tenant_id=$1::uuid AND reference_key=$2",[tenantId,reference])).rows[0];
+  if (!delivery) throw new Error("No pudimos confirmar el registro de envío sandbox.");
+  return { nextNodeId: findAutomationNextNode(definition,node.id,"next"), finished:false, output:{ status:"simulated", sandbox:true, deliveryId:delivery.id, channel, created:Boolean(inserted.rows[0]) } };
+}
+
+async function executeCreateNotificationNode(
+  client: PoolClient, tenantId: string, runId: string, definition: AutomationWorkflowDefinition,
+  node: Extract<AutomationWorkflowNode, { type: "notification.create" }>,
+): Promise<{ nextNodeId?: string; finished: false; waitSeconds?: undefined; output: Record<string, unknown> }> {
+  const recipient = await client.query(
+    `SELECT 1 FROM public.user_tenant_memberships m
+       JOIN public.app_users u ON u.id=m.user_id
+      WHERE m.tenant_id=$1::uuid AND m.user_id=$2::uuid AND u.account_type='user' AND u.status='active'`,
+    [tenantId,node.config.recipientUserId],
+  );
+  if (!recipient.rowCount) throw new Error("El destinatario debe ser un usuario activo del dealer del workflow.");
+  const referenceId = `automation:${runId}:${node.id}`;
+  const inserted = await client.query<{ id: string }>(
+    `INSERT INTO public.crm_notifications (tenant_id,recipient_user_id,title,body,automation_reference_id)
+     VALUES ($1::uuid,$2::uuid,$3,$4,$5)
+     ON CONFLICT (tenant_id,automation_reference_id) DO NOTHING
+     RETURNING id::text AS id`,
+    [tenantId,node.config.recipientUserId,node.config.title.trim(),node.config.body.trim(),referenceId],
+  );
+  const notification = inserted.rows[0] ?? (await client.query<{ id: string }>(
+    "SELECT id::text AS id FROM public.crm_notifications WHERE tenant_id=$1::uuid AND automation_reference_id=$2",
+    [tenantId,referenceId],
+  )).rows[0];
+  if (!notification) throw new Error("No pudimos recuperar el aviso interno de esta ejecución.");
+  return { nextNodeId: findAutomationNextNode(definition,node.id,"next"), finished:false,
+    output:{ notificationId:notification.id,recipientUserId:node.config.recipientUserId,created:Boolean(inserted.rows[0]) } };
 }

@@ -241,6 +241,7 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
         automationClassificationModel?.classifyIntent
           ? async (input) => (await automationClassificationModel.classifyIntent!(input)).value
           : undefined,
+        config.automationMessageSandboxEnabled,
       )
     : undefined;
   if (automationEngine) {

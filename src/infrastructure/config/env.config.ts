@@ -36,6 +36,7 @@ export type AppConfig = {
   mediaUnderstandingEnabled: boolean;
   automationEngineEnabled: boolean;
   automationEnginePollMs: number;
+  automationMessageSandboxEnabled: boolean;
   automationAiClassificationEnabled: boolean;
   whisperCliPath?: string;
   whisperModelPath?: string;
@@ -129,6 +130,7 @@ export function loadAppConfig(): AppConfig {
     mediaUnderstandingEnabled: booleanEnv("MEDIA_UNDERSTANDING_ENABLED", false),
     automationEngineEnabled: booleanEnv("AUTOMATION_ENGINE_ENABLED", false),
     automationEnginePollMs: positiveNumberEnv("AUTOMATION_ENGINE_POLL_MS", 1000),
+    automationMessageSandboxEnabled: nodeEnv !== "production" && booleanEnv("AUTOMATION_MESSAGE_SANDBOX_ENABLED", false),
     automationAiClassificationEnabled,
     whisperCliPath: process.env.WHISPER_CLI_PATH?.trim() || undefined,
     whisperModelPath: process.env.WHISPER_MODEL_PATH?.trim() || undefined,

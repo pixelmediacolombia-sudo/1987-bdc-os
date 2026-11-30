@@ -1,7 +1,7 @@
 import { AUTOMATION_EVENT_TYPES, type AutomationEventType } from "./automation-event";
 
 export const AUTOMATION_WORKFLOW_SCHEMA_VERSION = 1 as const;
-export const AUTOMATION_WORKFLOW_NODE_TYPES = ["trigger.event", "condition.if", "condition.switch", "conversation.evaluate_messages", "conversation.classify_intent", "flow.wait", "opportunity.update_stage", "opportunity.assign", "appointment.update_status", "contact.manage_tag", "contact.update_field", "task.create", "conversation.assign", "conversation.update_read_status", "flow.end"] as const;
+export const AUTOMATION_WORKFLOW_NODE_TYPES = ["trigger.event", "condition.if", "condition.switch", "conversation.evaluate_messages", "conversation.classify_intent", "flow.wait", "opportunity.update_stage", "opportunity.assign", "appointment.update_status", "contact.manage_tag", "contact.update_field", "task.create", "conversation.assign", "conversation.update_read_status", "notification.create", "message.send", "flow.end"] as const;
 export type AutomationWorkflowNodeType = (typeof AUTOMATION_WORKFLOW_NODE_TYPES)[number];
 export type AutomationWorkflowConditionField =
   | "event.type"
@@ -28,6 +28,8 @@ export type AutomationWorkflowNode =
   | { id: string; type: "task.create"; position: { x: number; y: number }; config: { title: string; description?: string; assignedUserId: string | null; dueInHours: number } }
   | { id: string; type: "conversation.assign"; position: { x: number; y: number }; config: { assignedUserId: string | null } }
   | { id: string; type: "conversation.update_read_status"; position: { x: number; y: number }; config: { isRead: boolean } }
+  | { id: string; type: "notification.create"; position: { x: number; y: number }; config: { recipientUserId: string; title: string; body: string } }
+  | { id: string; type: "message.send"; position: { x: number; y: number }; config: { body: string } }
   | { id: string; type: "flow.end"; position: { x: number; y: number }; config: { outcome: "complete" | "stop" } };
 
 export type AutomationWorkflowEdge = {
@@ -181,6 +183,10 @@ export function validateAutomationWorkflowDefinition(value: unknown): Automation
   if (messageEvaluations.length && (!triggers[0] || !["message.received", "message.sent", "conversation.assigned", "conversation.status_changed"].includes(triggers[0].config.eventType))) {
     for (const node of messageEvaluations) issues.push({ code: "invalid_node", message: "La evaluación de mensajes requiere un trigger de mensaje o conversación.", nodeId: node.id });
   }
+  const messageSends = [...byId.values()].filter((node) => node.type === "message.send");
+  if (messageSends.length && (!triggers[0] || triggers[0].config.eventType !== "message.received")) {
+    for (const node of messageSends) issues.push({ code: "invalid_node", message: "El mensaje sandbox requiere el trigger de mensaje entrante.", nodeId: node.id });
+  }
   const messageClassifications = [...byId.values()].filter((node) => node.type === "conversation.classify_intent");
   if (messageClassifications.length > 1) {
     for (const node of messageClassifications) issues.push({ code: "invalid_node", message: "Por ahora, cada workflow admite una sola clasificación con IA para limitar consumo.", nodeId: node.id });
@@ -316,6 +322,16 @@ function isNodeConfigValid(value: Record<string, unknown>): boolean {
   if (value.type === "conversation.assign") {
     return exactKeys(value, ["id", "type", "position", "config"]) && exactKeys(value.config, ["assignedUserId"])
       && (value.config.assignedUserId === null || (typeof value.config.assignedUserId === "string" && UUID.test(value.config.assignedUserId)));
+  }
+  if (value.type === "notification.create") {
+    return exactKeys(value, ["id", "type", "position", "config"]) && exactKeys(value.config, ["recipientUserId", "title", "body"])
+      && typeof value.config.recipientUserId === "string" && UUID.test(value.config.recipientUserId)
+      && typeof value.config.title === "string" && value.config.title.trim().length >= 2 && value.config.title.trim().length <= 120
+      && typeof value.config.body === "string" && value.config.body.trim().length >= 1 && value.config.body.trim().length <= 1000;
+  }
+  if (value.type === "message.send") {
+    return exactKeys(value, ["id", "type", "position", "config"]) && exactKeys(value.config, ["body"])
+      && typeof value.config.body === "string" && value.config.body.trim().length >= 1 && value.config.body.trim().length <= 1000;
   }
   if (value.type === "conversation.update_read_status") {
     return exactKeys(value, ["id", "type", "position", "config"]) && exactKeys(value.config, ["isRead"])
