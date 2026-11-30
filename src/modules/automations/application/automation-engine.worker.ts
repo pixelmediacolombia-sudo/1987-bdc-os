@@ -13,6 +13,7 @@ type RunRow = {
   id: string; tenant_id: string; workflow_id: string; workflow_revision: number; event_type: string;
   event_snapshot: unknown; workflow_snapshot: unknown; current_node_id: string | null; attempts: number; lock_token: string;
 };
+type IntentClassifier = (input: { question: string; messages: Array<{ direction: "inbound" | "outbound"; content: string }> }) => Promise<{ matched: boolean; confidence: number }>;
 
 const BATCH_SIZE = 25;
 const LEASE_SECONDS = 120;
@@ -23,7 +24,7 @@ export class AutomationEngineWorker {
   private activePoll: Promise<void> | undefined;
   private stopped = true;
 
-  constructor(private readonly pool: Pool, private readonly pollMs = 1000) {}
+  constructor(private readonly pool: Pool, private readonly pollMs = 1000, private readonly intentClassifier?: IntentClassifier) {}
 
   async start(): Promise<void> {
     if (!this.stopped) return;
@@ -115,6 +116,15 @@ export class AutomationEngineWorker {
 
   private async executeRun(claim: RunRow): Promise<void> {
     try {
+      const claimedDefinition = workflowDefinition(claim.workflow_snapshot);
+      const claimedEvent = parseAutomationEvent(claim.event_snapshot);
+      if (claim.current_node_id) {
+        const claimedNode = findAutomationNode(claimedDefinition, claim.current_node_id);
+        if (claimedNode.type === "conversation.classify_intent") {
+          await this.executeIntentClassificationNode(claim, claimedEvent, claimedDefinition, claimedNode);
+          return;
+        }
+      }
       await this.withTenant(claim.tenant_id, async (client) => {
         const locked = await client.query<RunRow>(
           `SELECT id::text AS id,tenant_id::text AS tenant_id,workflow_id::text AS workflow_id,workflow_revision,event_type,
@@ -146,6 +156,10 @@ export class AutomationEngineWorker {
                   ? await executeConversationReadStatusNode(client, run.tenant_id, run.id, event, definition, node)
                 : node.type === "task.create"
                   ? await executeCreateTaskNode(client, run.tenant_id, run.id, event, definition, node)
+              : node.type === "conversation.evaluate_messages"
+                ? await executeMessageSearchNode(client, run.tenant_id, event, definition, node)
+              : node.type === "conversation.classify_intent"
+                ? (() => { throw new Error("La clasificación IA debe ejecutarse fuera de la transacción de persistencia."); })()
               : executeControlNode(event, definition, node);
         const stepInput = { eventId: event.eventId, eventType: event.type, nodeId: node.id, ...(node.type === "opportunity.update_stage" ? { stage: node.config.stage } : {}), ...(node.type === "appointment.update_status" ? { status: node.config.status } : {}), ...(node.type === "contact.manage_tag" ? node.config : {}), ...(node.type === "contact.update_field" ? { field: node.config.field } : {}), ...(node.type === "conversation.assign" || node.type === "opportunity.assign" ? { assignedUserId: node.config.assignedUserId } : {}), ...(node.type === "conversation.update_read_status" ? { isRead: node.config.isRead } : {}), ...(node.type === "task.create" ? { title: node.config.title, assignedUserId: node.config.assignedUserId, dueInHours: node.config.dueInHours } : {}) };
         await client.query(
@@ -177,6 +191,76 @@ export class AutomationEngineWorker {
     } catch (error) {
       await this.failRun(claim, safeError(error));
     }
+  }
+
+  private async executeIntentClassificationNode(
+    claim: RunRow,
+    event: AutomationEvent,
+    definition: AutomationWorkflowDefinition,
+    node: Extract<AutomationWorkflowNode, { type: "conversation.classify_intent" }>,
+  ): Promise<void> {
+    if (!this.intentClassifier) throw new Error("La clasificación IA está deshabilitada para este entorno.");
+    const conversationId = event.entity.type === "conversation"
+      ? event.entity.id
+      : event.entity.type === "message" && (event.type === "message.received" || event.type === "message.sent")
+        ? event.payload.conversationId
+        : undefined;
+    if (!conversationId) throw new Error("La clasificación requiere una conversación de origen válida.");
+
+    const messages = await this.withTenant(claim.tenant_id, async (client) => {
+      const conversation = await client.query("SELECT 1 FROM public.conversations WHERE tenant_id=$1::uuid AND id=$2::uuid", [claim.tenant_id, conversationId]);
+      if (conversation.rowCount !== 1) throw new Error("No encontramos la conversación dentro del dealer del workflow.");
+      const result = await client.query<{ direction: "inbound" | "outbound"; content: string }>(
+        `SELECT direction,content FROM public.messages
+          WHERE tenant_id=$1::uuid AND conversation_id=$2::uuid
+            AND (direction='inbound' OR (direction='outbound' AND status='sent'))
+          ORDER BY created_at DESC,id DESC LIMIT $3::integer`,
+        [claim.tenant_id, conversationId, node.config.maxMessages],
+      );
+      let remainingCharacters = 4000;
+      return result.rows.reverse().flatMap((message) => {
+        if (remainingCharacters <= 0) return [];
+        const content = message.content.slice(0, remainingCharacters);
+        remainingCharacters -= content.length;
+        return [{ direction: message.direction, content }];
+      });
+    });
+    const classified = await this.intentClassifier({ question: node.config.question.trim(), messages });
+    const selectedPort = classified.matched ? "true" : "false";
+    const nextNodeId = findAutomationNextNode(definition, node.id, selectedPort);
+
+    // Store only bounded metadata and the classification; message text never enters the run log.
+    await this.withTenant(claim.tenant_id, async (client) => {
+      const locked = await client.query(
+        `SELECT 1 FROM public.automation_runs WHERE tenant_id=$1::uuid AND id=$2::uuid
+          AND status='running' AND lock_token=$3::uuid FOR UPDATE`,
+        [claim.tenant_id, claim.id, claim.lock_token],
+      );
+      if (locked.rowCount !== 1) throw new Error("Se perdió el lease de la ejecución.");
+      await client.query(
+        `INSERT INTO public.automation_run_steps (tenant_id,run_id,node_id,node_type,status,attempts,input_snapshot,output_snapshot,started_at,finished_at)
+         VALUES ($1::uuid,$2::uuid,$3::uuid,'conversation.classify_intent','succeeded',1,$4::jsonb,$5::jsonb,now(),now())
+         ON CONFLICT (tenant_id,run_id,node_id) DO UPDATE SET node_type=EXCLUDED.node_type,status='succeeded',
+           attempts=automation_run_steps.attempts+1,input_snapshot=EXCLUDED.input_snapshot,output_snapshot=EXCLUDED.output_snapshot,
+           error_message=NULL,started_at=now(),finished_at=now()`,
+        [claim.tenant_id, claim.id, node.id, JSON.stringify({ eventId: event.eventId, eventType: event.type, nodeId: node.id, question: node.config.question.trim(), inspectedCount: messages.length }), JSON.stringify({ matched: classified.matched, confidence: classified.confidence, selectedPort, inspectedCount: messages.length })],
+      );
+      if (nextNodeId) {
+        await client.query(
+          `UPDATE public.automation_runs SET status='queued',current_node_id=$4::uuid,attempts=0,available_at=now(),
+             lock_token=NULL,locked_at=NULL,last_error=NULL,updated_at=now()
+           WHERE tenant_id=$1::uuid AND id=$2::uuid AND status='running' AND lock_token=$3::uuid`,
+          [claim.tenant_id, claim.id, claim.lock_token, nextNodeId],
+        );
+      } else {
+        await client.query(
+          `UPDATE public.automation_runs SET status='succeeded',current_node_id=NULL,attempts=0,lock_token=NULL,
+             locked_at=NULL,last_error=NULL,finished_at=now(),updated_at=now()
+           WHERE tenant_id=$1::uuid AND id=$2::uuid AND status='running' AND lock_token=$3::uuid`,
+          [claim.tenant_id, claim.id, claim.lock_token],
+        );
+      }
+    });
   }
 
   private async failRun(run: RunRow, message: string): Promise<void> {
@@ -221,7 +305,7 @@ function workflowDefinition(value: unknown): AutomationWorkflowDefinition {
   return value as AutomationWorkflowDefinition;
 }
 
-function executeControlNode(event: AutomationEvent, definition: AutomationWorkflowDefinition, node: Exclude<AutomationWorkflowNode, { type: "opportunity.update_stage" | "opportunity.assign" | "appointment.update_status" | "contact.manage_tag" | "contact.update_field" | "conversation.assign" | "conversation.update_read_status" | "task.create" }>): { nextNodeId?: string; finished: boolean; waitSeconds?: number; output: Record<string, unknown> } {
+function executeControlNode(event: AutomationEvent, definition: AutomationWorkflowDefinition, node: Exclude<AutomationWorkflowNode, { type: "conversation.evaluate_messages" | "conversation.classify_intent" | "opportunity.update_stage" | "opportunity.assign" | "appointment.update_status" | "contact.manage_tag" | "contact.update_field" | "conversation.assign" | "conversation.update_read_status" | "task.create" }>): { nextNodeId?: string; finished: boolean; waitSeconds?: number; output: Record<string, unknown> } {
   if (node.type === "trigger.event") {
     if (node.config.eventType !== event.type) throw new Error("El trigger no coincide con el evento de entrada.");
     return { nextNodeId: findAutomationNextNode(definition, node.id, "next"), finished: false, output: { acceptedEventId: event.eventId } };
@@ -237,6 +321,49 @@ function executeControlNode(event: AutomationEvent, definition: AutomationWorkfl
   }
   if (node.type === "flow.wait") return { nextNodeId: findAutomationNextNode(definition, node.id, "next"), finished: false, waitSeconds: node.config.durationSeconds, output: { waitSeconds: node.config.durationSeconds } };
   return { finished: true, output: { outcome: node.config.outcome } };
+}
+
+async function executeMessageSearchNode(
+  client: PoolClient,
+  tenantId: string,
+  event: AutomationEvent,
+  definition: AutomationWorkflowDefinition,
+  node: Extract<AutomationWorkflowNode, { type: "conversation.evaluate_messages" }>,
+): Promise<{ nextNodeId: string; finished: false; waitSeconds?: undefined; output: Record<string, unknown> }> {
+  const conversationId = event.entity.type === "conversation"
+    ? event.entity.id
+    : event.entity.type === "message" && (event.type === "message.received" || event.type === "message.sent")
+      ? event.payload.conversationId
+      : undefined;
+  if (!conversationId) throw new Error("La evaluación requiere una conversación de origen válida.");
+  const conversation = await client.query(
+    "SELECT 1 FROM public.conversations WHERE tenant_id=$1::uuid AND id=$2::uuid",
+    [tenantId, conversationId],
+  );
+  if (conversation.rowCount !== 1) throw new Error("No encontramos la conversación dentro del dealer del workflow.");
+  const maxMessages = node.config.source === "latest" ? 1 : node.config.maxMessages;
+  const result = await client.query<{ inspected_count: number; matching_count: number }>(
+    `WITH recent_messages AS (
+       SELECT content FROM public.messages
+        WHERE tenant_id=$1::uuid AND conversation_id=$2::uuid
+          AND (direction='inbound' OR (direction='outbound' AND status='sent'))
+        ORDER BY created_at DESC,id DESC LIMIT $3::integer
+     )
+     SELECT COUNT(*)::integer AS inspected_count,
+            COUNT(*) FILTER (WHERE position(lower($4::text) in lower(content)) > 0)::integer AS matching_count
+       FROM recent_messages`,
+    [tenantId, conversationId, maxMessages, node.config.text.trim()],
+  );
+  const inspectedCount = result.rows[0]?.inspected_count ?? 0;
+  const matchingCount = result.rows[0]?.matching_count ?? 0;
+  const hasMessages = inspectedCount > 0;
+  const matched = hasMessages && (node.config.operator === "contains" ? matchingCount > 0 : matchingCount === 0);
+  const selectedPort = matched ? "true" : "false";
+  return {
+    nextNodeId: findAutomationNextNode(definition, node.id, selectedPort),
+    finished: false,
+    output: { matched, inspectedCount, matchingCount, selectedPort },
+  };
 }
 
 async function executeContactTagNode(

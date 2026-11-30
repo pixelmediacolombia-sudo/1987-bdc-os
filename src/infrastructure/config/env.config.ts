@@ -36,6 +36,7 @@ export type AppConfig = {
   mediaUnderstandingEnabled: boolean;
   automationEngineEnabled: boolean;
   automationEnginePollMs: number;
+  automationAiClassificationEnabled: boolean;
   whisperCliPath?: string;
   whisperModelPath?: string;
   ffmpegCliPath?: string;
@@ -67,6 +68,8 @@ export function loadAppConfig(): AppConfig {
   const conversationalAiEnabled = booleanEnv("CONVERSATIONAL_AI_ENABLED", false);
   const conversationalModelApiKey = process.env.CONVERSATIONAL_MODEL_API_KEY?.trim() || undefined;
   if (conversationalAiEnabled && !conversationalModelApiKey) throw new Error("CONVERSATIONAL_MODEL_API_KEY is required when CONVERSATIONAL_AI_ENABLED=true");
+  const automationAiClassificationEnabled = booleanEnv("AUTOMATION_AI_CLASSIFICATION_ENABLED", false);
+  if (automationAiClassificationEnabled && !conversationalModelApiKey) throw new Error("CONVERSATIONAL_MODEL_API_KEY is required when AUTOMATION_AI_CLASSIFICATION_ENABLED=true");
 
   if (Buffer.byteLength(encryptionSecret, "utf8") < 32) {
     throw new Error("ENCRYPTION_SECRET must contain at least 32 UTF-8 bytes");
@@ -126,6 +129,7 @@ export function loadAppConfig(): AppConfig {
     mediaUnderstandingEnabled: booleanEnv("MEDIA_UNDERSTANDING_ENABLED", false),
     automationEngineEnabled: booleanEnv("AUTOMATION_ENGINE_ENABLED", false),
     automationEnginePollMs: positiveNumberEnv("AUTOMATION_ENGINE_POLL_MS", 1000),
+    automationAiClassificationEnabled,
     whisperCliPath: process.env.WHISPER_CLI_PATH?.trim() || undefined,
     whisperModelPath: process.env.WHISPER_MODEL_PATH?.trim() || undefined,
     ffmpegCliPath: process.env.FFMPEG_CLI_PATH?.trim() || undefined,

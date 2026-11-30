@@ -1,7 +1,7 @@
 import { AUTOMATION_EVENT_TYPES, type AutomationEventType } from "./automation-event";
 
 export const AUTOMATION_WORKFLOW_SCHEMA_VERSION = 1 as const;
-export const AUTOMATION_WORKFLOW_NODE_TYPES = ["trigger.event", "condition.if", "condition.switch", "flow.wait", "opportunity.update_stage", "opportunity.assign", "appointment.update_status", "contact.manage_tag", "contact.update_field", "task.create", "conversation.assign", "conversation.update_read_status", "flow.end"] as const;
+export const AUTOMATION_WORKFLOW_NODE_TYPES = ["trigger.event", "condition.if", "condition.switch", "conversation.evaluate_messages", "conversation.classify_intent", "flow.wait", "opportunity.update_stage", "opportunity.assign", "appointment.update_status", "contact.manage_tag", "contact.update_field", "task.create", "conversation.assign", "conversation.update_read_status", "flow.end"] as const;
 export type AutomationWorkflowNodeType = (typeof AUTOMATION_WORKFLOW_NODE_TYPES)[number];
 export type AutomationWorkflowConditionField =
   | "event.type"
@@ -17,6 +17,8 @@ export type AutomationWorkflowNode =
   | { id: string; type: "trigger.event"; position: { x: number; y: number }; config: { eventType: AutomationEventType } }
   | { id: string; type: "condition.if"; position: { x: number; y: number }; config: { field: AutomationWorkflowConditionField; operator: AutomationWorkflowOperator; value?: string } }
   | { id: string; type: "condition.switch"; position: { x: number; y: number }; config: { field: AutomationWorkflowConditionField; cases: Array<{ id: string; value: string }> } }
+  | { id: string; type: "conversation.evaluate_messages"; position: { x: number; y: number }; config: { source: "latest" | "recent"; operator: "contains" | "not_contains"; text: string; maxMessages: number } }
+  | { id: string; type: "conversation.classify_intent"; position: { x: number; y: number }; config: { question: string; maxMessages: number } }
   | { id: string; type: "flow.wait"; position: { x: number; y: number }; config: { durationSeconds: number } }
   | { id: string; type: "opportunity.update_stage"; position: { x: number; y: number }; config: { stage: "new" | "working" | "closing" | "won" | "lost" } }
   | { id: string; type: "opportunity.assign"; position: { x: number; y: number }; config: { assignedUserId: string | null } }
@@ -144,7 +146,7 @@ export function validateAutomationWorkflowDefinition(value: unknown): Automation
     if (node.type === "trigger.event" && ins.length > 0) issues.push({ code: "invalid_edge", message: "El trigger no puede tener una conexión de entrada.", nodeId: node.id });
     if (node.type === "flow.end" && outs.length > 0) issues.push({ code: "invalid_edge", message: "El nodo de fin no puede tener conexiones de salida.", nodeId: node.id });
     if (ins.length > 1) issues.push({ code: "multiple_incoming", message: "Un nodo solo admite una conexión de entrada en v1.", nodeId: node.id });
-    if (node.type === "condition.if") {
+    if (node.type === "condition.if" || node.type === "conversation.evaluate_messages" || node.type === "conversation.classify_intent") {
       for (const port of ["true", "false"] as const) {
         if (outs.filter((edge) => edge.sourcePort === port).length !== 1) {
           issues.push({ code: "missing_branch", message: `Conecta la salida ${port === "true" ? "Verdadero" : "Falso"}.`, nodeId: node.id });
@@ -174,6 +176,22 @@ export function validateAutomationWorkflowDefinition(value: unknown): Automation
     if (!trigger || !["conversation.assigned", "conversation.status_changed"].includes(trigger.config.eventType)) {
       for (const node of conversationActions) issues.push({ code: "invalid_node", message: "La acción requiere un trigger de conversación.", nodeId: node.id });
     }
+  }
+  const messageEvaluations = [...byId.values()].filter((node) => node.type === "conversation.evaluate_messages");
+  if (messageEvaluations.length && (!triggers[0] || !["message.received", "message.sent", "conversation.assigned", "conversation.status_changed"].includes(triggers[0].config.eventType))) {
+    for (const node of messageEvaluations) issues.push({ code: "invalid_node", message: "La evaluación de mensajes requiere un trigger de mensaje o conversación.", nodeId: node.id });
+  }
+  const messageClassifications = [...byId.values()].filter((node) => node.type === "conversation.classify_intent");
+  if (messageClassifications.length > 1) {
+    for (const node of messageClassifications) issues.push({ code: "invalid_node", message: "Por ahora, cada workflow admite una sola clasificación con IA para limitar consumo.", nodeId: node.id });
+  }
+  for (const node of messageClassifications) {
+    if (node.config.question.trim().length < 8 || node.config.question.trim().length > 240 || !Number.isInteger(node.config.maxMessages) || node.config.maxMessages < 1 || node.config.maxMessages > 5) {
+      issues.push({ code: "invalid_node", message: "Define una pregunta de clasificación de hasta 240 caracteres y entre 1 y 5 mensajes recientes.", nodeId: node.id });
+    }
+  }
+  if (messageClassifications.length && (!triggers[0] || !["message.received", "message.sent", "conversation.assigned", "conversation.status_changed"].includes(triggers[0].config.eventType))) {
+    for (const node of messageClassifications) issues.push({ code: "invalid_node", message: "La clasificación requiere un trigger de mensaje o conversación.", nodeId: node.id });
   }
   const opportunityActions = [...byId.values()].filter((node) => node.type === "opportunity.assign");
   const trigger = triggers[0];
@@ -239,6 +257,20 @@ function isNodeConfigValid(value: Record<string, unknown>): boolean {
       return true;
     });
   }
+  if (value.type === "conversation.evaluate_messages") {
+    const config = value.config;
+    return exactKeys(value, ["id", "type", "position", "config"]) && exactKeys(config, ["source", "operator", "text", "maxMessages"])
+      && (config.source === "latest" || config.source === "recent")
+      && (config.operator === "contains" || config.operator === "not_contains")
+      && typeof config.text === "string" && config.text.trim().length > 0 && config.text.trim().length <= 120
+      && Number.isInteger(config.maxMessages) && Number(config.maxMessages) >= 1 && Number(config.maxMessages) <= 20
+      && (config.source !== "latest" || config.maxMessages === 1);
+  }
+  if (value.type === "conversation.classify_intent") {
+    return exactKeys(value, ["id", "type", "position", "config"]) && exactKeys(value.config, ["question", "maxMessages"])
+      && typeof value.config.question === "string" && value.config.question.trim().length >= 8 && value.config.question.trim().length <= 240
+      && Number.isInteger(value.config.maxMessages) && (value.config.maxMessages as number) >= 1 && (value.config.maxMessages as number) <= 5;
+  }
   if (value.type === "flow.end") {
     return exactKeys(value, ["id", "type", "position", "config"]) && exactKeys(value.config, ["outcome"])
       && (value.config.outcome === "complete" || value.config.outcome === "stop");
@@ -293,7 +325,7 @@ function isNodeConfigValid(value: Record<string, unknown>): boolean {
 }
 
 function isValidSourcePort(node: AutomationWorkflowNode, port: unknown): boolean {
-  if (node.type === "condition.if") return port === "true" || port === "false";
+  if (node.type === "condition.if" || node.type === "conversation.evaluate_messages" || node.type === "conversation.classify_intent") return port === "true" || port === "false";
   if (node.type === "condition.switch") return port === "default" || (typeof port === "string" && node.config.cases.some((item) => port === `case:${item.id}`));
   return node.type !== "flow.end" && port === "next";
 }

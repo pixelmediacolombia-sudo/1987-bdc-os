@@ -23,7 +23,7 @@ export function createIdentityRouter(pool: Pool, options: IdentityRouteOptions):
   router.use(createOpportunitiesRouter(pool));
   router.use(createAppointmentsRouter(pool));
   router.use(createTasksRouter(pool));
-  router.use(createAutomationWorkflowsRouter(pool));
+  router.use(createAutomationWorkflowsRouter(pool, options.automationAiClassificationEnabled ?? false));
   return router;
 }
 

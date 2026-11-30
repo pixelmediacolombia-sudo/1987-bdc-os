@@ -23,6 +23,16 @@ export type ConversationalModelExtraction = {
   missingFields: string[];
 };
 
+export type ConversationalIntentClassificationInput = {
+  question: string;
+  messages: Array<{ direction: "inbound" | "outbound"; content: string }>;
+};
+
+export type ConversationalIntentClassification = {
+  matched: boolean;
+  confidence: number;
+};
+
 export type ConversationalModelUsage = {
   inputTokens?: number;
   outputTokens?: number;
@@ -34,6 +44,10 @@ export type ConversationalModelPort = {
   readonly draftingModel: string;
   extract(input: ConversationalModelExtractionInput): Promise<{
     value: ConversationalModelExtraction;
+    usage?: ConversationalModelUsage;
+  }>;
+  classifyIntent?(input: ConversationalIntentClassificationInput): Promise<{
+    value: ConversationalIntentClassification;
     usage?: ConversationalModelUsage;
   }>;
 };

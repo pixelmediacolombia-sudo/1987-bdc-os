@@ -220,11 +220,29 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
           semanticHash: `human-reply:${input.clientMessageId}`, channel: input.channel,
         }),
       },
+      automationAiClassificationEnabled: config.automationAiClassificationEnabled,
     }),
     metaWebhook: { controller: metaWebhookController, appSecret: config.metaAppSecret },
     metaOAuth: metaOAuthController,
   });
-  const automationEngine = config.automationEngineEnabled ? new AutomationEngineWorker(pool, config.automationEnginePollMs) : undefined;
+  const automationClassificationModel = config.automationAiClassificationEnabled
+    ? new OpenAICompatibleConversationalModel(
+        config.conversationalModelBaseUrl,
+        config.conversationalModelApiKey!,
+        config.conversationalExtractionModel,
+        config.conversationalDraftingModel,
+        config.conversationalModelTimeoutMs,
+      )
+    : undefined;
+  const automationEngine = config.automationEngineEnabled
+    ? new AutomationEngineWorker(
+        pool,
+        config.automationEnginePollMs,
+        automationClassificationModel?.classifyIntent
+          ? async (input) => (await automationClassificationModel.classifyIntent!(input)).value
+          : undefined,
+      )
+    : undefined;
   if (automationEngine) {
     await automationEngine.start();
     console.info(`[Automations] durable engine enabled poll_ms=${config.automationEnginePollMs}`);

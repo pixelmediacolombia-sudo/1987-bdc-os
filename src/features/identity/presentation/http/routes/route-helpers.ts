@@ -14,6 +14,7 @@ export type IdentityRouteOptions = {
   metaOAuthStart?: (tenantId: string) => string;
   redisPing?: () => Promise<string>;
   conversationReplySender?: ConversationReplySender;
+  automationAiClassificationEnabled?: boolean;
 };
 
 const SESSION_COOKIE = "bdc_os_session";

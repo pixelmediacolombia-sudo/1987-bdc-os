@@ -30,7 +30,7 @@ function serialize(row: WorkflowRow) {
 }
 
 export class AutomationWorkflowsController {
-  constructor(private readonly pool: Pool) {}
+  constructor(private readonly pool: Pool, private readonly aiClassificationEnabled = false) {}
 
   async getAutomationWorkflows(request: Request, response: Response): Promise<void> {
     try {
@@ -137,10 +137,11 @@ export class AutomationWorkflowsController {
         const definition = asRecord(row.draft_definition);
         const nodes = definition && Array.isArray(definition.nodes) ? definition.nodes.map(asRecord) : [];
         const effects = nodes.filter((node) => node && !["trigger.event", "condition.if", "condition.switch", "flow.wait", "flow.end"].includes(String(node.type)));
-        const supportedActions = new Set(["opportunity.update_stage", "opportunity.assign", "appointment.update_status", "contact.manage_tag", "contact.update_field", "conversation.assign", "conversation.update_read_status", "task.create"]);
+        const supportedActions = new Set(["conversation.evaluate_messages", "conversation.classify_intent", "opportunity.update_stage", "opportunity.assign", "appointment.update_status", "contact.manage_tag", "contact.update_field", "conversation.assign", "conversation.update_read_status", "task.create"]);
         if (!effects.some((node) => node && supportedActions.has(String(node.type))) || effects.some((node) => !node || !supportedActions.has(String(node.type)))) {
           return { kind: "unsupported" as const };
         }
+        if (!this.aiClassificationEnabled && effects.some((node) => node?.type === "conversation.classify_intent")) return { kind: "aiDisabled" as const };
         for (const node of effects) {
           if ((node?.type !== "conversation.assign" && node?.type !== "opportunity.assign" && node?.type !== "task.create") || typeof node.config !== "object" || node.config === null || !("assignedUserId" in node.config) || node.config.assignedUserId === null) continue;
           const assignee = await client.query(
@@ -162,6 +163,7 @@ export class AutomationWorkflowsController {
       if (result.kind === "conflict") { response.status(409).json({ error: "El borrador cambió. Recárgalo antes de publicar." }); return; }
       if (result.kind === "invalid") { response.status(400).json({ error: "Corrige los errores del workflow antes de publicar.", validationIssues: result.issues }); return; }
       if (result.kind === "unsupported") { response.status(400).json({ error: "Solo se pueden publicar workflows con acciones CRM ya implementadas." }); return; }
+      if (result.kind === "aiDisabled") { response.status(400).json({ error: "La clasificación con IA no está habilitada en este entorno." }); return; }
       if (result.kind === "invalidAssignee") { response.status(400).json({ error: "El asesor seleccionado debe pertenecer al dealer y estar activo." }); return; }
       response.json({ workflow: serialize(result.row), validationIssues: [] });
     } catch { if (!response.headersSent) response.status(500).json({ error: "No pudimos publicar el workflow." }); }

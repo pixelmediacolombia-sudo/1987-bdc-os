@@ -55,6 +55,40 @@ test("requires both true and false condition outputs to be connected", () => {
   assert.ok(validateAutomationWorkflowDefinition(definition).some((issue) => issue.code === "missing_branch"));
 });
 
+test("validates bounded message search and only permits message or conversation triggers", () => {
+  const definition = validDefinition();
+  const condition = definition.nodes.find((node) => node.type === "condition.if")!;
+  definition.nodes = definition.nodes.map((node) => node.id === condition.id
+    ? { id: node.id, type: "conversation.evaluate_messages" as const, position: node.position, config: { source: "recent" as const, operator: "contains" as const, text: "financiación", maxMessages: 8 } }
+    : node);
+  const search = definition.nodes.find((node) => node.type === "conversation.evaluate_messages")!;
+  assert.deepEqual(validateAutomationWorkflowDefinition(definition), []);
+  const invalidBound = { ...definition, nodes: definition.nodes.map((node) => node.id === search.id && node.type === "conversation.evaluate_messages" ? { ...node, config: { ...node.config, maxMessages: 21 } } : node) };
+  assert.ok(validateAutomationWorkflowDefinition(invalidBound).some((issue) => issue.code === "invalid_node" && issue.nodeId === search.id));
+  const invalidTrigger = { ...definition, nodes: definition.nodes.map((node) => node.type === "trigger.event" ? { ...node, config: { eventType: "contact.created" } } : node) };
+  assert.ok(validateAutomationWorkflowDefinition(invalidTrigger).some((issue) => issue.code === "invalid_node" && issue.nodeId === search.id));
+  const latestInvalidBound = { ...definition, nodes: definition.nodes.map((node) => node.id === search.id && node.type === "conversation.evaluate_messages" ? { ...node, config: { ...node.config, source: "latest", maxMessages: 8 } } : node) };
+  assert.ok(validateAutomationWorkflowDefinition(latestInvalidBound).some((issue) => issue.code === "invalid_node" && issue.nodeId === search.id));
+});
+
+test("validates AI conversation classification with a bounded message count and both routes", () => {
+  const definition = validDefinition();
+  const condition = definition.nodes.find((node) => node.type === "condition.if")!;
+  definition.nodes = definition.nodes.map((node) => node.id === condition.id
+    ? { id: node.id, type: "conversation.classify_intent" as const, position: node.position, config: { question: "¿El cliente pregunta por financiación?", maxMessages: 5 } }
+    : node);
+  const classifier = definition.nodes.find((node) => node.type === "conversation.classify_intent")!;
+  assert.deepEqual(validateAutomationWorkflowDefinition(definition), []);
+  const invalidBound = { ...definition, nodes: definition.nodes.map((node) => node.id === classifier.id && node.type === "conversation.classify_intent" ? { ...node, config: { ...node.config, maxMessages: 6 } } : node) };
+  assert.ok(validateAutomationWorkflowDefinition(invalidBound).some((issue) => issue.code === "invalid_node" && issue.nodeId === classifier.id));
+  const duplicateClassifier = { ...definition, nodes: [...definition.nodes, { ...classifier, id: randomUUID(), position: { x: 850, y: 400 } }] };
+  assert.ok(validateAutomationWorkflowDefinition(duplicateClassifier).some((issue) => issue.code === "invalid_node" && issue.message.includes("limitar consumo")));
+  const invalidTrigger = { ...definition, nodes: definition.nodes.map((node) => node.type === "trigger.event" ? { ...node, config: { eventType: "contact.created" } } : node) };
+  assert.ok(validateAutomationWorkflowDefinition(invalidTrigger).some((issue) => issue.code === "invalid_node" && issue.nodeId === classifier.id));
+  const missingFalseBranch = { ...definition, edges: definition.edges.filter((edge) => edge.sourcePort !== "false") };
+  assert.ok(validateAutomationWorkflowDefinition(missingFalseBranch).some((issue) => issue.code === "missing_branch" && issue.nodeId === classifier.id));
+});
+
 test("validates Switch cases and requires one connection for every case and the default", () => {
   const definition = validDefinition();
   const switchId = randomUUID(); const caseOne = randomUUID(); const caseTwo = randomUUID();

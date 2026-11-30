@@ -28,7 +28,7 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
   const fixture = await pool.connect();
   const tenantIds = [randomUUID(), randomUUID()]; const userIds: string[] = [];
   const tokens = tenantIds.map(() => randomBytes(32).toString("base64url")); const hashes = tokens.map((token) => createHash("sha256").update(token).digest("hex"));
-  const app = express(); app.use(express.json()); app.use("/auth", createIdentityRouter(apiPool, { production: false }));
+  const app = express(); app.use(express.json()); app.use("/auth", createIdentityRouter(apiPool, { production: false, automationAiClassificationEnabled: true }));
   let server: ReturnType<typeof app.listen> | undefined;
   const request = (port: number, token: string, path: string, init: RequestInit = {}) => fetch(`http://127.0.0.1:${port}${path}`, { ...init, headers: { cookie: `bdc_os_session=${token}`, ...(init.body ? { "content-type": "application/json" } : {}), ...init.headers } });
   try {
@@ -850,6 +850,198 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
     assert.equal(((await taskCompleted.json()) as { task: { status: string } }).task.status, "completed");
     const taskAudit = await fixture.query<{ total: number }>("SELECT COUNT(*)::int AS total FROM public.admin_audit_events WHERE target_tenant_id=$1::uuid AND entity_id::text=$2::text AND category='tasks'", [tenantIds[0], taskRun!.task_id]);
     assert.equal(taskAudit.rows[0]?.total, 2, "task creation and completion are audited");
+
+    const contextWorkflow = await request(port, tokens[0]!, "/auth/automation/workflows", { method: "POST", body: JSON.stringify({ dealerId: tenantIds[0], name: "CRM-05-G message context" }) });
+    assert.equal(contextWorkflow.status, 201);
+    const contextWorkflowId = ((await contextWorkflow.json()) as { workflow: { id: string } }).workflow.id;
+    const contextTriggerId = randomUUID(); const contextNodeId = randomUUID(); const contextTrueEndId = randomUUID(); const contextFalseEndId = randomUUID(); const contextEventId = randomUUID(); const contextMessage = "Synthetic context phrase CRM05G-private";
+    const contextDefinition = { schemaVersion: 1, name: "CRM-05-G message context", nodes: [
+      { id: contextTriggerId, type: "trigger.event", position: { x: 0, y: 0 }, config: { eventType: "message.received" } },
+      { id: contextNodeId, type: "conversation.evaluate_messages", position: { x: 300, y: 0 }, config: { source: "recent", operator: "contains", text: "CRM05G-private", maxMessages: 8 } },
+      { id: contextTrueEndId, type: "flow.end", position: { x: 600, y: 0 }, config: { outcome: "complete" } },
+      { id: contextFalseEndId, type: "flow.end", position: { x: 600, y: 180 }, config: { outcome: "stop" } },
+    ], edges: [
+      { id: randomUUID(), source: contextTriggerId, sourcePort: "next", target: contextNodeId, targetPort: "in" },
+      { id: randomUUID(), source: contextNodeId, sourcePort: "true", target: contextTrueEndId, targetPort: "in" },
+      { id: randomUUID(), source: contextNodeId, sourcePort: "false", target: contextFalseEndId, targetPort: "in" },
+    ] };
+    const saveContext = await request(port, tokens[0]!, `/auth/automation/workflows/${contextWorkflowId}/draft?dealerId=${tenantIds[0]}`, { method: "PUT", body: JSON.stringify({ dealerId: tenantIds[0], name: contextDefinition.name, definition: contextDefinition, expectedRevision: 1 }) });
+    assert.equal(saveContext.status, 200, "bounded message context draft validates");
+    const publishContext = await request(port, tokens[0]!, `/auth/automation/workflows/${contextWorkflowId}/publish`, { method: "POST", body: JSON.stringify({ dealerId: tenantIds[0], expectedRevision: 2 }) });
+    assert.equal(publishContext.status, 200, "message-context workflows are publishable");
+    await fixture.query("BEGIN"); await fixture.query("SET LOCAL ROLE bdc"); await fixture.query("SELECT set_config('app.tenant_id',$1,true)", [tenantIds[0]]);
+    await fixture.query("INSERT INTO public.messages (tenant_id,conversation_id,direction,sender_type,content) VALUES ($1::uuid,$2::uuid,'inbound','client',$3)", [tenantIds[0], conversationId, contextMessage]);
+    await fixture.query(
+      `INSERT INTO public.automation_event_outbox (id,tenant_id,event_type,origin,actor_type,actor_id,entity_type,entity_id,payload)
+       VALUES ($1::uuid,$2::uuid,'message.received','system','contact','crm05g-e2e','message',$3::uuid,$4::jsonb)`,
+      [contextEventId, tenantIds[0], randomUUID(), JSON.stringify({ conversationId, contactId, channel: "messenger", senderType: "client" })],
+    );
+    await fixture.query("COMMIT");
+    const contextWorker = new AutomationEngineWorker(apiPool, 20); await contextWorker.start();
+    let contextRun: { status: string; step_status: string | null; input_snapshot: unknown; output_snapshot: unknown } | undefined;
+    try {
+      for (let attempt = 0; attempt < 100; attempt++) {
+        contextRun = (await fixture.query<{ status: string; step_status: string | null; input_snapshot: unknown; output_snapshot: unknown }>(
+          `SELECT r.status,s.status AS step_status,s.input_snapshot,s.output_snapshot FROM public.automation_runs r
+             JOIN public.automation_event_outbox e ON e.tenant_id=r.tenant_id AND e.id=r.event_id
+             LEFT JOIN public.automation_run_steps s ON s.tenant_id=r.tenant_id AND s.run_id=r.id AND s.node_id=$3::uuid
+            WHERE r.tenant_id=$1::uuid AND r.workflow_id=$2::uuid AND e.id=$4::uuid`,
+          [tenantIds[0], contextWorkflowId, contextNodeId, contextEventId],
+        )).rows[0];
+        if (contextRun?.status === "succeeded") break;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    } finally { await contextWorker.stop(); }
+    assert.equal(contextRun?.status, "succeeded", "message context evaluation completes");
+    assert.equal(contextRun?.step_status, "succeeded");
+    assert.equal(JSON.stringify(contextRun?.output_snapshot).includes(contextMessage), false, "message text never enters the persisted run output");
+    assert.equal(JSON.stringify(contextRun?.input_snapshot).includes(contextMessage), false, "message text never enters the persisted step input");
+    assert.deepEqual(contextRun?.output_snapshot, { matched: true, inspectedCount: 1, matchingCount: 1, selectedPort: "true" });
+
+    const classificationWorkflow = await request(port, tokens[0]!, "/auth/automation/workflows", { method: "POST", body: JSON.stringify({ dealerId: tenantIds[0], name: "CRM-05-G AI classification" }) });
+    assert.equal(classificationWorkflow.status, 201);
+    const classificationWorkflowId = ((await classificationWorkflow.json()) as { workflow: { id: string } }).workflow.id;
+    const classificationTriggerId = randomUUID(); const classificationNodeId = randomUUID(); const classificationTrueEndId = randomUUID(); const classificationFalseEndId = randomUUID();
+    const classificationDefinition = { schemaVersion: 1, name: "CRM-05-G AI classification", nodes: [
+      { id: classificationTriggerId, type: "trigger.event", position: { x: 0, y: 0 }, config: { eventType: "message.received" } },
+      { id: classificationNodeId, type: "conversation.classify_intent", position: { x: 300, y: 0 }, config: { question: "¿El cliente pregunta por financiación?", maxMessages: 3 } },
+      { id: classificationTrueEndId, type: "flow.end", position: { x: 600, y: 0 }, config: { outcome: "complete" } },
+      { id: classificationFalseEndId, type: "flow.end", position: { x: 600, y: 180 }, config: { outcome: "stop" } },
+    ], edges: [
+      { id: randomUUID(), source: classificationTriggerId, sourcePort: "next", target: classificationNodeId, targetPort: "in" },
+      { id: randomUUID(), source: classificationNodeId, sourcePort: "true", target: classificationTrueEndId, targetPort: "in" },
+      { id: randomUUID(), source: classificationNodeId, sourcePort: "false", target: classificationFalseEndId, targetPort: "in" },
+    ] };
+    const saveClassification = await request(port, tokens[0]!, `/auth/automation/workflows/${classificationWorkflowId}/draft?dealerId=${tenantIds[0]}`, { method: "PUT", body: JSON.stringify({ dealerId: tenantIds[0], name: classificationDefinition.name, definition: classificationDefinition, expectedRevision: 1 }) });
+    assert.equal(saveClassification.status, 200, "bounded classification draft validates");
+    const disabledApp = express(); disabledApp.use(express.json()); disabledApp.use("/auth", createIdentityRouter(apiPool, { production: false }));
+    const disabledServer = disabledApp.listen(0, "127.0.0.1"); await once(disabledServer, "listening"); const disabledAddress = disabledServer.address(); assert.ok(disabledAddress && typeof disabledAddress !== "string");
+    try {
+      const blockedPublish = await request(disabledAddress.port, tokens[0]!, `/auth/automation/workflows/${classificationWorkflowId}/publish`, { method: "POST", body: JSON.stringify({ dealerId: tenantIds[0], expectedRevision: 2 }) });
+      assert.equal(blockedPublish.status, 400, "classification cannot be published when the local feature flag is disabled");
+      assert.match(((await blockedPublish.json()) as { error: string }).error, /no está habilitada/);
+    } finally { await new Promise<void>((resolve, reject) => disabledServer.close((error) => error ? reject(error) : resolve())); }
+    const publishClassification = await request(port, tokens[0]!, `/auth/automation/workflows/${classificationWorkflowId}/publish`, { method: "POST", body: JSON.stringify({ dealerId: tenantIds[0], expectedRevision: 2 }) });
+    assert.equal(publishClassification.status, 200, "classification workflows publish only when local AI is enabled");
+    const classificationConversationId = randomUUID(); const classificationEventId = randomUUID(); const syntheticIntentText = "Estoy buscando financiar un auto y quiero conocer opciones.";
+    await fixture.query("BEGIN"); await fixture.query("SET LOCAL ROLE bdc"); await fixture.query("SELECT set_config('app.tenant_id',$1,true)", [tenantIds[0]]);
+    await fixture.query("INSERT INTO public.conversations (id,tenant_id,contact_id,provider_conversation_id,channel,state) VALUES ($1::uuid,$2::uuid,$3::uuid,$4,'messenger','open')", [classificationConversationId, tenantIds[0], contactId, `crm05g-ai:${randomUUID()}`]);
+    for (let index = 0; index < 7; index++) await fixture.query(
+      `INSERT INTO public.messages (tenant_id,conversation_id,direction,sender_type,content,created_at) VALUES ($1::uuid,$2::uuid,'inbound','client',$3,now()+($4::integer * interval '1 second'))`,
+      [tenantIds[0], classificationConversationId, index === 6 ? syntheticIntentText : `Synthetic intent context ${index}`, index],
+    );
+    await fixture.query(`INSERT INTO public.automation_event_outbox (id,tenant_id,event_type,origin,actor_type,actor_id,entity_type,entity_id,payload) VALUES ($1::uuid,$2::uuid,'message.received','system','contact','crm05g-classify','message',$3::uuid,$4::jsonb)`, [classificationEventId, tenantIds[0], randomUUID(), JSON.stringify({ conversationId: classificationConversationId, contactId, channel: "messenger", senderType: "client" })]);
+    await fixture.query("COMMIT");
+    let classifierInput: { question: string; messages: Array<{ direction: string; content: string }> } | undefined;
+    const classificationWorker = new AutomationEngineWorker(apiPool, 20, async (input) => {
+      classifierInput = input;
+      return { matched: input.messages.some((message) => message.content.includes("financiar")), confidence: 0.94 };
+    });
+    let classifiedRun: { status: string; step_status: string | null; input_snapshot: unknown; output_snapshot: unknown } | undefined;
+    try {
+      await classificationWorker.start();
+      for (let attempt = 0; attempt < 150; attempt++) {
+        classifiedRun = (await fixture.query<{ status: string; step_status: string | null; input_snapshot: unknown; output_snapshot: unknown }>(
+          `SELECT r.status,s.status AS step_status,s.input_snapshot,s.output_snapshot FROM public.automation_runs r
+             JOIN public.automation_event_outbox e ON e.tenant_id=r.tenant_id AND e.id=r.event_id
+             LEFT JOIN public.automation_run_steps s ON s.tenant_id=r.tenant_id AND s.run_id=r.id AND s.node_id=$3::uuid
+            WHERE r.tenant_id=$1::uuid AND r.workflow_id=$2::uuid AND e.id=$4::uuid`,
+          [tenantIds[0], classificationWorkflowId, classificationNodeId, classificationEventId],
+        )).rows[0];
+        if (classifiedRun?.status === "succeeded") break;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    } finally { await classificationWorker.stop(); }
+    assert.equal(classifiedRun?.status, "succeeded", "intent classification reaches its true route");
+    assert.equal(classifiedRun?.step_status, "succeeded");
+    assert.equal(classifierInput?.question, "¿El cliente pregunta por financiación?");
+    assert.equal(classifierInput?.messages.length, 3, "only the configured latest messages leave the database");
+    assert.equal(classifierInput?.messages.at(-1)?.content, syntheticIntentText);
+    assert.equal(JSON.stringify(classifiedRun?.input_snapshot).includes(syntheticIntentText), false, "classification step input never stores customer message content");
+    assert.equal(JSON.stringify(classifiedRun?.output_snapshot).includes(syntheticIntentText), false, "classification output never stores customer message content");
+    assert.deepEqual(classifiedRun?.output_snapshot, { matched: true, confidence: 0.94, selectedPort: "true", inspectedCount: 3 });
+
+    const boundaryConversationId = randomUUID(); const boundaryEventId = randomUUID();
+    await fixture.query("BEGIN"); await fixture.query("SET LOCAL ROLE bdc"); await fixture.query("SELECT set_config('app.tenant_id',$1,true)", [tenantIds[0]]);
+    await fixture.query("INSERT INTO public.conversations (id,tenant_id,contact_id,provider_conversation_id,channel,state) VALUES ($1::uuid,$2::uuid,$3::uuid,$4,'messenger','open')", [boundaryConversationId, tenantIds[0], contactId, `crm05g-boundary:${randomUUID()}`]);
+    for (let index = 0; index < 9; index++) {
+      await fixture.query(
+        `INSERT INTO public.messages (tenant_id,conversation_id,direction,sender_type,content,created_at)
+         VALUES ($1::uuid,$2::uuid,'inbound','client',$3,now()+($4::integer * interval '1 second'))`,
+        [tenantIds[0], boundaryConversationId, index === 0 ? "CRM05G-private-oldest" : `newer context message ${index}`, index],
+      );
+    }
+    await fixture.query(
+      `INSERT INTO public.automation_event_outbox (id,tenant_id,event_type,origin,actor_type,actor_id,entity_type,entity_id,payload)
+       VALUES ($1::uuid,$2::uuid,'message.received','system','contact','crm05g-boundary','message',$3::uuid,$4::jsonb)`,
+      [boundaryEventId, tenantIds[0], randomUUID(), JSON.stringify({ conversationId: boundaryConversationId, contactId, channel: "messenger", senderType: "client" })],
+    );
+    await fixture.query("COMMIT");
+    const boundaryWorker = new AutomationEngineWorker(apiPool, 20); await boundaryWorker.start();
+    let boundaryRun: { status: string; step_status: string | null; output_snapshot: unknown } | undefined;
+    try {
+      for (let attempt = 0; attempt < 100; attempt++) {
+        boundaryRun = (await fixture.query<{ status: string; step_status: string | null; output_snapshot: unknown }>(
+          `SELECT r.status,s.status AS step_status,s.output_snapshot FROM public.automation_runs r
+             JOIN public.automation_event_outbox e ON e.tenant_id=r.tenant_id AND e.id=r.event_id
+             LEFT JOIN public.automation_run_steps s ON s.tenant_id=r.tenant_id AND s.run_id=r.id AND s.node_id=$3::uuid
+            WHERE r.tenant_id=$1::uuid AND r.workflow_id=$2::uuid AND e.id=$4::uuid`,
+          [tenantIds[0], contextWorkflowId, contextNodeId, boundaryEventId],
+        )).rows[0];
+        if (boundaryRun?.status === "succeeded") break;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    } finally { await boundaryWorker.stop(); }
+    assert.deepEqual(boundaryRun, { status: "succeeded", step_status: "succeeded", output_snapshot: { matched: false, inspectedCount: 8, matchingCount: 0, selectedPort: "false" } }, "the bounded recent search excludes the ninth oldest message and selects false");
+
+    const crm05gForeignContactId = randomUUID(); const crm05gForeignConversationId = randomUUID(); const foreignEventId = randomUUID(); const foreignMessage = "CRM05G cross dealer private content";
+    await fixture.query("BEGIN"); await fixture.query("SET LOCAL ROLE bdc"); await fixture.query("SELECT set_config('app.tenant_id',$1,true)", [tenantIds[1]]);
+    await fixture.query("INSERT INTO public.contacts (id,tenant_id,provider_contact_id,display_name) VALUES ($1::uuid,$2::uuid,$3,'CRM-05-G foreign synthetic')", [crm05gForeignContactId, tenantIds[1], `crm05g:${randomUUID()}`]);
+    await fixture.query("INSERT INTO public.conversations (id,tenant_id,contact_id,provider_conversation_id,channel,state) VALUES ($1::uuid,$2::uuid,$3::uuid,$4,'messenger','open')", [crm05gForeignConversationId, tenantIds[1], crm05gForeignContactId, `crm05g-foreign:${randomUUID()}`]);
+    await fixture.query("INSERT INTO public.messages (tenant_id,conversation_id,direction,sender_type,content) VALUES ($1::uuid,$2::uuid,'inbound','client',$3)", [tenantIds[1], crm05gForeignConversationId, foreignMessage]);
+    await fixture.query("COMMIT");
+    await fixture.query("BEGIN"); await fixture.query("SET LOCAL ROLE bdc"); await fixture.query("SELECT set_config('app.tenant_id',$1,true)", [tenantIds[0]]);
+    await fixture.query(
+      `INSERT INTO public.automation_event_outbox (id,tenant_id,event_type,origin,actor_type,actor_id,entity_type,entity_id,payload)
+       VALUES ($1::uuid,$2::uuid,'message.received','system','contact','crm05g-cross-tenant','message',$3::uuid,$4::jsonb)`,
+      [foreignEventId, tenantIds[0], randomUUID(), JSON.stringify({ conversationId: crm05gForeignConversationId, contactId, channel: "messenger", senderType: "client" })],
+    );
+    await fixture.query("COMMIT");
+    let foreignIntentModelCalls = 0;
+    const crossTenantWorker = new AutomationEngineWorker(apiPool, 20, async () => { foreignIntentModelCalls++; return { matched: false, confidence: 0.1 }; }); await crossTenantWorker.start();
+    let crossTenantRun: { status: string; last_error: string | null; output_snapshot: unknown } | undefined;
+    try {
+      for (let attempt = 0; attempt < 150; attempt++) {
+        crossTenantRun = (await fixture.query<{ status: string; last_error: string | null; output_snapshot: unknown }>(
+          `SELECT r.status,r.last_error,s.output_snapshot FROM public.automation_runs r
+             JOIN public.automation_event_outbox e ON e.tenant_id=r.tenant_id AND e.id=r.event_id
+             LEFT JOIN public.automation_run_steps s ON s.tenant_id=r.tenant_id AND s.run_id=r.id AND s.node_id=$3::uuid
+            WHERE r.tenant_id=$1::uuid AND r.workflow_id=$2::uuid AND e.id=$4::uuid`,
+          [tenantIds[0], contextWorkflowId, contextNodeId, foreignEventId],
+        )).rows[0];
+        if (crossTenantRun?.last_error) break;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    } finally { await crossTenantWorker.stop(); }
+    assert.match(crossTenantRun?.last_error ?? "", /No encontramos la conversación dentro del dealer/);
+    assert.equal(JSON.stringify(crossTenantRun).includes(foreignMessage), false, "cross-tenant content is neither read into outputs nor logged");
+    assert.equal(crossTenantRun?.output_snapshot, null);
+    let foreignClassificationRun: { status: string; last_error: string | null; output_snapshot: unknown } | undefined;
+    for (let attempt = 0; attempt < 150; attempt++) {
+      foreignClassificationRun = (await fixture.query<{ status: string; last_error: string | null; output_snapshot: unknown }>(
+        `SELECT r.status,r.last_error,s.output_snapshot FROM public.automation_runs r
+           JOIN public.automation_event_outbox e ON e.tenant_id=r.tenant_id AND e.id=r.event_id
+           LEFT JOIN public.automation_run_steps s ON s.tenant_id=r.tenant_id AND s.run_id=r.id AND s.node_id=$3::uuid
+          WHERE r.tenant_id=$1::uuid AND r.workflow_id=$2::uuid AND e.id=$4::uuid`,
+        [tenantIds[0], classificationWorkflowId, classificationNodeId, foreignEventId],
+      )).rows[0];
+      if (foreignClassificationRun?.last_error) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.match(foreignClassificationRun?.last_error ?? "", /No encontramos la conversación dentro del dealer/);
+    assert.equal(foreignIntentModelCalls, 0, "cross-dealer conversation data is rejected before any model call");
+    assert.equal(JSON.stringify(foreignClassificationRun).includes(foreignMessage), false, "cross-dealer message text never enters classifier logs");
+    assert.equal(foreignClassificationRun?.output_snapshot, null);
 
     const controlTriggerId = randomUUID(); const controlEndId = randomUUID(); const eventId = randomUUID(); const runId = randomUUID();
     const snapshot = { schemaVersion: 1, name: "Run controls E2E", nodes: [

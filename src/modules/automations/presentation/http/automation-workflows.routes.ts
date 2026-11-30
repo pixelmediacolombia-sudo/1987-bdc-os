@@ -2,9 +2,9 @@ import express from "express";
 import type { Pool } from "pg";
 import { AutomationWorkflowsController } from "./controllers/automation-workflows.controller";
 
-export function createAutomationWorkflowsRouter(pool: Pool): express.Router {
+export function createAutomationWorkflowsRouter(pool: Pool, aiClassificationEnabled = false): express.Router {
   const router = express.Router();
-  const controller = new AutomationWorkflowsController(pool);
+  const controller = new AutomationWorkflowsController(pool, aiClassificationEnabled);
   router.get("/automation/workflows", controller.getAutomationWorkflows.bind(controller));
 
   router.post("/automation/workflows", controller.createAutomationWorkflows.bind(controller));
