@@ -32,13 +32,75 @@ function serialize(row: WorkflowRow) {
 export class AutomationWorkflowsController {
   constructor(private readonly pool: Pool, private readonly aiClassificationEnabled = false) {}
 
+  async getAutomationWorkflowFolders(request: Request, response: Response): Promise<void> {
+    try {
+      const user = await dealerUser(this.pool, request, response); if (!user) return;
+      const dealerId = typeof request.query.dealerId === "string" ? request.query.dealerId : "";
+      if (!await isMember(this.pool, user.id, dealerId)) { response.status(403).json({ error: "No tienes acceso a este dealer." }); return; }
+      const folders = await withTenant(this.pool, dealerId, async (client) => (await client.query(
+        `SELECT f.id::text AS id,f.name,COUNT(w.id)::int AS "workflowCount"
+           FROM public.automation_workflow_folders f
+           LEFT JOIN public.automation_workflows w ON w.tenant_id=f.tenant_id AND w.folder_id=f.id
+          WHERE f.tenant_id=$1::uuid GROUP BY f.id ORDER BY lower(f.name),f.id`, [dealerId],
+      )).rows);
+      response.json({ folders });
+    } catch { if (!response.headersSent) response.status(500).json({ error: "No pudimos cargar las carpetas." }); }
+  }
+
+  async createAutomationWorkflowFolder(request: Request, response: Response): Promise<void> {
+    try {
+      const user = await dealerUser(this.pool, request, response); if (!user) return;
+      const body = asRecord(request.body) ?? {};
+      const dealerId = typeof body.dealerId === "string" ? body.dealerId : "";
+      const name = typeof body.name === "string" ? body.name.trim() : "";
+      if (!await isMember(this.pool, user.id, dealerId)) { response.status(403).json({ error: "No tienes acceso a este dealer." }); return; }
+      if (!name || name.length > 60) { response.status(400).json({ error: "El nombre de la carpeta debe tener entre 1 y 60 caracteres." }); return; }
+      const folder = await withTenant(this.pool, dealerId, async (client) => (await client.query(
+        `INSERT INTO public.automation_workflow_folders (tenant_id,name) VALUES ($1::uuid,$2)
+         RETURNING id::text AS id,name,0::int AS "workflowCount"`, [dealerId, name],
+      )).rows[0]);
+      response.status(201).json({ folder });
+    } catch (error) {
+      if (!response.headersSent && asRecord(error)?.code === "23505") { response.status(409).json({ error: "Ya existe una carpeta con ese nombre en este dealer." }); return; }
+      if (!response.headersSent) response.status(500).json({ error: "No pudimos crear la carpeta." });
+    }
+  }
+
+  async moveAutomationWorkflowToFolder(request: Request, response: Response): Promise<void> {
+    try {
+      const user = await dealerUser(this.pool, request, response); if (!user) return;
+      const body = asRecord(request.body) ?? {};
+      const dealerId = typeof body.dealerId === "string" ? body.dealerId : "";
+      const workflowId = typeof request.params.workflowId === "string" ? request.params.workflowId : "";
+      const folderId = body.folderId === null ? null : typeof body.folderId === "string" ? body.folderId : undefined;
+      if (!UUID.test(workflowId) || folderId === undefined || (folderId !== null && !UUID.test(folderId)) || !await isMember(this.pool, user.id, dealerId)) {
+        response.status(403).json({ error: "No tienes acceso a este workflow o carpeta." }); return;
+      }
+      const result = await withTenant(this.pool, dealerId, async (client) => {
+        if (folderId !== null) {
+          const folder = await client.query("SELECT 1 FROM public.automation_workflow_folders WHERE tenant_id=$1::uuid AND id=$2::uuid", [dealerId, folderId]);
+          if (folder.rowCount !== 1) return { kind: "folderMissing" as const };
+        }
+        const workflow = await client.query<{ id: string; folderId: string | null }>(
+          `UPDATE public.automation_workflows SET folder_id=$3::uuid,updated_by_user_id=$4::uuid,updated_at=now()
+            WHERE tenant_id=$1::uuid AND id=$2::uuid RETURNING id::text AS id,folder_id::text AS "folderId"`,
+          [dealerId, workflowId, folderId, user.id],
+        );
+        return workflow.rowCount === 1 ? { kind: "moved" as const, workflow: workflow.rows[0] } : { kind: "workflowMissing" as const };
+      });
+      if (result.kind === "folderMissing") { response.status(404).json({ error: "No encontramos esa carpeta en este dealer." }); return; }
+      if (result.kind === "workflowMissing") { response.status(404).json({ error: "No encontramos esa automatización." }); return; }
+      response.json({ workflow: result.workflow });
+    } catch { if (!response.headersSent) response.status(500).json({ error: "No pudimos mover la automatización." }); }
+  }
+
   async getAutomationWorkflows(request: Request, response: Response): Promise<void> {
     try {
       const user = await dealerUser(this.pool, request, response); if (!user) return;
       const dealerId = typeof request.query.dealerId === "string" ? request.query.dealerId : "";
       if (!await isMember(this.pool, user.id, dealerId)) { response.status(403).json({ error: "No tienes acceso a este dealer." }); return; }
       const workflows = await withTenant(this.pool, dealerId, async (client) => (await client.query(
-        `SELECT id::text AS id, name, draft_revision AS "draftRevision", published_revision AS "publishedRevision", updated_at AS "updatedAt"
+        `SELECT id::text AS id, name, folder_id::text AS "folderId", draft_revision AS "draftRevision", published_revision AS "publishedRevision", updated_at AS "updatedAt"
            FROM public.automation_workflows WHERE tenant_id=$1::uuid ORDER BY updated_at DESC,id DESC`, [dealerId],
       )).rows);
       response.json({ workflows });

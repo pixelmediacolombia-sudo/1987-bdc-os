@@ -44,6 +44,25 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
     const create = await request(port, tokens[0]!, "/auth/automation/workflows", { method: "POST", body: JSON.stringify({ dealerId: tenantIds[0], name: "New message follow-up" }) }); assert.equal(create.status, 201, await create.clone().text());
     const created = await create.json() as { workflow: { id: string; draft: { revision: number; definition: { name: string }; }; published: unknown }; validationIssues: Array<{ code: string }> };
     assert.equal(created.workflow.draft.revision, 1); assert.equal(created.workflow.published, null); assert.ok(created.validationIssues.some((issue) => issue.code === "missing_trigger"));
+    const folderName = `Seguimiento ${randomUUID().slice(0, 8)}`;
+    const createFolder = await request(port, tokens[0]!, "/auth/automation/workflow-folders", { method: "POST", body: JSON.stringify({ dealerId: tenantIds[0], name: folderName }) });
+    assert.equal(createFolder.status, 201, await createFolder.clone().text());
+    const createdFolder = await createFolder.json() as { folder: { id: string; name: string; workflowCount: number } };
+    assert.equal(createdFolder.folder.name, folderName); assert.equal(createdFolder.folder.workflowCount, 0);
+    const duplicateFolder = await request(port, tokens[0]!, "/auth/automation/workflow-folders", { method: "POST", body: JSON.stringify({ dealerId: tenantIds[0], name: folderName.toLocaleLowerCase("es") }) });
+    assert.equal(duplicateFolder.status, 409, "folder names are unique case-insensitively per dealer");
+    const otherDealerFolderResponse = await request(port, tokens[1]!, "/auth/automation/workflow-folders", { method: "POST", body: JSON.stringify({ dealerId: tenantIds[1], name: folderName }) });
+    assert.equal(otherDealerFolderResponse.status, 201);
+    const otherDealerFolder = await otherDealerFolderResponse.json() as { folder: { id: string } };
+    const crossDealerFolderMove = await request(port, tokens[0]!, `/auth/automation/workflows/${created.workflow.id}/folder`, { method: "PUT", body: JSON.stringify({ dealerId: tenantIds[0], folderId: otherDealerFolder.folder.id }) });
+    assert.equal(crossDealerFolderMove.status, 404, "a workflow cannot be moved into another dealer's folder");
+    const moveToFolder = await request(port, tokens[0]!, `/auth/automation/workflows/${created.workflow.id}/folder`, { method: "PUT", body: JSON.stringify({ dealerId: tenantIds[0], folderId: createdFolder.folder.id }) });
+    assert.equal(moveToFolder.status, 200, await moveToFolder.clone().text());
+    const moved = await moveToFolder.json() as { workflow: { id: string; folderId: string } };
+    assert.equal(moved.workflow.folderId, createdFolder.folder.id);
+    const foldersAfterMove = await request(port, tokens[0]!, `/auth/automation/workflow-folders?dealerId=${tenantIds[0]}`);
+    const foldersAfterMoveBody = await foldersAfterMove.json() as { folders: Array<{ id: string; workflowCount: number }> };
+    assert.deepEqual(foldersAfterMoveBody.folders.map((folder) => [folder.id, folder.workflowCount]), [[createdFolder.folder.id, 1]]);
     const draft = { schemaVersion: 1, name: "New message follow-up", nodes: [], edges: [] };
     const saved = await request(port, tokens[0]!, `/auth/automation/workflows/${created.workflow.id}/draft?dealerId=${tenantIds[0]}`, { method: "PUT", body: JSON.stringify({ dealerId: tenantIds[0], name: draft.name, definition: draft, expectedRevision: 1 }) }); assert.equal(saved.status, 200);
     const savedBody = await saved.json() as { workflow: { draft: { revision: number } }; validationIssues: Array<{ code: string }> };
@@ -51,8 +70,8 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
     const conflict = await request(port, tokens[0]!, `/auth/automation/workflows/${created.workflow.id}/draft?dealerId=${tenantIds[0]}`, { method: "PUT", body: JSON.stringify({ dealerId: tenantIds[0], name: draft.name, definition: draft, expectedRevision: 1 }) }); assert.equal(conflict.status, 409);
     const crossTenant = await request(port, tokens[1]!, `/auth/automation/workflows/${created.workflow.id}?dealerId=${tenantIds[0]}`); assert.equal(crossTenant.status, 403);
     const list = await request(port, tokens[0]!, `/auth/automation/workflows?dealerId=${tenantIds[0]}`); assert.equal(list.status, 200);
-    const listBody = await list.json() as { workflows: Array<{ id: string; draftRevision: number; publishedRevision: number | null }> };
-    assert.deepEqual(listBody.workflows.map((item) => [item.id, item.draftRevision, item.publishedRevision]), [[created.workflow.id, 2, null]]);
+    const listBody = await list.json() as { workflows: Array<{ id: string; folderId: string | null; draftRevision: number; publishedRevision: number | null }> };
+    assert.deepEqual(listBody.workflows.map((item) => [item.id, item.folderId, item.draftRevision, item.publishedRevision]), [[created.workflow.id, createdFolder.folder.id, 2, null]]);
 
     const switchCreate = await request(port, tokens[0]!, "/auth/automation/workflows", { method: "POST", body: JSON.stringify({ dealerId: tenantIds[0], name: "Switch control-node publish" }) });
     assert.equal(switchCreate.status, 201);
