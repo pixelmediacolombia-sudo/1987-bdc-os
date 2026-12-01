@@ -190,11 +190,44 @@ test("automation engine executes saved graph, deduplicates runs and scopes worke
     assert.deepEqual(stageResults.stepOutputs.map((step) => step.output_snapshot.changed).sort(), [false, true]);
     assert.equal(stageResults.auditCount, "1", "the stage update and audit must remain idempotent when replayed");
 
+    const deliveryReference = `automation-provider-e2e:${stageRunIds[0]}:${stageActionId}`;
+    const queuedDelivery = await withTenant(runtimePool, tenantIds[0]!, async (client) => {
+      const first = await client.query<{ id: string }>(
+        `INSERT INTO public.automation_message_deliveries (tenant_id,run_id,node_id,conversation_id,contact_id,channel,body,reference_key)
+         VALUES ($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,'messenger','Mensaje sintético de E2E',$6)
+         ON CONFLICT (tenant_id,reference_key) DO NOTHING RETURNING id::text AS id`,
+        [tenantIds[0],stageRunIds[0],stageActionId,conversationId,contactId,deliveryReference],
+      );
+      await client.query(
+        `INSERT INTO public.automation_message_deliveries (tenant_id,run_id,node_id,conversation_id,contact_id,channel,body,reference_key)
+         VALUES ($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,'messenger','Mensaje sintético de E2E',$6)
+         ON CONFLICT (tenant_id,reference_key) DO NOTHING`,
+        [tenantIds[0],stageRunIds[0],stageActionId,conversationId,contactId,deliveryReference],
+      );
+      const claim = await client.query<{ id: string; status: string; attempts: number; lock_token: string | null }>(
+        "SELECT id::text,status,attempts,lock_token::text FROM public.claim_automation_message_deliveries($1::uuid,100,30)", [tenantIds[0]],
+      );
+      return { inserted: first.rowCount, claim: claim.rows[0] };
+    });
+    assert.equal(queuedDelivery.inserted, 1, "a repeated provider handoff reference must enqueue once");
+    assert.equal(queuedDelivery.claim?.status, "processing"); assert.equal(queuedDelivery.claim?.attempts, 1);
+    assert.ok(queuedDelivery.claim?.lock_token, "a claimed delivery must carry a fencing token");
+    await withTenant(runtimePool, tenantIds[0]!, async (client) => {
+      await client.query("UPDATE public.automation_message_deliveries SET locked_at=now()-interval '1 hour' WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantIds[0],queuedDelivery.claim!.id]);
+      const retried = await client.query("SELECT id FROM public.claim_automation_message_deliveries($1::uuid,1,30)", [tenantIds[0]]);
+      const state = await client.query<{ status: string; lock_token: string | null }>("SELECT status,lock_token::text FROM public.automation_message_deliveries WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantIds[0],queuedDelivery.claim!.id]);
+      assert.equal(retried.rowCount, 0, "an expired provider call must not be resent automatically");
+      assert.deepEqual(state.rows[0], { status: "uncertain", lock_token: null });
+    });
+
     const tenantBView = await withTenant(runtimePool, tenantIds[1]!, async (client) => (await client.query("SELECT id FROM public.automation_runs WHERE tenant_id=$1::uuid", [tenantIds[0]])).rowCount);
     assert.equal(tenantBView, 0);
+    const tenantBDeliveryView = await withTenant(runtimePool, tenantIds[1]!, async (client) => (await client.query("SELECT id FROM public.automation_message_deliveries WHERE tenant_id=$1::uuid", [tenantIds[0]])).rowCount);
+    assert.equal(tenantBDeliveryView, 0);
     const tenantBOpportunityView = await withTenant(runtimePool, tenantIds[1]!, async (client) => (await client.query("SELECT id FROM public.opportunities WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantIds[0], opportunityId])).rowCount);
     assert.equal(tenantBOpportunityView, 0);
     await assert.rejects(withTenant(runtimePool, tenantIds[1]!, async (client) => client.query("SELECT * FROM public.claim_automation_events($1::uuid,1,120)", [tenantIds[0]])), { code: "42501" });
+    await assert.rejects(withTenant(runtimePool, tenantIds[1]!, async (client) => client.query("SELECT * FROM public.claim_automation_message_deliveries($1::uuid,1,30)", [tenantIds[0]])), { code: "42501" });
   } finally {
     await Promise.all(workers.map((worker) => worker.stop()));
     await fixture.query("DELETE FROM public.tenants WHERE dealer_id=ANY($1::uuid[])", [tenantIds]).catch(() => undefined);
