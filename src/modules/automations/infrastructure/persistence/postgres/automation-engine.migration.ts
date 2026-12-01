@@ -38,36 +38,24 @@ CREATE TABLE IF NOT EXISTS public.automation_run_steps (
 CREATE INDEX IF NOT EXISTS automation_run_steps_tenant_run_idx ON public.automation_run_steps (tenant_id,run_id,started_at,id);
 GRANT SELECT,INSERT,UPDATE,DELETE ON public.automation_run_steps TO bdc;
 
-CREATE TABLE IF NOT EXISTS public.automation_sandbox_deliveries (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id UUID NOT NULL REFERENCES public.tenants(dealer_id) ON DELETE CASCADE,
-  run_id UUID NOT NULL, node_id UUID NOT NULL, conversation_id UUID NOT NULL, contact_id UUID NOT NULL,
-  channel TEXT NOT NULL CHECK (channel IN ('messenger','instagram','whatsapp')),
-  body TEXT NOT NULL CHECK (char_length(body) BETWEEN 1 AND 1000), reference_key TEXT NOT NULL,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  CONSTRAINT automation_sandbox_deliveries_run_fk FOREIGN KEY (tenant_id,run_id) REFERENCES public.automation_runs(tenant_id,id) ON DELETE CASCADE,
-  CONSTRAINT automation_sandbox_deliveries_reference_uq UNIQUE (tenant_id,reference_key)
-);
-GRANT SELECT,INSERT,UPDATE,DELETE ON public.automation_sandbox_deliveries TO bdc;
-ALTER TABLE public.automation_sandbox_deliveries ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.automation_sandbox_deliveries FORCE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS automation_sandbox_deliveries_isolation ON public.automation_sandbox_deliveries;
-CREATE POLICY automation_sandbox_deliveries_isolation ON public.automation_sandbox_deliveries FOR ALL TO PUBLIC
- USING (tenant_id=NULLIF(current_setting('app.tenant_id',true),'')::uuid) WITH CHECK (tenant_id=NULLIF(current_setting('app.tenant_id',true),'')::uuid);
-
 -- Durable provider handoff. A lease that expires while a provider call is in
 -- flight becomes uncertain instead of being resent automatically.
 CREATE TABLE IF NOT EXISTS public.automation_message_deliveries (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id UUID NOT NULL REFERENCES public.tenants(dealer_id) ON DELETE CASCADE,
   run_id UUID NOT NULL, node_id UUID NOT NULL, conversation_id UUID NOT NULL, contact_id UUID NOT NULL,
+  source_message_id UUID,
   channel TEXT NOT NULL CHECK (channel IN ('messenger','instagram','whatsapp')),
   body TEXT NOT NULL CHECK (char_length(body) BETWEEN 1 AND 1000), reference_key TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','processing','sent','uncertain','failed','suppressed')),
   attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 5), available_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  lock_token UUID, locked_at TIMESTAMPTZ, provider_message_id TEXT, last_error TEXT,
+  lock_token UUID, locked_at TIMESTAMPTZ, provider_message_id TEXT, provider_status TEXT, provider_status_at TIMESTAMPTZ, last_error TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   CONSTRAINT automation_message_deliveries_run_fk FOREIGN KEY (tenant_id,run_id) REFERENCES public.automation_runs(tenant_id,id) ON DELETE CASCADE,
   CONSTRAINT automation_message_deliveries_reference_uq UNIQUE (tenant_id,reference_key)
 );
+ALTER TABLE public.automation_message_deliveries ADD COLUMN IF NOT EXISTS source_message_id UUID;
+ALTER TABLE public.automation_message_deliveries ADD COLUMN IF NOT EXISTS provider_status TEXT;
+ALTER TABLE public.automation_message_deliveries ADD COLUMN IF NOT EXISTS provider_status_at TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS automation_message_deliveries_queue_idx ON public.automation_message_deliveries (tenant_id,available_at,created_at,id) WHERE status='pending';
 CREATE INDEX IF NOT EXISTS automation_message_deliveries_processing_idx ON public.automation_message_deliveries (tenant_id,locked_at) WHERE status='processing';
 CREATE INDEX IF NOT EXISTS automation_message_deliveries_rate_idx ON public.automation_message_deliveries (tenant_id,updated_at) WHERE status='sent';
@@ -104,6 +92,7 @@ CREATE OR REPLACE FUNCTION public.list_automation_tenant_ids()
 RETURNS SETOF UUID LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public AS $$
   SELECT tenant_id FROM public.automation_event_outbox WHERE status IN ('pending','processing')
   UNION SELECT tenant_id FROM public.automation_runs WHERE status IN ('queued','running','waiting')
+  UNION SELECT tenant_id FROM public.automation_message_deliveries WHERE status IN ('pending','processing')
 $$;
 REVOKE ALL ON FUNCTION public.list_automation_tenant_ids() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.list_automation_tenant_ids() TO bdc;

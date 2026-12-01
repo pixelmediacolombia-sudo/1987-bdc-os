@@ -7,14 +7,22 @@ import test from "node:test";
 import { ensureAdminAuditTable } from "@/features/identity/infrastructure/persistence/postgres/admin-audit.migration";
 import { ensureTenantRowLevelSecurity } from "@/features/identity/infrastructure/persistence/postgres/tenant-rls.migration";
 import { createIdentityRouter } from "@/features/identity/presentation/http/identity.routes";
+import { Aes256GcmTokenCryptor } from "@/modules/security/infrastructure/aes256-gcm-token.cryptor";
 import { ensureAutomationWorkflows } from "@/modules/automations/infrastructure/persistence/postgres/automation-workflows.migration";
 import { ensureAutomationEventOutbox } from "@/modules/automations/infrastructure/persistence/postgres/automation-event-outbox.migration";
 import { ensureAutomationEngine } from "@/modules/automations/infrastructure/persistence/postgres/automation-engine.migration";
+import { ensureAutomationWebhookDeliveries } from "@/modules/automations/infrastructure/persistence/postgres/automation-webhook-deliveries.migration";
+import { AUTOMATION_EVENT_TYPES } from "@/modules/automations/domain/automation-event";
 import { ensureRuntimeRolePrivileges } from "@/infrastructure/database/runtime-role.migration";
 import { AutomationEngineWorker } from "@/modules/automations/application/automation-engine.worker";
+import { AutomationMessageDeliveryWorker } from "@/modules/automations/application/automation-message-delivery.worker";
+import { AutomationWebhookDeliveryWorker, automationWebhookSignature } from "@/modules/automations/application/automation-webhook-delivery.worker";
+import { LocalAutomationMessageOutboxProvider } from "@/modules/automations/infrastructure/local-automation-message-outbox.provider";
+import { RetryableOutboundMessageError, type OutboundMessageProviderPort } from "@/modules/control/application/ports/outbound-message-sender.port";
 import { ensureOpportunitiesTable } from "@/features/opportunities/infrastructure/persistence/postgres/opportunities.migration";
 import { ensureWebhookTables } from "@/modules/webhooks/infrastructure/persistence/postgres/webhooks.migration";
 import { ensureConversationWorkflowColumns } from "@/features/contacts/infrastructure/persistence/postgres/conversation-workflow.migration";
+import { ensureConversationMessageDelivery } from "@/features/contacts/infrastructure/persistence/postgres/conversation-messages.migration";
 import { ensureAppointmentsTables } from "@/features/appointments/infrastructure/persistence/postgres/appointments.migration";
 import { ensureTasksTable } from "@/features/tasks/infrastructure/persistence/postgres/tasks.migration";
 import { ensureNotificationsTable } from "@/features/notifications/infrastructure/persistence/postgres/notifications.migration";
@@ -25,11 +33,35 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
   const pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl });
   const apiPool = new Pool({ connectionString: process.env.RUNTIME_DATABASE_URL ?? process.env.DATABASE_URL, ssl, ...(process.env.RUNTIME_DATABASE_URL ? {} : { options: "-c role=bdc" }) });
   const migrationPool = new Pool({ connectionString: process.env.DATABASE_MIGRATION_URL ?? process.env.DATABASE_URL, ssl });
-  await ensureAdminAuditTable(migrationPool); await ensureWebhookTables(migrationPool); await ensureConversationWorkflowColumns(migrationPool); await ensureOpportunitiesTable(migrationPool); await ensureAppointmentsTables(migrationPool); await ensureTasksTable(migrationPool); await ensureNotificationsTable(migrationPool); await ensureAutomationWorkflows(migrationPool); await ensureAutomationEventOutbox(migrationPool); await ensureAutomationEngine(migrationPool); await ensureTenantRowLevelSecurity(migrationPool); await ensureRuntimeRolePrivileges(migrationPool); await migrationPool.end();
+  await ensureAdminAuditTable(migrationPool); await ensureWebhookTables(migrationPool); await ensureConversationWorkflowColumns(migrationPool); await ensureOpportunitiesTable(migrationPool); await ensureAppointmentsTables(migrationPool); await ensureTasksTable(migrationPool); await ensureNotificationsTable(migrationPool); await ensureAutomationWorkflows(migrationPool); await ensureAutomationEventOutbox(migrationPool); await ensureAutomationEngine(migrationPool); await ensureAutomationWebhookDeliveries(migrationPool); await ensureTenantRowLevelSecurity(migrationPool); await ensureRuntimeRolePrivileges(migrationPool); await migrationPool.end();
   const fixture = await pool.connect();
   const tenantIds = [randomUUID(), randomUUID()]; const userIds: string[] = [];
   const tokens = tenantIds.map(() => randomBytes(32).toString("base64url")); const hashes = tokens.map((token) => createHash("sha256").update(token).digest("hex"));
-  const app = express(); app.use(express.json()); app.use("/auth", createIdentityRouter(apiPool, { production: false, automationAiClassificationEnabled: true }));
+  const webhookSecret = "webhook-delivery-integration-test-secret-over-32-bytes";
+  const webhookCryptor = new Aes256GcmTokenCryptor("automation integration encryption key above thirty two bytes");
+  const dealerSigningSecrets = new Map<string, string>();
+  const receivedWebhookKeys = new Set<string>();
+  const receivedWebhookEvents: Array<{ eventId: string; eventType: string; idempotencyKey: string; tenantId: string }> = [];
+  let failNextWebhook = false;
+  const app = express();
+  app.post("/local-webhook", express.raw({ type: "application/json" }), (request, response) => {
+    const body = Buffer.isBuffer(request.body) ? request.body.toString("utf8") : "";
+    const event = JSON.parse(body) as { eventId: string; type: string; tenantId: string };
+    const signingSecret = dealerSigningSecrets.get(event.tenantId) ?? webhookSecret;
+    if (request.header("x-bdc-signature") !== automationWebhookSignature(body, signingSecret)) return response.status(401).json({ error: "invalid_signature" });
+    if (failNextWebhook) { failNextWebhook = false; return response.status(503).json({ error: "local_receiver_busy" }); }
+    const idempotencyKey = request.header("x-bdc-idempotency-key") ?? "";
+    if (receivedWebhookKeys.has(idempotencyKey)) return response.status(200).json({ accepted: true, duplicate: true });
+    receivedWebhookKeys.add(idempotencyKey);
+    receivedWebhookEvents.push({ eventId: event.eventId, eventType: event.type, idempotencyKey, tenantId: event.tenantId });
+    return response.status(202).json({ accepted: true, duplicate: false });
+  });
+  app.use(express.json());
+  app.post("/configure", (request, response) => {
+    if (request.header("x-bdc-config-secret") !== webhookSecret) return response.status(401).json({ error: "invalid_config_signature" });
+    dealerSigningSecrets.set(request.body.tenantId, request.body.signingSecret);
+    return response.status(204).end();
+  });  app.use("/auth", createIdentityRouter(apiPool, { production: false, automationAiClassificationEnabled: true, automationMessageDeliveryEnabled: true, automationLocalMessageOutboxEnabled: true, automationLocalWebhookDeliveryEnabled: true, automationWebhookCryptor: webhookCryptor }));
   let server: ReturnType<typeof app.listen> | undefined;
   const request = (port: number, token: string, path: string, init: RequestInit = {}) => fetch(`http://127.0.0.1:${port}${path}`, { ...init, headers: { cookie: `bdc_os_session=${token}`, ...(init.body ? { "content-type": "application/json" } : {}), ...init.headers } });
   try {
@@ -42,6 +74,39 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
       await fixture.query("INSERT INTO public.app_sessions (user_id,token_hash,expires_at) VALUES ($1,$2,now()+interval '15 minutes')", [userIds[i], hashes[i]]);
     }
     server = app.listen(0, "127.0.0.1"); await once(server, "listening"); const address = server.address(); assert.ok(address && typeof address !== "string"); const port = address.port;
+    const localReceiverUrl = "http://127.0.0.1:" + port + "/local-webhook";
+    const queueWebhookMatrixDelivery = async (tenantId: string, eventType: string) => {
+      const eventId = randomUUID();
+      const eventSnapshot = { eventId, tenantId, type: eventType, schemaVersion: 1, origin: "crm", entity: { id: randomUUID(), type: "contact" }, payload: { source: "matrix-test" } };
+      await fixture.query("BEGIN");
+      try {
+        await fixture.query("SET LOCAL ROLE bdc");
+        await fixture.query("SELECT set_config('app.tenant_id',$1,true)", [tenantId]);
+        await fixture.query(
+          `INSERT INTO public.automation_event_outbox (id,tenant_id,event_type,origin,actor_type,actor_id,entity_type,entity_id,payload)
+           VALUES ($1::uuid,$2::uuid,$3,'crm','user','webhook-matrix-e2e','contact',$4::uuid,jsonb_build_object('source','matrix-test'))`,
+          [eventId, tenantId, eventType, eventSnapshot.entity.id],
+        );
+        await fixture.query(
+          "INSERT INTO public.automation_webhook_deliveries (tenant_id,event_id,event_type,event_snapshot) VALUES ($1::uuid,$2::uuid,$3,$4::jsonb)",
+          [tenantId, eventId, eventType, JSON.stringify(eventSnapshot)],
+        );
+        await fixture.query("COMMIT");
+      } catch (error) { await fixture.query("ROLLBACK"); throw error; }
+      return eventId;
+    };
+    const drainWebhookQueue = async () => {
+      const dispatcher = new AutomationWebhookDeliveryWorker(apiPool, localReceiverUrl, webhookSecret, webhookCryptor, 20);
+      await dispatcher.start();
+      try {
+        for (let attempt = 0; attempt < 200; attempt++) {
+          const pending = await fixture.query<{ total: number }>("SELECT COUNT(*)::int AS total FROM public.automation_webhook_deliveries WHERE status IN ('pending','processing')");
+          if (pending.rows[0]?.total === 0) break;
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+      } finally { await dispatcher.stop(); }
+    };
+    await fixture.query("INSERT INTO public.automation_webhook_settings (tenant_id,enabled,receiver_url,encrypted_signing_secret,event_types) VALUES ($1::uuid,true,$2,$3,$4::text[])", [tenantIds[0], localReceiverUrl, webhookCryptor.encrypt(webhookSecret), ["contact.created"]]);
     const create = await request(port, tokens[0]!, "/auth/automation/workflows", { method: "POST", body: JSON.stringify({ dealerId: tenantIds[0], name: "New message follow-up" }) }); assert.equal(create.status, 201, await create.clone().text());
     const created = await create.json() as { workflow: { id: string; draft: { revision: number; definition: { name: string }; }; published: unknown }; validationIssues: Array<{ code: string }> };
     assert.equal(created.workflow.draft.revision, 1); assert.equal(created.workflow.published, null); assert.ok(created.validationIssues.some((issue) => issue.code === "missing_trigger"));
@@ -80,9 +145,9 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
     const switchTriggerId = randomUUID(); const switchId = randomUUID(); const switchTagId = randomUUID();
     const manualCaseId = randomUUID(); const importCaseId = randomUUID(); const manualEndId = randomUUID(); const importEndId = randomUUID(); const defaultEndId = randomUUID();
     const switchDefinition = { schemaVersion: 1, name: "Switch control-node publish", nodes: [
-      { id: switchTriggerId, type: "trigger.event", position: { x: 0, y: 0 }, config: { eventType: "contact.updated" } },
-      { id: switchId, type: "condition.switch", position: { x: 300, y: 0 }, config: { field: "contact.source", cases: [{ id: manualCaseId, value: "manual" }, { id: importCaseId, value: "import" }] } },
-      { id: switchTagId, type: "contact.update_field", position: { x: 600, y: 0 }, config: { field: "preferredLanguage", value: "en" } },
+      { id: switchTriggerId, type: "trigger.event", position: { x: 0, y: 0 }, config: { eventType: "message.received" } },
+      { id: switchId, type: "condition.switch", position: { x: 300, y: 0 }, config: { field: "message.channel", cases: [{ id: manualCaseId, value: "messenger" }, { id: importCaseId, value: "whatsapp" }] } },
+      { id: switchTagId, type: "message.send", position: { x: 600, y: 0 }, config: { body: "Respuesta QA local: recibimos tu mensaje." } },
       { id: manualEndId, type: "flow.end", position: { x: 900, y: 0 }, config: { outcome: "complete" } },
       { id: importEndId, type: "flow.end", position: { x: 900, y: 180 }, config: { outcome: "complete" } },
       { id: defaultEndId, type: "flow.end", position: { x: 900, y: 360 }, config: { outcome: "complete" } },
@@ -94,12 +159,21 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
       { id: randomUUID(), source: switchId, sourcePort: "default", target: defaultEndId, targetPort: "in" },
     ] };
     const switchDraft = await request(port, tokens[0]!, "/auth/automation/workflows/" + switchCreated.workflow.id + "/draft?dealerId=" + tenantIds[0], { method: "PUT", body: JSON.stringify({ dealerId: tenantIds[0], name: switchDefinition.name, definition: switchDefinition, expectedRevision: 1 }) });
-    assert.equal(switchDraft.status, 200, "Switch with complete case/default routes and a CRM action saves");
+    assert.equal(switchDraft.status, 200, "Switch with complete case/default routes and a local message action saves");
     const switchPublish = await request(port, tokens[0]!, "/auth/automation/workflows/" + switchCreated.workflow.id + "/publish", { method: "POST", body: JSON.stringify({ dealerId: tenantIds[0], expectedRevision: 2 }) });
     assert.equal(switchPublish.status, 200, "condition.switch is recognized as a control node when publishing: " + await switchPublish.clone().text());
     const switchPublishedBody = await switchPublish.json() as { workflow: { published: { revision: number; definition: { nodes: Array<{ type: string }> } } } };
     assert.equal(switchPublishedBody.workflow.published.revision, 2);
     assert.ok(switchPublishedBody.workflow.published.definition.nodes.some((node) => node.type === "condition.switch"));
+    const localTestRunKey = randomUUID();
+    const localTestResponse = await request(port, tokens[0]!, `/auth/automation/workflows/${switchCreated.workflow.id}/test-runs`, { method: "POST", body: JSON.stringify({ dealerId: tenantIds[0], eventType: "message.received", requestKey: localTestRunKey }) });
+    assert.equal(localTestResponse.status, 202, await localTestResponse.clone().text());
+    const localTestBody = await localTestResponse.json() as { run: { id: string; status: string; generation: number }; fixture: { contactName: string } };
+    assert.equal(localTestBody.run.status, "queued"); assert.equal(localTestBody.fixture.contactName, "QA Automatizaciones local");
+    const localTestWrongTrigger = await request(port, tokens[0]!, `/auth/automation/workflows/${switchCreated.workflow.id}/test-runs`, { method: "POST", body: JSON.stringify({ dealerId: tenantIds[0], eventType: "contact.created", requestKey: randomUUID() }) });
+    assert.equal(localTestWrongTrigger.status, 409, "local tests must use the workflow's configured trigger");
+    const crossDealerLocalTest = await request(port, tokens[1]!, `/auth/automation/workflows/${switchCreated.workflow.id}/test-runs`, { method: "POST", body: JSON.stringify({ dealerId: tenantIds[0], eventType: "message.received", requestKey: randomUUID() }) });
+    assert.equal(crossDealerLocalTest.status, 403, "local tests remain dealer-scoped");
 
     const triggerId = randomUUID(); const actionId = randomUUID(); const endId = randomUUID(); const opportunityId = randomUUID();
     const executableDefinition = { schemaVersion: 1, name: "Oportunidad nueva a en proceso", nodes: [
@@ -121,11 +195,15 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
 
     await fixture.query("BEGIN"); await fixture.query("SET LOCAL ROLE bdc"); await fixture.query("SELECT set_config('app.tenant_id',$1,true)", [tenantIds[0]]);
     await fixture.query("INSERT INTO public.opportunities (id,tenant_id,title,contact_name,amount_cents,stage) VALUES ($1::uuid,$2::uuid,'CRM-05 local workflow','Lead sintético',125000,'new')", [opportunityId, tenantIds[0]]);
+    const webhookEventId = randomUUID();
+    await fixture.query("INSERT INTO public.automation_event_outbox (id,tenant_id,event_type,origin,actor_type,entity_type,entity_id,payload) VALUES ($1::uuid,$2::uuid,'contact.created','system','system','contact',$3::uuid,'{\"source\":\"manual\"}'::jsonb)", [webhookEventId, tenantIds[0], randomUUID()]);
     await fixture.query("COMMIT");
-    const worker = new AutomationEngineWorker(apiPool, 20); await worker.start();
+    const worker = new AutomationEngineWorker(apiPool, 20, undefined, true, true); await worker.start();
     let execution: { status: string; step_status: string | null } | undefined;
+    let localTestStatus: string | undefined;
+    let webhookQueued = false;
     try {
-      for (let attempt = 0; attempt < 80; attempt++) {
+      for (let attempt = 0; attempt < 200; attempt++) {
         execution = (await fixture.query<{ status: string; step_status: string | null }>(
           `SELECT r.status,s.status AS step_status FROM public.automation_runs r
              JOIN public.automation_event_outbox e ON e.tenant_id=r.tenant_id AND e.id=r.event_id
@@ -133,11 +211,172 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
             WHERE r.tenant_id=$1::uuid AND r.workflow_id=$2::uuid AND e.entity_id=$4::uuid ORDER BY r.generation DESC LIMIT 1`,
           [tenantIds[0], created.workflow.id, actionId, opportunityId],
         )).rows[0];
-        if (execution?.status === "succeeded") break;
+        localTestStatus = (await fixture.query<{ status: string }>("SELECT status FROM public.automation_runs WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantIds[0], localTestBody.run.id])).rows[0]?.status;
+        webhookQueued = Boolean((await fixture.query("SELECT 1 FROM public.automation_webhook_deliveries WHERE tenant_id=$1::uuid AND event_id=$2::uuid", [tenantIds[0], webhookEventId])).rowCount);
+        if (execution?.status === "succeeded" && localTestStatus === "succeeded" && webhookQueued) break;
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
     } finally { await worker.stop(); }
     assert.deepEqual(execution, { status: "succeeded", step_status: "succeeded" });
+    const localTestRunResult = await fixture.query<{ status: string; event_id: string; workflow_id: string; last_error: string | null; attempts: number }>("SELECT status,event_id::text AS event_id,workflow_id::text AS workflow_id,last_error,attempts FROM public.automation_runs WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantIds[0], localTestBody.run.id]);
+    assert.equal(localTestRunResult.rows[0]?.status, "succeeded", JSON.stringify(localTestRunResult.rows[0]));
+    assert.equal(localTestRunResult.rows[0]?.workflow_id, switchCreated.workflow.id);
+    const localTestEventRuns = await fixture.query<{ count: number }>("SELECT COUNT(*)::int AS count FROM public.automation_runs WHERE tenant_id=$1::uuid AND event_id=$2::uuid", [tenantIds[0], localTestRunResult.rows[0]?.event_id]);
+    assert.equal(localTestEventRuns.rows[0]?.count, 1, "a local test event runs only its selected workflow");
+    const localTestDelivery = await fixture.query<{ id: string; status: string; body: string; source_message_id: string | null }>(
+      `SELECT id::text AS id,status,body,source_message_id::text AS source_message_id
+         FROM public.automation_message_deliveries
+        WHERE tenant_id=$1::uuid AND run_id=$2::uuid AND node_id=$3::uuid`,
+      [tenantIds[0], localTestBody.run.id, switchTagId],
+    );
+    assert.equal(localTestDelivery.rows.length, 1, "the real engine creates one local delivery for the message action");
+    assert.equal(localTestDelivery.rows[0]?.status, "pending");
+    assert.equal(localTestDelivery.rows[0]?.body, "Respuesta QA local: recibimos tu mensaje.");
+    assert.equal(localTestDelivery.rows[0]?.source_message_id, (await fixture.query<{ entity_id: string }>("SELECT entity_id::text AS entity_id FROM public.automation_event_outbox WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantIds[0], localTestRunResult.rows[0]?.event_id])).rows[0]?.entity_id, "the delivery references its synthetic inbound trigger message");
+    const localTestDispatcher = new AutomationMessageDeliveryWorker(apiPool, new LocalAutomationMessageOutboxProvider(), 20);
+    await localTestDispatcher.start();
+    try {
+      for (let attempt = 0; attempt < 150; attempt++) {
+        const current = await fixture.query<{ status: string; provider_status: string | null }>("SELECT status,provider_status FROM public.automation_message_deliveries WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantIds[0], localTestDelivery.rows[0]!.id]);
+        if (current.rows[0]?.status === "sent") break;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    } finally { await localTestDispatcher.stop(); }
+    const localTestDeliveryResult = await fixture.query<{ status: string; provider_status: string | null; provider_message_id: string | null }>("SELECT status,provider_status,provider_message_id FROM public.automation_message_deliveries WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantIds[0], localTestDelivery.rows[0]!.id]);
+    assert.equal(localTestDeliveryResult.rows[0]?.status, "sent");
+    assert.equal(localTestDeliveryResult.rows[0]?.provider_status, "local_recorded");
+    assert.match(localTestDeliveryResult.rows[0]?.provider_message_id ?? "", /^local-outbox:[0-9a-f-]{36}$/i, "only the local outbox provider returns this receipt");
+    const localTestHistoryResponse = await request(port, tokens[0]!, `/auth/automation/workflows/${switchCreated.workflow.id}/runs?dealerId=${tenantIds[0]}`);
+    assert.equal(localTestHistoryResponse.status, 200);
+    const localTestHistory = await localTestHistoryResponse.json() as { runs: Array<{ id: string; steps: Array<{ nodeId: string; status: string; delivery?: { id: string; status: string; channel: string; attempts: number; providerStatus: string | null; providerStatusAt: string | null; lastError: string | null; updatedAt: string; canResolveLocally: boolean } | null }> }> };
+    const localTestMessageStep = localTestHistory.runs.find((run) => run.id === localTestBody.run.id)?.steps.find((step) => step.nodeId === switchTagId);
+    assert.equal(localTestMessageStep?.status, "succeeded");
+    assert.deepEqual({ id: localTestMessageStep?.delivery?.id, status: localTestMessageStep?.delivery?.status, channel: localTestMessageStep?.delivery?.channel, attempts: localTestMessageStep?.delivery?.attempts, providerStatus: localTestMessageStep?.delivery?.providerStatus, lastError: localTestMessageStep?.delivery?.lastError, canResolveLocally: localTestMessageStep?.delivery?.canResolveLocally }, {
+      id: localTestDelivery.rows[0]!.id, status: "sent", channel: "messenger", attempts: 1, providerStatus: "local_recorded", lastError: null, canResolveLocally: true,
+    }, "the local test execution history shows its outbox receipt and state");
+    assert.ok(localTestMessageStep?.delivery?.providerStatusAt); assert.equal(typeof localTestMessageStep?.delivery?.updatedAt, "string");
+    assert.equal(webhookQueued, true, "event dispatch atomically schedules a durable webhook delivery");
+    const webhookDelivery = await fixture.query<{ id: string; status: string; attempts: number }>(
+      "SELECT id::text AS id,status,attempts FROM public.automation_webhook_deliveries WHERE tenant_id=$1::uuid AND event_id=$2::uuid",
+      [tenantIds[0], webhookEventId],
+    );
+    assert.deepEqual(webhookDelivery.rows[0], { id: webhookDelivery.rows[0]?.id, status: "pending", attempts: 0 });
+    const webhookDispatcher = new AutomationWebhookDeliveryWorker(apiPool, `http://127.0.0.1:${port}/local-webhook`, webhookSecret, webhookCryptor, 20);
+    await webhookDispatcher.start();
+    try {
+      for (let attempt = 0; attempt < 150; attempt++) {
+        const current = await fixture.query<{ status: string }>("SELECT status FROM public.automation_webhook_deliveries WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantIds[0], webhookDelivery.rows[0]!.id]);
+        if (current.rows[0]?.status === "sent") break;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    } finally { await webhookDispatcher.stop(); }
+    const webhookSent = await fixture.query<{ status: string; attempts: number; response_status: number | null; last_error: string | null }>("SELECT status,attempts,response_status,last_error FROM public.automation_webhook_deliveries WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantIds[0], webhookDelivery.rows[0]!.id]);
+    assert.deepEqual(webhookSent.rows[0], { status: "sent", attempts: 1, response_status: 202, last_error: null });
+    const webhookReceipt = receivedWebhookEvents.find((item) => item.eventId === webhookEventId);
+    assert.deepEqual(webhookReceipt, { eventId: webhookEventId, eventType: "contact.created", idempotencyKey: `${tenantIds[0]}:${webhookEventId}`, tenantId: tenantIds[0] });
+    failNextWebhook = true;
+    await fixture.query("UPDATE public.automation_webhook_deliveries SET status='pending',attempts=1,available_at=now(),delivered_at=NULL WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantIds[0], webhookDelivery.rows[0]!.id]);
+    const transientWebhookDispatcher = new AutomationWebhookDeliveryWorker(apiPool, `http://127.0.0.1:${port}/local-webhook`, webhookSecret, webhookCryptor, 20);
+    await transientWebhookDispatcher.start();
+    try {
+      for (let attempt = 0; attempt < 100; attempt++) {
+        const current = await fixture.query<{ status: string; attempts: number }>("SELECT status,attempts FROM public.automation_webhook_deliveries WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantIds[0], webhookDelivery.rows[0]!.id]);
+        if (current.rows[0]?.status === "pending" && current.rows[0]?.attempts === 2) break;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    } finally { await transientWebhookDispatcher.stop(); }
+    const transientWebhook = await fixture.query<{ status: string; attempts: number; response_status: number | null; last_error: string | null }>("SELECT status,attempts,response_status,last_error FROM public.automation_webhook_deliveries WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantIds[0], webhookDelivery.rows[0]!.id]);
+    assert.deepEqual(transientWebhook.rows[0], { status: "pending", attempts: 2, response_status: 503, last_error: "El receptor respondió HTTP 503." });
+    await fixture.query("UPDATE public.automation_webhook_deliveries SET available_at=now() WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantIds[0], webhookDelivery.rows[0]!.id]);
+    const retryWebhookDispatcher = new AutomationWebhookDeliveryWorker(apiPool, `http://127.0.0.1:${port}/local-webhook`, webhookSecret, webhookCryptor, 20);
+    await retryWebhookDispatcher.start();
+    try {
+      for (let attempt = 0; attempt < 100; attempt++) {
+        const current = await fixture.query<{ status: string; attempts: number }>("SELECT status,attempts FROM public.automation_webhook_deliveries WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantIds[0], webhookDelivery.rows[0]!.id]);
+        if (current.rows[0]?.status === "sent" && current.rows[0]?.attempts === 3) break;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    } finally { await retryWebhookDispatcher.stop(); }
+    const retryWebhook = await fixture.query<{ status: string; attempts: number; response_status: number | null }>("SELECT status,attempts,response_status FROM public.automation_webhook_deliveries WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantIds[0], webhookDelivery.rows[0]!.id]);
+    assert.deepEqual(retryWebhook.rows[0], { status: "sent", attempts: 3, response_status: 200 });
+    assert.equal(receivedWebhookEvents.filter((item) => item.eventId === webhookEventId).length, 1, "an at-least-once retry is deduplicated by the local receiver");
+
+    await fixture.query("UPDATE public.automation_webhook_settings SET enabled=false WHERE tenant_id=$1::uuid", [tenantIds[0]]);
+    const disabledEventId = await queueWebhookMatrixDelivery(tenantIds[0]!, "contact.created");
+    await drainWebhookQueue();
+    const disabledDelivery = await fixture.query<{ status: string; attempts: number }>("SELECT status,attempts FROM public.automation_webhook_deliveries WHERE tenant_id=$1::uuid AND event_id=$2::uuid", [tenantIds[0], disabledEventId]);
+    assert.deepEqual(disabledDelivery.rows[0], { status: "suppressed", attempts: 1 }, "disabled dealer deliveries are recorded as suppressed without sending");
+    assert.equal(receivedWebhookEvents.some((item) => item.eventId === disabledEventId), false);
+    await fixture.query("UPDATE public.automation_webhook_settings SET enabled=true WHERE tenant_id=$1::uuid", [tenantIds[0]]);
+
+    const filteredEventId = await queueWebhookMatrixDelivery(tenantIds[0]!, "contact.updated");
+    await drainWebhookQueue();
+    const filteredDelivery = await fixture.query<{ status: string; attempts: number }>("SELECT status,attempts FROM public.automation_webhook_deliveries WHERE tenant_id=$1::uuid AND event_id=$2::uuid", [tenantIds[0], filteredEventId]);
+    assert.deepEqual(filteredDelivery.rows[0], { status: "suppressed", attempts: 1 }, "an event excluded from the dealer selection is recorded as suppressed");
+    assert.equal(receivedWebhookEvents.some((item) => item.eventId === filteredEventId), false);
+
+    const secondDealerSecret = "different-signing-secret-for-dealer-two-with-32-bytes";
+    await fixture.query("BEGIN");
+    await fixture.query("SET LOCAL ROLE bdc");
+    await fixture.query("SELECT set_config('app.tenant_id',$1,true)", [tenantIds[1]]);
+    await fixture.query(
+      "INSERT INTO public.automation_webhook_settings (tenant_id,enabled,receiver_url,encrypted_signing_secret,event_types) VALUES ($1::uuid,true,$2,$3,$4::text[])",
+      [tenantIds[1], localReceiverUrl, webhookCryptor.encrypt(secondDealerSecret), ["contact.created"]],
+    );
+    await fixture.query("COMMIT");
+    const secondDealerEventId = await queueWebhookMatrixDelivery(tenantIds[1]!, "contact.created");
+    await drainWebhookQueue();
+    const secondDealerDelivery = await fixture.query<{ status: string; attempts: number; response_status: number | null }>("SELECT status,attempts,response_status FROM public.automation_webhook_deliveries WHERE tenant_id=$1::uuid AND event_id=$2::uuid", [tenantIds[1], secondDealerEventId]);
+    assert.deepEqual(secondDealerDelivery.rows[0], { status: "sent", attempts: 1, response_status: 202 });
+    assert.deepEqual(receivedWebhookEvents.find((item) => item.eventId === secondDealerEventId), {
+      eventId: secondDealerEventId, eventType: "contact.created", idempotencyKey: `${tenantIds[1]}:${secondDealerEventId}`, tenantId: tenantIds[1],
+    }, "the second dealer uses its own signing config and idempotency namespace");
+    const tamperedBody = JSON.stringify({ eventId: randomUUID(), tenantId: tenantIds[1], type: "contact.created" });
+    const invalidSignatureResponse = await request(port, tokens[1]!, "/local-webhook", {
+      method: "POST",
+      headers: {
+        "x-bdc-event-id": JSON.parse(tamperedBody).eventId,
+        "x-bdc-event-type": "contact.created",
+        "x-bdc-delivery-id": randomUUID(),
+        "x-bdc-idempotency-key": `${tenantIds[1]}:${JSON.parse(tamperedBody).eventId}`,
+        "x-bdc-signature": automationWebhookSignature(tamperedBody, webhookSecret),
+      },
+      body: tamperedBody,
+    });
+    assert.equal(invalidSignatureResponse.status, 401, "a signature from another dealer is rejected");
+
+    const settingsRead = await request(port, tokens[0]!, "/auth/automation/webhook-settings?dealerId=" + tenantIds[0]);
+    assert.equal(settingsRead.status, 200);
+    const settingsReadBody = await settingsRead.json() as { settings: { enabled: boolean; eventTypes: string[]; secretConfigured: boolean; receiverUrl: string }; availableEventTypes: string[] };
+    assert.equal(settingsReadBody.settings.enabled, true); assert.equal(settingsReadBody.settings.secretConfigured, true);
+    assert.deepEqual(settingsReadBody.settings.eventTypes, ["contact.created"]); assert.ok(settingsReadBody.availableEventTypes.includes("message.received"));
+    assert.ok(!JSON.stringify(settingsReadBody).includes(webhookSecret), "the signing secret is never returned to the client");
+    const unsafeSettings = await request(port, tokens[0]!, "/auth/automation/webhook-settings", { method: "PUT", body: JSON.stringify({ dealerId: tenantIds[0], enabled: true, receiverUrl: "https://example.com/hook", eventTypes: ["contact.created"], signingSecret: "" }) });
+    assert.equal(unsafeSettings.status, 400, "external webhook destinations are rejected");
+
+    const webhookHistoryResponse = await request(port, tokens[0]!, `/auth/automation/webhook-deliveries?dealerId=${tenantIds[0]}&limit=50`);
+    assert.equal(webhookHistoryResponse.status, 200);
+    const webhookHistory = await webhookHistoryResponse.json() as { deliveries: Array<{ id: string; eventId: string; eventType: string; status: string; attempts: number; responseStatus: number | null; lastError: string | null }> };
+    const visibleWebhook = webhookHistory.deliveries.find((delivery) => delivery.eventId === webhookEventId);
+    assert.deepEqual({ id: visibleWebhook?.id, eventId: visibleWebhook?.eventId, eventType: visibleWebhook?.eventType, status: visibleWebhook?.status, attempts: visibleWebhook?.attempts, responseStatus: visibleWebhook?.responseStatus, lastError: visibleWebhook?.lastError }, {
+      id: webhookDelivery.rows[0]!.id, eventId: webhookEventId, eventType: "contact.created", status: "sent", attempts: 3, responseStatus: 200, lastError: null,
+    });
+    const crossTenantWebhookHistory = await request(port, tokens[1]!, `/auth/automation/webhook-deliveries?dealerId=${tenantIds[0]}`);
+    assert.equal(crossTenantWebhookHistory.status, 403, "webhook history remains isolated by dealer membership");
+    const isolatedActionId = randomUUID();
+    const isolatedEndId = randomUUID();
+    const isolatedDefinition = { schemaVersion: 1, name: switchDefinition.name, nodes: [
+      { id: switchTriggerId, type: "trigger.event", position: { x: 0, y: 0 }, config: { eventType: "opportunity.archived" } },
+      { id: isolatedActionId, type: "opportunity.assign", position: { x: 300, y: 0 }, config: { assignedUserId: null } },
+      { id: isolatedEndId, type: "flow.end", position: { x: 600, y: 0 }, config: { outcome: "complete" } },
+    ], edges: [
+      { id: randomUUID(), source: switchTriggerId, sourcePort: "next", target: isolatedActionId, targetPort: "in" },
+      { id: randomUUID(), source: isolatedActionId, sourcePort: "next", target: isolatedEndId, targetPort: "in" },
+    ] };
+    const isolateSwitchDraft = await request(port, tokens[0]!, `/auth/automation/workflows/${switchCreated.workflow.id}/draft?dealerId=${tenantIds[0]}`, { method: "PUT", body: JSON.stringify({ dealerId: tenantIds[0], name: isolatedDefinition.name, definition: isolatedDefinition, expectedRevision: 2 }) });
+    assert.equal(isolateSwitchDraft.status, 200, "the message test workflow is retired before later message event tests");
+    const isolateSwitchPublish = await request(port, tokens[0]!, `/auth/automation/workflows/${switchCreated.workflow.id}/publish`, { method: "POST", body: JSON.stringify({ dealerId: tenantIds[0], expectedRevision: 3 }) });
+    assert.equal(isolateSwitchPublish.status, 200, "the tested published revision is replaced with an inert trigger");
     const opportunity = await fixture.query<{ stage: string }>("SELECT stage FROM public.opportunities WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantIds[0], opportunityId]);
     assert.equal(opportunity.rows[0]?.stage, "working");
 
@@ -917,41 +1156,65 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
     const markNotificationRead=await request(port,tokens[0]!,"/auth/notifications/"+notificationRun!.notification_id+"/read?dealerId="+tenantIds[0],{method:"PATCH"}); assert.equal(markNotificationRead.status,200);
     assert.ok(((await markNotificationRead.json()) as {notification:{readAt:string|null}}).notification.readAt);
     const crossDealerNotificationRead=await request(port,tokens[1]!,"/auth/notifications/"+notificationRun!.notification_id+"/read?dealerId="+tenantIds[0],{method:"PATCH"}); assert.equal(crossDealerNotificationRead.status,403);
-    const sandboxContactId=randomUUID(); const sandboxConversationId=randomUUID();
-    const sandboxWorkflow=await request(port,tokens[0]!,"/auth/automation/workflows",{method:"POST",body:JSON.stringify({dealerId:tenantIds[0],name:"CRM-05-H sandbox message"})}); assert.equal(sandboxWorkflow.status,201);
-    const sandboxWorkflowId=((await sandboxWorkflow.json()) as {workflow:{id:string}}).workflow.id;
-    const sandboxTriggerId=randomUUID(); const sandboxActionId=randomUUID(); const sandboxEndId=randomUUID(); let sandboxEventId=""; const sandboxMessageId=randomUUID();
-    const sandboxDefinition={schemaVersion:1,name:"CRM-05-H sandbox message",nodes:[
-      {id:sandboxTriggerId,type:"trigger.event",position:{x:0,y:0},config:{eventType:"message.received"}},
-      {id:sandboxActionId,type:"message.send",position:{x:300,y:0},config:{body:"Gracias por escribirnos. (simulación local)"}},
-      {id:sandboxEndId,type:"flow.end",position:{x:600,y:0},config:{outcome:"complete"}},
+    const deliveryContactId=randomUUID(); const deliveryConversationId=randomUUID();
+    const deliveryWorkflow=await request(port,tokens[0]!,"/auth/automation/workflows",{method:"POST",body:JSON.stringify({dealerId:tenantIds[0],name:"CRM-05-H delivery message"})}); assert.equal(deliveryWorkflow.status,201);
+    const deliveryWorkflowId=((await deliveryWorkflow.json()) as {workflow:{id:string}}).workflow.id;
+    const deliveryTriggerId=randomUUID(); const deliveryActionId=randomUUID(); const deliveryEndId=randomUUID(); let deliveryEventId=""; const deliveryMessageId=randomUUID();
+    const deliveryDefinition={schemaVersion:1,name:"CRM-05-H delivery message",nodes:[
+      {id:deliveryTriggerId,type:"trigger.event",position:{x:0,y:0},config:{eventType:"message.received"}},
+      {id:deliveryActionId,type:"message.send",position:{x:300,y:0},config:{body:"Gracias por escribirnos."}},
+      {id:deliveryEndId,type:"flow.end",position:{x:600,y:0},config:{outcome:"complete"}},
     ],edges:[
-      {id:randomUUID(),source:sandboxTriggerId,sourcePort:"next",target:sandboxActionId,targetPort:"in"},
-      {id:randomUUID(),source:sandboxActionId,sourcePort:"next",target:sandboxEndId,targetPort:"in"},
+      {id:randomUUID(),source:deliveryTriggerId,sourcePort:"next",target:deliveryActionId,targetPort:"in"},
+      {id:randomUUID(),source:deliveryActionId,sourcePort:"next",target:deliveryEndId,targetPort:"in"},
     ]};
-    const saveSandbox=await request(port,tokens[0]!,"/auth/automation/workflows/"+sandboxWorkflowId+"/draft?dealerId="+tenantIds[0],{method:"PUT",body:JSON.stringify({dealerId:tenantIds[0],name:sandboxDefinition.name,definition:sandboxDefinition,expectedRevision:1})}); assert.equal(saveSandbox.status,200,"message.send validates only on inbound-message trigger");
-    const publishSandbox=await request(port,tokens[0]!,"/auth/automation/workflows/"+sandboxWorkflowId+"/publish",{method:"POST",body:JSON.stringify({dealerId:tenantIds[0],expectedRevision:2})}); assert.equal(publishSandbox.status,200,"sandbox message action is publishable");
+    const saveDelivery=await request(port,tokens[0]!,"/auth/automation/workflows/"+deliveryWorkflowId+"/draft?dealerId="+tenantIds[0],{method:"PUT",body:JSON.stringify({dealerId:tenantIds[0],name:deliveryDefinition.name,definition:deliveryDefinition,expectedRevision:1})}); assert.equal(saveDelivery.status,200,"message.send validates only on inbound-message trigger");
+    const publishDelivery=await request(port,tokens[0]!,"/auth/automation/workflows/"+deliveryWorkflowId+"/publish",{method:"POST",body:JSON.stringify({dealerId:tenantIds[0],expectedRevision:2})}); assert.equal(publishDelivery.status,200,"delivery message action is publishable");
     await fixture.query("BEGIN"); await fixture.query("SET LOCAL ROLE bdc"); await fixture.query("SELECT set_config('app.tenant_id',$1,true)",[tenantIds[0]]);
-    await fixture.query("INSERT INTO public.contacts (id,tenant_id,provider_contact_id,display_name,preferred_language,consent_state) VALUES ($1::uuid,$2::uuid,$3,$4,'es','granted')",[sandboxContactId,tenantIds[0],`crm05h:${sandboxContactId}`,"CRM05H Sandbox Contact"]);
-    await fixture.query("INSERT INTO public.conversations (id,tenant_id,contact_id,provider_conversation_id,channel,state) VALUES ($1::uuid,$2::uuid,$3::uuid,$4,'messenger','open')",[sandboxConversationId,tenantIds[0],sandboxContactId,`crm05h:${sandboxConversationId}`]);
-    await fixture.query("INSERT INTO public.messages (id,tenant_id,conversation_id,direction,sender_type,content) VALUES ($1::uuid,$2::uuid,$3::uuid,'inbound','client','Quiero conocer más')",[sandboxMessageId,tenantIds[0],sandboxConversationId]);
-    sandboxEventId=(await fixture.query<{id:string}>("SELECT id::text AS id FROM public.automation_event_outbox WHERE tenant_id=$1::uuid AND entity_id=$2::uuid AND event_type='message.received' ORDER BY created_at,id LIMIT 1",[tenantIds[0],sandboxMessageId])).rows[0]?.id??"";
-    assert.ok(sandboxEventId,"the inbound message trigger created a durable event");
+    await fixture.query("INSERT INTO public.contacts (id,tenant_id,provider_contact_id,display_name,preferred_language,consent_state) VALUES ($1::uuid,$2::uuid,$3,$4,'es','granted')",[deliveryContactId,tenantIds[0],`psid-${deliveryContactId}`,"CRM05H Delivery Contact"]);
+    await fixture.query("INSERT INTO public.conversations (id,tenant_id,contact_id,provider_conversation_id,channel,state) VALUES ($1::uuid,$2::uuid,$3::uuid,$4,'messenger','open')",[deliveryConversationId,tenantIds[0],deliveryContactId,`crm05h:${deliveryConversationId}`]);
+    await fixture.query("INSERT INTO public.messages (id,tenant_id,conversation_id,direction,sender_type,content) VALUES ($1::uuid,$2::uuid,$3::uuid,'inbound','client','Quiero conocer más')",[deliveryMessageId,tenantIds[0],deliveryConversationId]);
+    deliveryEventId=(await fixture.query<{id:string}>("SELECT id::text AS id FROM public.automation_event_outbox WHERE tenant_id=$1::uuid AND entity_id=$2::uuid AND event_type='message.received' ORDER BY created_at,id LIMIT 1",[tenantIds[0],deliveryMessageId])).rows[0]?.id??"";
+    assert.ok(deliveryEventId,"the inbound message trigger created a durable event");
     await fixture.query("COMMIT");
-    let sandboxRun:{id:string;status:string;step_status:string|null;delivery_id:string|null;step_output:unknown;last_error:string|null}|undefined;
-    const readSandboxRun=async()=> (await fixture.query<{id:string;status:string;step_status:string|null;delivery_id:string|null;step_output:unknown;last_error:string|null}>(
+    let deliveryRun:{id:string;status:string;step_status:string|null;delivery_id:string|null;step_output:unknown;last_error:string|null}|undefined;
+    const readDeliveryRun=async()=> (await fixture.query<{id:string;status:string;step_status:string|null;delivery_id:string|null;step_output:unknown;last_error:string|null}>(
       "SELECT r.id::text AS id,r.status,r.last_error,s.status AS step_status,s.output_snapshot->>'deliveryId' AS delivery_id,s.output_snapshot AS step_output FROM public.automation_runs r JOIN public.automation_event_outbox e ON e.tenant_id=r.tenant_id AND e.id=r.event_id LEFT JOIN public.automation_run_steps s ON s.tenant_id=r.tenant_id AND s.run_id=r.id AND s.node_id=$3::uuid WHERE r.tenant_id=$1::uuid AND r.workflow_id=$2::uuid AND e.id=$4::uuid",
-      [tenantIds[0],sandboxWorkflowId,sandboxActionId,sandboxEventId])).rows[0];
-    const disabledSandboxWorker=new AutomationEngineWorker(apiPool,20); await disabledSandboxWorker.start();
-    try { for(let attempt=0;attempt<100;attempt++) { sandboxRun=await readSandboxRun(); if(sandboxRun?.status==="queued"&&sandboxRun.step_status==="failed") break; await new Promise((resolve)=>setTimeout(resolve,20)); } } finally { await disabledSandboxWorker.stop(); }
-    assert.equal(sandboxRun?.status,"queued"); assert.equal(sandboxRun?.step_status,"failed"); assert.match(sandboxRun?.last_error??"",/sandbox.*deshabilitado/i,"failed sandbox attempts are visible and queued for retry");
-    await fixture.query("BEGIN"); await fixture.query("SET LOCAL ROLE bdc"); await fixture.query("SELECT set_config('app.tenant_id',$1,true)",[tenantIds[0]]); await fixture.query("UPDATE public.automation_runs SET available_at=now() WHERE tenant_id=$1::uuid AND id=$2::uuid",[tenantIds[0],sandboxRun!.id]); await fixture.query("COMMIT");
-    const sandboxWorker=new AutomationEngineWorker(apiPool,20,undefined,true); await sandboxWorker.start();
-    try { for(let attempt=0;attempt<150;attempt++) { sandboxRun=await readSandboxRun(); if(sandboxRun?.status==="succeeded") break; await new Promise((resolve)=>setTimeout(resolve,20)); } } finally { await sandboxWorker.stop(); }
-    assert.equal(sandboxRun?.status,"succeeded"); assert.equal(sandboxRun?.step_status,"succeeded"); assert.ok(sandboxRun?.delivery_id,JSON.stringify(sandboxRun));
-    assert.deepEqual(sandboxRun?.step_output,{status:"simulated",sandbox:true,deliveryId:sandboxRun!.delivery_id,channel:"messenger",created:true});
-    const sandboxRows=await fixture.query<{count:number;tenant_id:string;body:string}>("SELECT COUNT(*)::int AS count,MIN(tenant_id::text) AS tenant_id,MIN(body) AS body FROM public.automation_sandbox_deliveries WHERE tenant_id=$1::uuid AND reference_key=$2",[tenantIds[0],"automation:"+sandboxRun!.id+":"+sandboxActionId]);
-    assert.deepEqual(sandboxRows.rows[0],{count:1,tenant_id:tenantIds[0],body:"Gracias por escribirnos. (simulación local)"},"sandbox delivery is persisted once under the run/dealer idempotency key");
+      [tenantIds[0],deliveryWorkflowId,deliveryActionId,deliveryEventId])).rows[0];
+    const deliveryWorker=new AutomationEngineWorker(apiPool,20,undefined,true); await deliveryWorker.start();
+    try { for(let attempt=0;attempt<150;attempt++) { deliveryRun=await readDeliveryRun(); if(deliveryRun?.status==="succeeded") break; await new Promise((resolve)=>setTimeout(resolve,20)); } } finally { await deliveryWorker.stop(); }
+    assert.equal(deliveryRun?.status,"succeeded"); assert.equal(deliveryRun?.step_status,"succeeded"); assert.ok(deliveryRun?.delivery_id,JSON.stringify(deliveryRun));
+    assert.deepEqual(deliveryRun?.step_output,{status:"pending",deliveryId:deliveryRun!.delivery_id,channel:"messenger",created:true});
+    const deliveryRows=await fixture.query<{count:number;tenant_id:string;body:string;source_message_id:string|null}>("SELECT COUNT(*)::int AS count,MIN(tenant_id::text) AS tenant_id,MIN(body) AS body,MIN(source_message_id::text) AS source_message_id FROM public.automation_message_deliveries WHERE tenant_id=$1::uuid AND reference_key=$2",[tenantIds[0],"automation:"+deliveryRun!.id+":"+deliveryActionId]);
+    assert.deepEqual(deliveryRows.rows[0],{count:1,tenant_id:tenantIds[0],body:"Gracias por escribirnos.",source_message_id:deliveryMessageId},"outbound delivery is persisted once with its triggering message");
+    const localProvider=new LocalAutomationMessageOutboxProvider(); let deliveryProviderCalls=0;
+    const transientProvider: OutboundMessageProviderPort={send:async(input)=>{deliveryProviderCalls++; if(deliveryProviderCalls===1) throw new RetryableOutboundMessageError("El outbox local necesita otro intento.",1); return localProvider.send(input);}};
+    const dispatcher=new AutomationMessageDeliveryWorker(apiPool,transientProvider,20); await dispatcher.start();
+    try { for(let attempt=0;attempt<900;attempt++) { const result=await fixture.query<{status:string;provider_message_id:string|null}>("SELECT status,provider_message_id FROM public.automation_message_deliveries WHERE tenant_id=$1::uuid AND id=$2::uuid",[tenantIds[0],deliveryRun!.delivery_id]); if(result.rows[0]?.status==="sent") break; await new Promise((resolve)=>setTimeout(resolve,20)); } } finally { await dispatcher.stop(); }
+    const sentDelivery=await fixture.query<{status:string;provider_message_id:string|null;provider_status:string|null}>("SELECT status,provider_message_id,provider_status FROM public.automation_message_deliveries WHERE tenant_id=$1::uuid AND id=$2::uuid",[tenantIds[0],deliveryRun!.delivery_id]);
+    assert.equal(sentDelivery.rows[0]?.status,"sent");
+    assert.match(sentDelivery.rows[0]?.provider_message_id ?? "",/^local-outbox:[0-9a-f-]{36}$/i);
+    assert.equal(sentDelivery.rows[0]?.provider_status,"local_recorded");
+    assert.equal(deliveryProviderCalls,2,"a transient local error retries after its requested delay");
+    const deliveryHistoryResponse=await request(port,tokens[0]!,`/auth/automation/workflows/${deliveryWorkflowId}/runs?dealerId=${tenantIds[0]}`); assert.equal(deliveryHistoryResponse.status,200);
+    const deliveryHistoryBody=await deliveryHistoryResponse.json() as {runs:Array<{id:string;steps:Array<{nodeId:string;status:string;delivery?:{id:string;status:string;channel:string;attempts:number;providerStatus:string|null;providerStatusAt:string|null;lastError:string|null;updatedAt:string;canResolveLocally:boolean}|null}>}>};
+    const deliveryStep=deliveryHistoryBody.runs.find((run)=>run.id===deliveryRun!.id)?.steps.find((step)=>step.nodeId===deliveryActionId);
+    assert.equal(deliveryStep?.status,"succeeded");
+    assert.deepEqual({id:deliveryStep?.delivery?.id,status:deliveryStep?.delivery?.status,channel:deliveryStep?.delivery?.channel,attempts:deliveryStep?.delivery?.attempts,providerStatus:deliveryStep?.delivery?.providerStatus,lastError:deliveryStep?.delivery?.lastError,canResolveLocally:deliveryStep?.delivery?.canResolveLocally},{id:deliveryRun!.delivery_id,status:"sent",channel:"messenger",attempts:2,providerStatus:"local_recorded",lastError:null,canResolveLocally:true});
+    assert.equal(typeof deliveryStep?.delivery?.updatedAt,"string"); assert.ok(deliveryStep?.delivery?.providerStatusAt);
+    await fixture.query("UPDATE public.automation_message_deliveries SET status='uncertain',attempts=3,provider_status=NULL,provider_status_at=NULL,last_error='Confirmación pendiente',updated_at=now() WHERE tenant_id=$1::uuid AND id=$2::uuid",[tenantIds[0],deliveryRun!.delivery_id]);
+    const crossDealerRetry=await request(port,tokens[1]!,`/auth/automation/deliveries/${deliveryRun!.delivery_id}/retry`,{method:"POST",body:JSON.stringify({dealerId:tenantIds[0]})}); assert.equal(crossDealerRetry.status,403);
+    const retryDeliveryResponse=await request(port,tokens[0]!,`/auth/automation/deliveries/${deliveryRun!.delivery_id}/retry`,{method:"POST",body:JSON.stringify({dealerId:tenantIds[0]})}); assert.equal(retryDeliveryResponse.status,202);
+    assert.deepEqual(await retryDeliveryResponse.json(),{delivery:{id:deliveryRun!.delivery_id,status:"pending",attempts:3}});
+    const retryDispatcher=new AutomationMessageDeliveryWorker(apiPool,localProvider,20); await retryDispatcher.start();
+    try { for(let attempt=0;attempt<100;attempt++) { const result=await fixture.query<{status:string;attempts:number}>("SELECT status,attempts FROM public.automation_message_deliveries WHERE tenant_id=$1::uuid AND id=$2::uuid",[tenantIds[0],deliveryRun!.delivery_id]); if(result.rows[0]?.status==="sent"&&result.rows[0]?.attempts===4) break; await new Promise((resolve)=>setTimeout(resolve,20)); } } finally { await retryDispatcher.stop(); }
+    const retryCompleted=await fixture.query<{status:string;attempts:number}>("SELECT status,attempts FROM public.automation_message_deliveries WHERE tenant_id=$1::uuid AND id=$2::uuid",[tenantIds[0],deliveryRun!.delivery_id]); assert.deepEqual(retryCompleted.rows[0],{status:"sent",attempts:4});
+    await fixture.query("UPDATE public.automation_message_deliveries SET status='uncertain',last_error='Confirmación pendiente',updated_at=now() WHERE tenant_id=$1::uuid AND id=$2::uuid",[tenantIds[0],deliveryRun!.delivery_id]);
+    const callsBeforeResolve=deliveryProviderCalls;
+    const resolveDeliveryResponse=await request(port,tokens[0]!,`/auth/automation/deliveries/${deliveryRun!.delivery_id}/resolve`,{method:"POST",body:JSON.stringify({dealerId:tenantIds[0],resolution:"close_failed"})}); assert.equal(resolveDeliveryResponse.status,200);
+    const resolvedDelivery=await resolveDeliveryResponse.json() as {delivery:{status:string;providerStatus:string;lastError:string}}; assert.equal(resolvedDelivery.delivery.status,"failed"); assert.equal(resolvedDelivery.delivery.providerStatus,"local_closed_unconfirmed"); assert.match(resolvedDelivery.delivery.lastError,/Cerrada manualmente/); assert.equal(deliveryProviderCalls,callsBeforeResolve,"closing an uncertain delivery does not dispatch it");
+    await fixture.query("UPDATE public.automation_message_deliveries SET attempts=5 WHERE tenant_id=$1::uuid AND id=$2::uuid",[tenantIds[0],deliveryRun!.delivery_id]);
+    const maxRetry=await request(port,tokens[0]!,`/auth/automation/deliveries/${deliveryRun!.delivery_id}/retry`,{method:"POST",body:JSON.stringify({dealerId:tenantIds[0]})}); assert.equal(maxRetry.status,409);
     const blockedCases=[
       {name:"consent",content:"Hola",consent:"unknown",ageHours:0,reply:false,reason:"consent_not_granted"},
       {name:"optout",content:"STOP",consent:"granted",ageHours:0,reply:false,reason:"opt_out"},
@@ -971,9 +1234,9 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
     }
     await fixture.query("COMMIT");
     const blockedWorker=new AutomationEngineWorker(apiPool,20,undefined,true); await blockedWorker.start();
-    try { for(let attempt=0;attempt<250;attempt++) { const results=await fixture.query<{event_id:string;status:string}>("SELECT e.id::text AS event_id,r.status FROM public.automation_runs r JOIN public.automation_event_outbox e ON e.tenant_id=r.tenant_id AND e.id=r.event_id WHERE r.tenant_id=$1::uuid AND r.workflow_id=$2::uuid AND e.id=ANY($3::uuid[])",[tenantIds[0],sandboxWorkflowId,blockedEvents.map((item)=>item.eventId)]); if(results.rows.length===blockedEvents.length&&results.rows.every((row)=>row.status==="succeeded")) break; await new Promise((resolve)=>setTimeout(resolve,20)); } } finally { await blockedWorker.stop(); }
+    try { for(let attempt=0;attempt<250;attempt++) { const results=await fixture.query<{event_id:string;status:string}>("SELECT e.id::text AS event_id,r.status FROM public.automation_runs r JOIN public.automation_event_outbox e ON e.tenant_id=r.tenant_id AND e.id=r.event_id WHERE r.tenant_id=$1::uuid AND r.workflow_id=$2::uuid AND e.id=ANY($3::uuid[])",[tenantIds[0],deliveryWorkflowId,blockedEvents.map((item)=>item.eventId)]); if(results.rows.length===blockedEvents.length&&results.rows.every((row)=>row.status==="succeeded")) break; await new Promise((resolve)=>setTimeout(resolve,20)); } } finally { await blockedWorker.stop(); }
     for(const blocked of blockedEvents) {
-      const blockedRun=await fixture.query<{status:string;output:Record<string,unknown>}>("SELECT r.status,s.output_snapshot AS output FROM public.automation_runs r JOIN public.automation_run_steps s ON s.tenant_id=r.tenant_id AND s.run_id=r.id AND s.node_id=$4::uuid WHERE r.tenant_id=$1::uuid AND r.workflow_id=$2::uuid AND r.event_id=$3::uuid",[tenantIds[0],sandboxWorkflowId,blocked.eventId,sandboxActionId]);
+      const blockedRun=await fixture.query<{status:string;output:Record<string,unknown>}>("SELECT r.status,s.output_snapshot AS output FROM public.automation_runs r JOIN public.automation_run_steps s ON s.tenant_id=r.tenant_id AND s.run_id=r.id AND s.node_id=$4::uuid WHERE r.tenant_id=$1::uuid AND r.workflow_id=$2::uuid AND r.event_id=$3::uuid",[tenantIds[0],deliveryWorkflowId,blocked.eventId,deliveryActionId]);
       assert.equal(blockedRun.rows[0]?.status,"succeeded",`${blocked.name} policy block completes without sending`); assert.equal(blockedRun.rows[0]?.output?.reason,blocked.reason,`${blocked.name} policy is observable in run history`);
       if(blocked.name==="optout") assert.equal((await fixture.query<{consent_state:string}>("SELECT consent_state FROM public.contacts WHERE tenant_id=$1::uuid AND id=$2::uuid",[tenantIds[0],blocked.contactId])).rows[0]?.consent_state,"denied","STOP permanently updates the contact consent state");
     }
@@ -1134,7 +1397,7 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
     );
     await fixture.query("COMMIT");
     let foreignIntentModelCalls = 0;
-    const crossTenantWorker = new AutomationEngineWorker(apiPool, 20, async () => { foreignIntentModelCalls++; return { matched: false, confidence: 0.1 }; }); await crossTenantWorker.start();
+    const crossTenantWorker = new AutomationEngineWorker(apiPool, 20, async (input) => { if (JSON.stringify(input).includes(foreignMessage)) foreignIntentModelCalls++; return { matched: false, confidence: 0.1 }; }); await crossTenantWorker.start();
     let crossTenantRun: { status: string; last_error: string | null; output_snapshot: unknown } | undefined;
     try {
       for (let attempt = 0; attempt < 150; attempt++) {
@@ -1204,5 +1467,91 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
     await fixture.query("DELETE FROM public.tenants WHERE dealer_id = ANY($1::uuid[])", [tenantIds]).catch(() => undefined);
     if (userIds.length) await fixture.query("DELETE FROM public.app_users WHERE id = ANY($1::uuid[])", [userIds]).catch(() => undefined);
     fixture.release(); await apiPool.end(); await pool.end();
+  }
+});
+
+test("the local CRM database triggers emit every webhook catalog event", { skip: !enabled }, async () => {
+  const ssl = ["1", "true", "yes"].includes((process.env.PGSSL ?? "").toLowerCase()) ? { rejectUnauthorized: false } : undefined;
+  const fixture = new Pool({ connectionString: process.env.DATABASE_URL, ssl });
+  const tenantId = randomUUID();
+  const userId = randomUUID();
+  let transactionOpen = false;
+  try {
+    await ensureAdminAuditTable(fixture);
+    await ensureWebhookTables(fixture);
+    await ensureConversationWorkflowColumns(fixture);
+    await ensureConversationMessageDelivery(fixture);
+    await ensureOpportunitiesTable(fixture);
+    await ensureAppointmentsTables(fixture);
+    await ensureTasksTable(fixture);
+    await ensureNotificationsTable(fixture);
+    await ensureAutomationWorkflows(fixture);
+    await ensureAutomationEventOutbox(fixture);
+    await ensureAutomationEngine(fixture);
+    await ensureAutomationWebhookDeliveries(fixture);
+    await ensureTenantRowLevelSecurity(fixture);
+    await ensureRuntimeRolePrivileges(fixture);
+
+    await fixture.query("INSERT INTO public.app_users (id,email,display_name,account_type,status) VALUES ($1::uuid,$2,$3,'user','active')", [userId, `event-catalog-${tenantId}@example.test`, "Event catalog E2E"]);
+    await fixture.query(
+      `INSERT INTO public.tenants (dealer_id,dealer_name,timezone,policy_version,status,sofia_enabled,qualification_flow_enabled,qualification_signal_enabled)
+       VALUES ($1::uuid,'Event catalog E2E','America/New_York','event-catalog-e2e','active',false,false,false)`,
+      [tenantId],
+    );
+
+    await fixture.query("BEGIN");
+    transactionOpen = true;
+    await fixture.query("SET LOCAL ROLE bdc");
+    await fixture.query("SELECT set_config('app.tenant_id',$1,true),set_config('app.user_id',$2,true)", [tenantId, userId]);
+
+    const contactId = randomUUID();
+    const conversationId = randomUUID();
+    const opportunityId = randomUUID();
+    const appointmentId = randomUUID();
+    await fixture.query(
+      "INSERT INTO public.contacts (id,tenant_id,provider_contact_id,display_name) VALUES ($1::uuid,$2::uuid,$3,$4)",
+      [contactId, tenantId, `manual:${randomUUID()}`, "Webhook catalog contact"],
+    );
+    await fixture.query("UPDATE public.contacts SET display_name='Webhook catalog contact updated',phone='+12025550193' WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantId, contactId]);
+
+    await fixture.query(
+      "INSERT INTO public.conversations (id,tenant_id,contact_id,provider_conversation_id,channel,state) VALUES ($1::uuid,$2::uuid,$3::uuid,$4,'messenger','open')",
+      [conversationId, tenantId, contactId, `event-catalog:${conversationId}`],
+    );
+    await fixture.query("UPDATE public.conversations SET assigned_user_id=$3::uuid,state='closed' WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantId, conversationId, userId]);
+    await fixture.query("INSERT INTO public.messages (tenant_id,conversation_id,direction,sender_type,content,status) VALUES ($1::uuid,$2::uuid,'inbound','client','Inbound catalog test','received')", [tenantId, conversationId]);
+    const outboundMessage = await fixture.query<{ id: string }>(
+      "INSERT INTO public.messages (tenant_id,conversation_id,direction,sender_type,sender_user_id,content,status) VALUES ($1::uuid,$2::uuid,'outbound','staff',$3::uuid,'Outbound catalog test','pending') RETURNING id::text AS id",
+      [tenantId, conversationId, userId],
+    );
+    await fixture.query("UPDATE public.messages SET status='sent' WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantId, outboundMessage.rows[0]!.id]);
+
+    await fixture.query(
+      "INSERT INTO public.opportunities (id,tenant_id,contact_id,title,contact_name,amount_cents,stage) VALUES ($1::uuid,$2::uuid,$3::uuid,'Catalog opportunity','Webhook catalog contact',1000,'new')",
+      [opportunityId, tenantId, contactId],
+    );
+    await fixture.query("UPDATE public.opportunities SET stage='working',assigned_user_id=$3::uuid,next_action='Call QA',next_action_at=current_date,archived_at=now() WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantId, opportunityId, userId]);
+    await fixture.query("UPDATE public.opportunities SET archived_at=NULL WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantId, opportunityId]);
+
+    await fixture.query(
+      "INSERT INTO public.appointments (id,tenant_id,contact_id,title,starts_at,ends_at,status) VALUES ($1::uuid,$2::uuid,$3::uuid,'Catalog appointment',now()+interval '1 day',now()+interval '1 day 1 hour','scheduled')",
+      [appointmentId, tenantId, contactId],
+    );
+    await fixture.query("UPDATE public.appointments SET title='Catalog appointment updated' WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantId, appointmentId]);
+    await fixture.query("UPDATE public.appointments SET status='confirmed',starts_at=starts_at+interval '1 day',ends_at=ends_at+interval '1 day' WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantId, appointmentId]);
+
+    const eventRows = await fixture.query<{ event_type: string; total: number }>("SELECT event_type,COUNT(*)::int AS total FROM public.automation_event_outbox WHERE tenant_id=$1::uuid GROUP BY event_type ORDER BY event_type", [tenantId]);
+    assert.deepEqual(eventRows.rows.map((row) => row.event_type), [...AUTOMATION_EVENT_TYPES].sort(), "real database triggers emit every selectable webhook event");
+    assert.equal(eventRows.rows.find((row) => row.event_type === "appointment.updated")?.total, 2, "an appointment time/status update emits both its specific events and the general update event");
+    assert.ok(eventRows.rows.filter((row) => row.event_type !== "appointment.updated").every((row) => row.total === 1), "each other sample mutation emits one event of its type");
+    const invalidPayloads = await fixture.query<{ event_type: string; payload: unknown }>("SELECT event_type,payload FROM public.automation_event_outbox WHERE tenant_id=$1::uuid AND jsonb_typeof(payload)<>'object'", [tenantId]);
+    assert.deepEqual(invalidPayloads.rows, [], "every emitted event carries an object payload");
+    await fixture.query("COMMIT");
+    transactionOpen = false;
+  } finally {
+    if (transactionOpen) await fixture.query("ROLLBACK").catch(() => undefined);
+    await fixture.query("DELETE FROM public.tenants WHERE dealer_id=$1::uuid", [tenantId]).catch(() => undefined);
+    await fixture.query("DELETE FROM public.app_users WHERE id=$1::uuid", [userId]).catch(() => undefined);
+    await fixture.end();
   }
 });

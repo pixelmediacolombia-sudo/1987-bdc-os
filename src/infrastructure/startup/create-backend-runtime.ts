@@ -46,6 +46,9 @@ import { PostgresMetaMessagingConnectionRepository } from "@/features/meta/infra
 import { MetaOAuthClient } from "@/features/meta/application/oauth/meta-oauth.client";
 import { MetaOAuthController } from "@/features/meta/presentation/http/meta-oauth.controller";
 import { AutomationEngineWorker } from "@/modules/automations/application/automation-engine.worker";
+import { AutomationMessageDeliveryWorker } from "@/modules/automations/application/automation-message-delivery.worker";
+import { LocalAutomationMessageOutboxProvider } from "@/modules/automations/infrastructure/local-automation-message-outbox.provider";
+import { AutomationWebhookDeliveryWorker } from "@/modules/automations/application/automation-webhook-delivery.worker";
 
 export async function createBackendRuntime(config: AppConfig, pool: Pool, redis: IoredisClient): Promise<{
   app: ReturnType<typeof createHttpApp>;
@@ -195,6 +198,10 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
     publicDirectory: resolve(process.cwd(), "dashboard/public"),
     outboundSender: new RegisteredOutboundMessageSender(outboundRegistry, metaOutboundProvider),
   });
+  const automationMessageDeliveryEnabled = config.automationMessageDeliveryEnabled || config.automationLocalMessageOutboxEnabled;
+  const automationMessageDeliveryProvider = config.automationLocalMessageOutboxEnabled
+    ? new LocalAutomationMessageOutboxProvider()
+    : metaOutboundProvider;
   const app = createHttpApp({
     policyDiagnosticController,
     redisDiagnosticController,
@@ -221,7 +228,13 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
         }),
       },
       automationAiClassificationEnabled: config.automationAiClassificationEnabled,
+      automationMessageDeliveryEnabled,
+      automationLocalMessageOutboxEnabled: config.automationLocalMessageOutboxEnabled,
+      automationLocalWebhookDeliveryEnabled: config.automationLocalWebhookDeliveryEnabled,
+      automationWebhookCryptor: cryptor,
+      crmLocalInboundWebhookEnabled: config.crmLocalInboundWebhookEnabled,
     }),
+    crmInboundWebhook: { pool, enabled: config.crmLocalInboundWebhookEnabled },
     metaWebhook: { controller: metaWebhookController, appSecret: config.metaAppSecret },
     metaOAuth: metaOAuthController,
   });
@@ -241,14 +254,31 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
         automationClassificationModel?.classifyIntent
           ? async (input) => (await automationClassificationModel.classifyIntent!(input)).value
           : undefined,
-        config.automationMessageSandboxEnabled,
+        automationMessageDeliveryEnabled,
+        config.automationLocalWebhookDeliveryEnabled,
       )
+    : undefined;
+  const automationMessageDeliveryWorker = config.automationEngineEnabled && automationMessageDeliveryEnabled
+    ? new AutomationMessageDeliveryWorker(pool, automationMessageDeliveryProvider, config.automationEnginePollMs)
+    : undefined;
+  const automationWebhookDeliveryWorker = config.automationEngineEnabled && config.automationLocalWebhookDeliveryEnabled
+    ? new AutomationWebhookDeliveryWorker(pool, config.automationLocalWebhookReceiverUrl!, config.automationLocalWebhookSecret!, cryptor, config.automationEnginePollMs)
     : undefined;
   if (automationEngine) {
     await automationEngine.start();
     console.info(`[Automations] durable engine enabled poll_ms=${config.automationEnginePollMs}`);
   } else {
     console.info("[Automations] durable engine disabled reason=AUTOMATION_ENGINE_ENABLED_false");
+  }
+  if (automationMessageDeliveryWorker) {
+    await automationMessageDeliveryWorker.start();
+    console.info(`[Automations] ${config.automationLocalMessageOutboxEnabled ? "local outbox" : "Meta delivery"} worker enabled poll_ms=${config.automationEnginePollMs}`);
+  } else {
+    console.info("[Automations] Meta delivery worker disabled reason=AUTOMATION_MESSAGE_DELIVERY_ENABLED_false_or_engine_disabled");
+  }
+  if (automationWebhookDeliveryWorker) {
+    await automationWebhookDeliveryWorker.start();
+    console.info(`[Automations] local webhook receiver enabled poll_ms=${config.automationEnginePollMs}`);
   }
   return {
     app,
@@ -258,6 +288,8 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
         burstBuffer.stop(),
         qualificationSignalWorker?.stop(),
         automationEngine?.stop(),
+        automationMessageDeliveryWorker?.stop(),
+        automationWebhookDeliveryWorker?.stop(),
         pool.end(),
         redis.close(),
       ]);

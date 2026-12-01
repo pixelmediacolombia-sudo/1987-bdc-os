@@ -25,6 +25,19 @@ test("accepts a versioned message event with bounded, tenant-scoped references",
   if (event.type === "message.received") assert.equal(event.payload.contactId, baseEvent.payload.contactId);
 });
 
+test("accepts a generic inbound webhook contact event", () => {
+  const event = parseAutomationEvent({
+    ...baseEvent,
+    type: "contact.created",
+    origin: "generic_webhook",
+    actor: { type: "provider" },
+    entity: { type: "contact", id: "4e777e0e-d261-4c3f-bd31-c33ba5241a19" },
+    payload: { source: "webhook" },
+  });
+  assert.equal(event.origin, "generic_webhook");
+  if (event.type === "contact.created") assert.equal(event.payload.source, "webhook");
+});
+
 test("accepts an opportunity stage transition with explicit before and after values", () => {
   const event = parseAutomationEvent({
     ...baseEvent,

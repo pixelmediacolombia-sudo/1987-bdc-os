@@ -1,8 +1,13 @@
 import express, { type Request, type Response } from "express";
+import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { dealerUser, isMember, withTenant, UUID } from "@/features/contacts/presentation/http/contacts.route-helpers";
 import { AUTOMATION_WORKFLOW_SCHEMA_VERSION, validateAutomationWorkflowDefinition, type AutomationWorkflowDefinition } from "@/modules/automations/domain/automation-workflow";
 import { automationRunStartNode } from "@/modules/automations/domain/automation-engine";
+import { AUTOMATION_EVENT_TYPES } from "@/modules/automations/domain/automation-event";
+import type { SecretCryptor } from "@/modules/security/application/secret-cryptor.port";
+
+const LOCAL_WEBHOOK_RECEIVER_URL = "http://webhook-receiver:3031/events";
 
 type WorkflowRow = {
   id: string; name: string; draft_definition: unknown; draft_revision: number;
@@ -30,7 +35,7 @@ function serialize(row: WorkflowRow) {
 }
 
 export class AutomationWorkflowsController {
-  constructor(private readonly pool: Pool, private readonly aiClassificationEnabled = false) {}
+  constructor(private readonly pool: Pool, private readonly aiClassificationEnabled = false, private readonly messageDeliveryEnabled = false, private readonly localOutboxEnabled = false, private readonly webhookCryptor?: SecretCryptor) {}
 
   async getAutomationWorkflowFolders(request: Request, response: Response): Promise<void> {
     try {
@@ -204,6 +209,7 @@ export class AutomationWorkflowsController {
           return { kind: "unsupported" as const };
         }
         if (!this.aiClassificationEnabled && effects.some((node) => node?.type === "conversation.classify_intent")) return { kind: "aiDisabled" as const };
+        if (!this.messageDeliveryEnabled && effects.some((node) => node?.type === "message.send")) return { kind: "providerDisabled" as const };
         for (const node of effects) {
           if (!node || (node.type !== "conversation.assign" && node.type !== "opportunity.assign" && node.type !== "task.create" && node.type !== "notification.create")) continue;
           const assigneeField = node.type === "notification.create" ? "recipientUserId" : "assignedUserId";
@@ -229,6 +235,7 @@ export class AutomationWorkflowsController {
       if (result.kind === "invalid") { response.status(400).json({ error: "Corrige los errores del workflow antes de publicar.", validationIssues: result.issues }); return; }
       if (result.kind === "unsupported") { response.status(400).json({ error: "Solo se pueden publicar workflows con acciones CRM ya implementadas." }); return; }
       if (result.kind === "aiDisabled") { response.status(400).json({ error: "La clasificación con IA no está habilitada en este entorno." }); return; }
+      if (result.kind === "providerDisabled") { response.status(400).json({ error: "El envío por Meta no está habilitado en este entorno." }); return; }
       if (result.kind === "invalidAssignee") { response.status(400).json({ error: "El asesor seleccionado debe pertenecer al dealer y estar activo." }); return; }
       response.json({ workflow: serialize(result.row), validationIssues: [] });
     } catch { if (!response.headersSent) response.status(500).json({ error: "No pudimos publicar el workflow." }); }
@@ -247,14 +254,262 @@ export class AutomationWorkflowsController {
                 r.current_node_id::text AS "currentNodeId",r.attempts,r.available_at AS "availableAt",r.last_error AS "lastError",
                 r.created_at AS "createdAt",r.started_at AS "startedAt",r.finished_at AS "finishedAt",
                 COALESCE(jsonb_agg(jsonb_build_object('nodeId',s.node_id,'nodeType',s.node_type,'status',s.status,'attempts',s.attempts,
-                  'output',s.output_snapshot,'error',s.error_message,'startedAt',s.started_at,'finishedAt',s.finished_at)
+                  'output',s.output_snapshot,'delivery',CASE WHEN d.id IS NULL THEN NULL ELSE jsonb_build_object('id',d.id::text,'status',d.status,'channel',d.channel,'attempts',d.attempts,'providerStatus',d.provider_status,'providerStatusAt',d.provider_status_at,'lastError',d.last_error,'updatedAt',d.updated_at,'canResolveLocally',$4::boolean) END,'error',s.error_message,'startedAt',s.started_at,'finishedAt',s.finished_at)
                   ORDER BY s.started_at,s.id) FILTER (WHERE s.id IS NOT NULL),'[]'::jsonb) AS steps
-           FROM public.automation_runs r LEFT JOIN public.automation_run_steps s ON s.tenant_id=r.tenant_id AND s.run_id=r.id
+           FROM public.automation_runs r LEFT JOIN public.automation_run_steps s ON s.tenant_id=r.tenant_id AND s.run_id=r.id LEFT JOIN public.automation_message_deliveries d ON d.tenant_id=s.tenant_id AND d.run_id=s.run_id AND d.node_id=s.node_id
           WHERE r.tenant_id=$1::uuid AND r.workflow_id=$2::uuid GROUP BY r.id ORDER BY r.created_at DESC,r.id DESC LIMIT $3`,
-        [dealerId, workflowId, limit],
+        [dealerId, workflowId, limit, this.localOutboxEnabled],
       )).rows);
       response.json({ runs });
     } catch { if (!response.headersSent) response.status(500).json({ error: "No pudimos cargar las ejecuciones." }); }
+  }
+
+  async getAutomationWebhookDeliveries(request: Request, response: Response): Promise<void> {
+    try {
+      const user = await dealerUser(this.pool, request, response); if (!user) return;
+      const dealerId = typeof request.query.dealerId === "string" ? request.query.dealerId : "";
+      if (!UUID.test(dealerId) || !await isMember(this.pool, user.id, dealerId)) {
+        response.status(403).json({ error: "No tienes acceso a estas entregas." }); return;
+      }
+      const parsedLimit = Number(request.query.limit ?? 50);
+      const limit = Number.isInteger(parsedLimit) ? Math.max(1, Math.min(parsedLimit, 100)) : 50;
+      const deliveries = await withTenant(this.pool, dealerId, async (client) => (await client.query(
+        `SELECT d.id::text AS id,d.event_id::text AS "eventId",d.event_type AS "eventType",
+                d.status,d.attempts,d.response_status AS "responseStatus",d.last_error AS "lastError",
+                d.created_at AS "createdAt",d.updated_at AS "updatedAt",d.delivered_at AS "deliveredAt",
+                e.origin,e.entity_type AS "entityType"
+           FROM public.automation_webhook_deliveries d
+           JOIN public.automation_event_outbox e ON e.tenant_id=d.tenant_id AND e.id=d.event_id
+          WHERE d.tenant_id=$1::uuid ORDER BY d.created_at DESC,d.id DESC LIMIT $2`,
+        [dealerId, limit],
+      )).rows);
+      response.json({ deliveries });
+    } catch { if (!response.headersSent) response.status(500).json({ error: "No pudimos cargar las entregas de webhooks." }); }
+  }
+
+  async getAutomationWebhookSettings(request: Request, response: Response): Promise<void> {
+    try {
+      if (!this.localOutboxEnabled) { response.status(404).json({ error: "La configuración local de webhooks no está disponible en este entorno." }); return; }
+      const user = await dealerUser(this.pool, request, response); if (!user) return;
+      const dealerId = typeof request.query.dealerId === "string" ? request.query.dealerId : "";
+      if (!UUID.test(dealerId) || !await isMember(this.pool, user.id, dealerId)) { response.status(403).json({ error: "No tienes acceso a esta configuración." }); return; }
+      const settings = await withTenant(this.pool, dealerId, async (client) => (await client.query<{ enabled: boolean; receiver_url: string; event_types: string[]; encrypted_signing_secret: string | null; updated_at: Date | string }>(
+        `SELECT enabled,receiver_url,event_types,encrypted_signing_secret,updated_at FROM public.automation_webhook_settings WHERE tenant_id=$1::uuid`, [dealerId],
+      )).rows[0]);
+      response.json({ settings: {
+        enabled: settings?.enabled ?? false,
+        receiverUrl: settings?.receiver_url ?? LOCAL_WEBHOOK_RECEIVER_URL,
+        eventTypes: settings?.event_types ?? ["contact.created", "contact.updated", "message.received"],
+        secretConfigured: Boolean(settings?.encrypted_signing_secret),
+        updatedAt: settings?.updated_at ? new Date(settings.updated_at).toISOString() : null,
+        localOnly: true,
+      }, availableEventTypes: AUTOMATION_EVENT_TYPES });
+    } catch { if (!response.headersSent) response.status(500).json({ error: "No pudimos cargar la configuración local de webhooks." }); }
+  }
+
+  async saveAutomationWebhookSettings(request: Request, response: Response): Promise<void> {
+    try {
+      if (!this.localOutboxEnabled || !this.webhookCryptor) { response.status(404).json({ error: "La configuración local de webhooks no está disponible en este entorno." }); return; }
+      const user = await dealerUser(this.pool, request, response); if (!user) return;
+      const body = asRecord(request.body) ?? {};
+      const dealerId = typeof body.dealerId === "string" ? body.dealerId : "";
+      const enabled = body.enabled === true;
+      const receiverUrl = typeof body.receiverUrl === "string" ? body.receiverUrl : "";
+      const eventTypes = Array.isArray(body.eventTypes) ? [...new Set(body.eventTypes.filter((value): value is string => typeof value === "string"))] : [];
+      const signingSecret = typeof body.signingSecret === "string" ? body.signingSecret : "";
+      if (!UUID.test(dealerId) || !await isMember(this.pool, user.id, dealerId)) { response.status(403).json({ error: "No tienes acceso a esta configuración." }); return; }
+      let receiver: URL;
+      try { receiver = new URL(receiverUrl); } catch { response.status(400).json({ error: "La URL del receptor no es válida." }); return; }
+      if (receiver.protocol !== "http:" || !["webhook-receiver", "127.0.0.1", "localhost"].includes(receiver.hostname) || receiver.username || receiver.password || receiver.search || receiver.hash || receiver.port && (!Number.isInteger(Number(receiver.port)) || Number(receiver.port) > 65535)) {
+        response.status(400).json({ error: "Solo se permiten destinos HTTP de loopback o del receptor Docker local." }); return;
+      }
+      if (eventTypes.some((eventType) => !(AUTOMATION_EVENT_TYPES as readonly string[]).includes(eventType))) { response.status(400).json({ error: "La selección contiene un tipo de evento no disponible." }); return; }
+      if (enabled && eventTypes.length === 0) { response.status(400).json({ error: "Selecciona al menos un evento antes de activar las entregas." }); return; }
+      if (signingSecret && Buffer.byteLength(signingSecret, "utf8") < 32) { response.status(400).json({ error: "El secreto de firma debe tener al menos 32 bytes." }); return; }
+      const result = await withTenant(this.pool, dealerId, async (client) => {
+        const prior = await client.query<{ encrypted_signing_secret: string | null }>("SELECT encrypted_signing_secret FROM public.automation_webhook_settings WHERE tenant_id=$1::uuid", [dealerId]);
+        const encryptedSecret = signingSecret ? this.webhookCryptor!.encrypt(signingSecret) : prior.rows[0]?.encrypted_signing_secret ?? null;
+        if (enabled && !encryptedSecret) return { missingSecret: true as const };
+        const row = await client.query<{ enabled: boolean; event_types: string[]; updated_at: Date | string }>(
+          `INSERT INTO public.automation_webhook_settings (tenant_id,enabled,receiver_url,encrypted_signing_secret,event_types,updated_at)
+           VALUES ($1::uuid,$2,$3,$4,$5::text[],now())
+           ON CONFLICT (tenant_id) DO UPDATE SET enabled=EXCLUDED.enabled,receiver_url=EXCLUDED.receiver_url,
+             encrypted_signing_secret=EXCLUDED.encrypted_signing_secret,event_types=EXCLUDED.event_types,updated_at=now()
+           RETURNING enabled,event_types,updated_at`,
+          [dealerId, enabled, receiver.href.replace(/\/$/, ""), encryptedSecret, eventTypes],
+        );
+        return { missingSecret: false as const, secretConfigured: Boolean(encryptedSecret), settings: row.rows[0]! };
+      });
+      if (result.missingSecret) { response.status(400).json({ error: "Guarda un secreto de firma antes de activar las entregas." }); return; }
+      response.json({ settings: {
+        enabled: result.settings.enabled, receiverUrl: receiver.href.replace(/\/$/, ""), eventTypes: result.settings.event_types,
+        secretConfigured: result.secretConfigured, updatedAt: new Date(result.settings.updated_at).toISOString(), localOnly: true,
+      }, availableEventTypes: AUTOMATION_EVENT_TYPES });
+    } catch { if (!response.headersSent) response.status(500).json({ error: "No pudimos guardar la configuración local de webhooks." }); }
+  }
+
+  async createAutomationWorkflowLocalTestRun(request: Request, response: Response): Promise<void> {
+    try {
+      if (!this.localOutboxEnabled) { response.status(404).json({ error: "Las pruebas locales no están disponibles en este entorno." }); return; }
+      const user = await dealerUser(this.pool, request, response); if (!user) return;
+      const body = asRecord(request.body) ?? {};
+      const dealerId = typeof body.dealerId === "string" ? body.dealerId : "";
+      const workflowId = typeof request.params.workflowId === "string" ? request.params.workflowId : "";
+      const eventType = typeof body.eventType === "string" ? body.eventType : "";
+      const requestKey = typeof body.requestKey === "string" ? body.requestKey : "";
+      if (!UUID.test(workflowId) || !UUID.test(requestKey) || !await isMember(this.pool, user.id, dealerId)) {
+        response.status(403).json({ error: "No tienes acceso a esta prueba local." }); return;
+      }
+      if (!["contact.created", "contact.updated", "message.received"].includes(eventType)) {
+        response.status(400).json({ error: "La prueba local admite eventos de contacto o mensaje entrante." }); return;
+      }
+
+      const result = await withTenant(this.pool, dealerId, async (client) => {
+        const prior = await client.query<{ id: string; status: string; generation: number }>(
+          `SELECT id::text AS id,status,generation FROM public.automation_runs
+            WHERE tenant_id=$1::uuid AND workflow_id=$2::uuid AND replay_request_key=$3::uuid`,
+          [dealerId, workflowId, requestKey],
+        );
+        if (prior.rows[0]) return { kind: "existing" as const, run: prior.rows[0], contactName: "QA Automatizaciones local" };
+
+        const workflow = (await client.query<WorkflowRow>(
+          `SELECT ${COLUMNS} FROM public.automation_workflows WHERE tenant_id=$1::uuid AND id=$2::uuid FOR UPDATE`,
+          [dealerId, workflowId],
+        )).rows[0];
+        if (!workflow) return { kind: "missing" as const };
+        const definition = workflow.draft_definition as AutomationWorkflowDefinition;
+        const issues = validateAutomationWorkflowDefinition(definition);
+        if (issues.length) return { kind: "invalid" as const, issues };
+        const trigger = definition.nodes.find((node) => node.type === "trigger.event");
+        if (!trigger || trigger.config.eventType !== eventType) return { kind: "trigger" as const, triggerType: trigger?.config.eventType ?? null };
+
+        const allowedNodes = new Set(["trigger.event", "condition.if", "condition.switch", "flow.wait", "flow.end", "contact.manage_tag", "contact.update_field", "task.create", "notification.create", "conversation.evaluate_messages", "conversation.assign", "conversation.update_read_status", "message.send"]);
+        const unsupported = definition.nodes.find((node) => !allowedNodes.has(node.type));
+        if (unsupported?.type === "conversation.classify_intent") return { kind: "ai" as const };
+        if (unsupported) return { kind: "unsupported" as const, nodeType: unsupported.type };
+        if (definition.nodes.some((node) => node.type === "message.send") && (eventType !== "message.received" || !this.localOutboxEnabled)) {
+          return { kind: "provider" as const };
+        }
+
+        const fixtureId = `qa-local:automation:${dealerId}`;
+        const contact = (await client.query<{ id: string }>(
+          `INSERT INTO public.contacts (tenant_id,provider_contact_id,display_name,preferred_language,consent_state)
+           VALUES ($1::uuid,$2,'QA Automatizaciones local','es','granted')
+           ON CONFLICT (tenant_id,provider_contact_id) DO UPDATE SET display_name=EXCLUDED.display_name,
+             preferred_language=EXCLUDED.preferred_language,consent_state=EXCLUDED.consent_state,updated_at=now()
+           RETURNING id::text AS id`,
+          [dealerId, fixtureId],
+        )).rows[0]!;
+        let entityId = contact.id;
+        let payload: Record<string, unknown>;
+        if (eventType === "contact.created") payload = { source: "manual" };
+        else if (eventType === "contact.updated") payload = { changedFields: ["displayName"] };
+        else {
+          const conversation = (await client.query<{ id: string }>(
+            `INSERT INTO public.conversations (tenant_id,contact_id,provider_conversation_id,channel,state)
+             VALUES ($1::uuid,$2::uuid,$3,'messenger','open') RETURNING id::text AS id`,
+            [dealerId, contact.id, `qa-local:automation:${randomUUID()}`],
+          )).rows[0]!;
+          entityId = (await client.query<{ id: string }>(
+            `INSERT INTO public.messages (tenant_id,conversation_id,direction,sender_type,content)
+             VALUES ($1::uuid,$2::uuid,'inbound','client','Mensaje de prueba local de automatizaciones') RETURNING id::text AS id`,
+            [dealerId, conversation.id],
+          )).rows[0]!.id;
+          payload = { conversationId: conversation.id, contactId: contact.id, channel: "messenger", senderType: "client" };
+          await client.query(
+            `UPDATE public.automation_event_outbox SET status='completed',dispatched_at=now(),last_error=NULL
+              WHERE tenant_id=$1::uuid AND entity_id=$2::uuid AND event_type='message.received' AND status='pending'`,
+            [dealerId, entityId],
+          );
+        }
+        await client.query(
+          `UPDATE public.automation_event_outbox SET status='completed',dispatched_at=now(),last_error=NULL
+            WHERE tenant_id=$1::uuid AND entity_id=$2::uuid AND event_type IN ('contact.created','contact.updated') AND status='pending'`,
+          [dealerId, contact.id],
+        );
+
+        const eventId = randomUUID();
+        const occurredAt = new Date().toISOString();
+        const entityType = eventType.startsWith("contact.") ? "contact" : "message";
+        const event = { schemaVersion: 1, eventId, tenantId: dealerId, type: eventType, occurredAt, origin: "system", actor: { type: "user", id: user.id }, entity: { type: entityType, id: entityId }, payload };
+        const startNodeId = automationRunStartNode(definition, eventType);
+        if (!startNodeId) return { kind: "trigger" as const, triggerType: trigger.config.eventType };
+
+        await client.query(
+          `INSERT INTO public.automation_event_outbox (id,tenant_id,schema_version,event_type,occurred_at,origin,actor_type,actor_id,entity_type,entity_id,payload,status,dispatched_at)
+           VALUES ($1::uuid,$2::uuid,1,$3,$4::timestamptz,'system','user',$5,$6,$7::uuid,$8::jsonb,'completed',now())`,
+          [eventId, dealerId, eventType, occurredAt, user.id, entityType, entityId, JSON.stringify(payload)],
+        );
+        const run = (await client.query<{ id: string; status: string; generation: number }>(
+          `INSERT INTO public.automation_runs (tenant_id,workflow_id,event_id,generation,workflow_revision,event_type,event_snapshot,workflow_snapshot,current_node_id,replay_request_key)
+           VALUES ($1::uuid,$2::uuid,$3::uuid,1,$4,$5,$6::jsonb,$7::jsonb,$8::uuid,$9::uuid)
+           RETURNING id::text AS id,status,generation`,
+          [dealerId, workflowId, eventId, workflow.draft_revision, eventType, JSON.stringify(event), JSON.stringify(definition), startNodeId, requestKey],
+        )).rows[0]!;
+        return { kind: "created" as const, run, contactName: "QA Automatizaciones local" };
+      });
+
+      if (result.kind === "missing") { response.status(404).json({ error: "No encontramos esta automatización." }); return; }
+      if (result.kind === "invalid") { response.status(409).json({ error: "Guarda y corrige el borrador antes de probarlo.", validationIssues: result.issues }); return; }
+      if (result.kind === "trigger") { response.status(409).json({ error: `El evento debe coincidir con el trigger del borrador (${result.triggerType ?? "sin trigger"}).`, triggerType: result.triggerType }); return; }
+      if (result.kind === "unsupported") { response.status(400).json({ error: `El nodo ${result.nodeType} todavía no está habilitado en las pruebas locales.` }); return; }
+      if (result.kind === "ai") { response.status(400).json({ error: "La clasificación con IA no se ejecuta desde la prueba local." }); return; }
+      if (result.kind === "provider") { response.status(400).json({ error: "El envío sólo se admite con el trigger de mensaje entrante y el outbox local activo." }); return; }
+      response.status(result.kind === "existing" ? 200 : 202).json({ run: result.run, fixture: { contactName: result.contactName } });
+    } catch { if (!response.headersSent) response.status(500).json({ error: "No pudimos iniciar la prueba local." }); }
+  }
+
+  async retryAutomationDelivery(request: Request, response: Response): Promise<void> {
+    try {
+      if (!this.localOutboxEnabled) { response.status(404).json({ error: "La recuperación local no está disponible en este entorno." }); return; }
+      const user = await dealerUser(this.pool, request, response); if (!user) return;
+      const body = asRecord(request.body) ?? {};
+      const dealerId = typeof body.dealerId === "string" ? body.dealerId : "";
+      const deliveryId = typeof request.params.deliveryId === "string" ? request.params.deliveryId : "";
+      if (!UUID.test(deliveryId) || !await isMember(this.pool, user.id, dealerId)) { response.status(403).json({ error: "No tienes acceso a esta entrega." }); return; }
+      const result = await withTenant(this.pool, dealerId, async (client) => {
+        const delivery = (await client.query<{ id: string; status: string; attempts: number }>(
+          `SELECT id::text AS id,status,attempts FROM public.automation_message_deliveries WHERE tenant_id=$1::uuid AND id=$2::uuid FOR UPDATE`,
+          [dealerId, deliveryId],
+        )).rows[0];
+        if (!delivery) return { kind: "missing" as const };
+        if (!["failed", "uncertain"].includes(delivery.status)) return { kind: "state" as const, status: delivery.status };
+        if (delivery.attempts >= 5) return { kind: "limit" as const, attempts: delivery.attempts };
+        const queued = (await client.query(
+          `UPDATE public.automation_message_deliveries
+              SET status='pending',available_at=now(),lock_token=NULL,locked_at=NULL,provider_message_id=NULL,
+                  provider_status=NULL,provider_status_at=NULL,last_error=NULL,updated_at=now()
+            WHERE tenant_id=$1::uuid AND id=$2::uuid RETURNING id::text AS id,status,attempts`,
+          [dealerId, deliveryId],
+        )).rows[0];
+        return { kind: "queued" as const, delivery: queued };
+      });
+      if (result.kind === "missing") { response.status(404).json({ error: "No encontramos esta entrega." }); return; }
+      if (result.kind === "limit") { response.status(409).json({ error: "La entrega alcanzó el máximo de cinco intentos.", attempts: result.attempts }); return; }
+      if (result.kind === "state") { response.status(409).json({ error: "Solo se pueden reintentar entregas fallidas o inciertas.", status: result.status }); return; }
+      response.status(202).json({ delivery: result.delivery });
+    } catch { if (!response.headersSent) response.status(500).json({ error: "No pudimos poner la entrega local en cola." }); }
+  }
+
+  async resolveAutomationDelivery(request: Request, response: Response): Promise<void> {
+    try {
+      if (!this.localOutboxEnabled) { response.status(404).json({ error: "La resolución local no está disponible en este entorno." }); return; }
+      const user = await dealerUser(this.pool, request, response); if (!user) return;
+      const body = asRecord(request.body) ?? {};
+      const dealerId = typeof body.dealerId === "string" ? body.dealerId : "";
+      const deliveryId = typeof request.params.deliveryId === "string" ? request.params.deliveryId : "";
+      if (body.resolution !== "close_failed" || !UUID.test(deliveryId) || !await isMember(this.pool, user.id, dealerId)) { response.status(403).json({ error: "La entrega, el dealer o la resolución no son válidos." }); return; }
+      const delivery = await withTenant(this.pool, dealerId, async (client) => (await client.query(
+        `UPDATE public.automation_message_deliveries
+            SET status='failed',provider_status='local_closed_unconfirmed',provider_status_at=now(),last_error='Cerrada manualmente como no entregada en el outbox local.',
+                lock_token=NULL,locked_at=NULL,updated_at=now()
+          WHERE tenant_id=$1::uuid AND id=$2::uuid AND status='uncertain'
+          RETURNING id::text AS id,status,attempts,provider_status AS "providerStatus",last_error AS "lastError",updated_at AS "updatedAt"`,
+        [dealerId, deliveryId],
+      )).rows[0]);
+      if (!delivery) { response.status(409).json({ error: "Solo se pueden cerrar entregas inciertas." }); return; }
+      response.json({ delivery });
+    } catch { if (!response.headersSent) response.status(500).json({ error: "No pudimos cerrar la entrega incierta." }); }
   }
 
   async createAutomationRunsByRunIdCancel(request: Request, response: Response): Promise<void> {

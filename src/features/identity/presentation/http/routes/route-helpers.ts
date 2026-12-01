@@ -4,6 +4,7 @@ import type { Request, Response } from "express";
 import type { DealerInvitationMailer } from "@/features/identity/infrastructure/email/smtp-dealer-invitation-mailer";
 import type { MetaCapiTenantConfig } from "@/modules/control/infrastructure/meta-capi.config";
 import type { ConversationReplySender } from "@/features/contacts/application/conversation-reply-sender.port";
+import type { SecretCryptor } from "@/modules/security/application/secret-cryptor.port";
 
 export type IdentityRouteOptions = {
   production: boolean;
@@ -15,6 +16,11 @@ export type IdentityRouteOptions = {
   redisPing?: () => Promise<string>;
   conversationReplySender?: ConversationReplySender;
   automationAiClassificationEnabled?: boolean;
+  automationMessageDeliveryEnabled?: boolean;
+  automationLocalMessageOutboxEnabled?: boolean;
+  automationLocalWebhookDeliveryEnabled?: boolean;
+  automationWebhookCryptor?: SecretCryptor;
+  crmLocalInboundWebhookEnabled?: boolean;
 };
 
 const SESSION_COOKIE = "bdc_os_session";

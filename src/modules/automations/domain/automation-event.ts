@@ -21,11 +21,11 @@ export const AUTOMATION_EVENT_TYPES = [
 
 export type AutomationEventType = (typeof AUTOMATION_EVENT_TYPES)[number];
 export type AutomationEntityType = "contact" | "message" | "conversation" | "opportunity" | "appointment";
-export type AutomationEventOrigin = "crm" | "meta_webhook" | "scheduler" | "system";
+export type AutomationEventOrigin = "crm" | "meta_webhook" | "generic_webhook" | "scheduler" | "system";
 export type AutomationActorType = "user" | "contact" | "provider" | "system";
 
 export type AutomationEventPayloads = {
-  "contact.created": { source: "manual" | "inbound" | "meta_webhook" };
+  "contact.created": { source: "manual" | "inbound" | "meta_webhook" | "webhook" };
   "contact.updated": { changedFields: string[] };
   "message.received": { conversationId: string; contactId: string; channel: string; senderType: "client" };
   "message.sent": { conversationId: string; contactId: string; channel: string; senderType: "staff" | "agent" | "system"; deliveryStatus: string };
@@ -98,7 +98,7 @@ export function parseAutomationEvent(value: unknown): AutomationEvent {
   if (!isUuid(value.eventId) || !isUuid(value.tenantId)) throw new InvalidAutomationEventError("Event and tenant IDs must be UUIDs");
   if (typeof value.type !== "string" || !Object.hasOwn(EVENT_DEFINITIONS, value.type)) throw new InvalidAutomationEventError("Unsupported event type");
   if (!isIsoDateTime(value.occurredAt)) throw new InvalidAutomationEventError("occurredAt must be an ISO date-time");
-  if (!["crm", "meta_webhook", "scheduler", "system"].includes(String(value.origin))) throw new InvalidAutomationEventError("Unsupported event origin");
+  if (!["crm", "meta_webhook", "generic_webhook", "scheduler", "system"].includes(String(value.origin))) throw new InvalidAutomationEventError("Unsupported event origin");
 
   const type = value.type as AutomationEventType;
   const definition = EVENT_DEFINITIONS[type];
@@ -137,7 +137,7 @@ function assertPayloadField(key: string, value: unknown): void {
   if (["startsAt", "endsAt", "previousStartsAt", "nextActionAt"].includes(key) && !isIsoDateTime(value)) {
     throw new InvalidAutomationEventError("payload." + key + " must be an ISO date-time");
   }
-  if (key === "source" && !["manual", "inbound", "meta_webhook"].includes(value)) throw new InvalidAutomationEventError("Unsupported contact source");
+  if (key === "source" && !["manual", "inbound", "meta_webhook", "webhook"].includes(value)) throw new InvalidAutomationEventError("Unsupported contact source");
   if (key === "senderType" && !["client", "staff", "agent", "system"].includes(value)) throw new InvalidAutomationEventError("Unsupported message sender type");
 }
 

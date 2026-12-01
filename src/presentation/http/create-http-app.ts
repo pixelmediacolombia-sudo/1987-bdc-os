@@ -1,4 +1,5 @@
 import express, { type Express } from "express";
+import type { Pool } from "pg";
 import type { PolicyDiagnosticController } from "@/modules/decisions/presentation/http/policy-diagnostic.controller";
 import { createPolicyDiagnosticRouter } from "@/modules/decisions/presentation/http/policy-diagnostic.routes";
 import type { RedisDiagnosticController } from "@/presentation/http/redis-diagnostic.controller";
@@ -9,6 +10,7 @@ import { createInternalDiagnosticGuard, type InternalDiagnosticAuditPort, type I
 import type { MetaWebhookController } from "@/features/meta/presentation/http/meta-webhook.controller";
 import { createMetaWebhookRouter } from "@/features/meta/presentation/http/meta-webhook.routes";
 import type { MetaOAuthController } from "@/features/meta/presentation/http/meta-oauth.controller";
+import { createCrmInboundWebhookRouter } from "@/modules/webhooks/presentation/http/crm-inbound-webhook.routes";
 
 export type InternalDiagnosticsOptions = {
   credentials: Record<string, InternalDiagnosticCredential>;
@@ -25,6 +27,7 @@ export type HttpAppOptions = {
   internalDiagnostics?: InternalDiagnosticsOptions;
   identityRouter?: express.Router;
   metaWebhook?: { controller: MetaWebhookController; appSecret?: string };
+  crmInboundWebhook?: { pool: Pool; enabled: boolean };
   metaOAuth?: MetaOAuthController;
 };
 
@@ -36,6 +39,7 @@ export function createHttpApp(options: HttpAppOptions = {}): Express {
   if (options.identityRouter) app.use("/auth", express.json({ limit: "16kb" }), options.identityRouter);
   if (options.metaOAuth) app.get("/oauth/meta/callback", options.metaOAuth.callback);
   if (options.metaWebhook) app.use("/webhooks/meta", createMetaWebhookRouter(options.metaWebhook.controller, options.metaWebhook.appSecret));
+  if (options.crmInboundWebhook?.enabled) app.use("/webhooks/inbound", createCrmInboundWebhookRouter(options.crmInboundWebhook.pool, true));
   if (options.internalDiagnostics) {
     const diagnosticsRouter = express.Router();
     diagnosticsRouter.use(createInternalDiagnosticGuard(options.internalDiagnostics));

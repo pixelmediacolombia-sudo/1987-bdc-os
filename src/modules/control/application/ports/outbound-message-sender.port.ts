@@ -10,8 +10,16 @@ export type OutboundMessageRequest = Omit<OutboundMessageRegistryEntry, "provide
 
 export type ProviderOutboundMessage = {
   providerMessageId: string;
+  providerStatus?: string;
 };
 
 export interface OutboundMessageProviderPort {
   send(input: OutboundMessageRequest): Promise<ProviderOutboundMessage>;
+}
+
+export class RetryableOutboundMessageError extends Error {
+  constructor(message: string, readonly retryAfterSeconds?: number) {
+    super(message);
+    this.name = "RetryableOutboundMessageError";
+  }
 }

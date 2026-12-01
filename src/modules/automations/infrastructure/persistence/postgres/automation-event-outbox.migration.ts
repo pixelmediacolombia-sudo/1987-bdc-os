@@ -7,7 +7,7 @@ CREATE TABLE IF NOT EXISTS public.automation_event_outbox (
   schema_version SMALLINT NOT NULL DEFAULT 1 CHECK (schema_version = 1),
   event_type TEXT NOT NULL CHECK (event_type IN ('contact.created','contact.updated','message.received','message.sent','conversation.assigned','conversation.status_changed','opportunity.created','opportunity.stage_changed','opportunity.assigned','opportunity.archived','opportunity.restored','opportunity.next_action_changed','appointment.created','appointment.updated','appointment.status_changed','appointment.rescheduled')),
   occurred_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  origin TEXT NOT NULL CHECK (origin IN ('crm','meta_webhook','scheduler','system')),
+  origin TEXT NOT NULL CHECK (origin IN ('crm','meta_webhook','generic_webhook','scheduler','system')),
   actor_type TEXT NOT NULL CHECK (actor_type IN ('user','contact','provider','system')),
   actor_id TEXT,
   entity_type TEXT NOT NULL CHECK (entity_type IN ('contact','message','conversation','opportunity','appointment')),
@@ -21,6 +21,8 @@ CREATE TABLE IF NOT EXISTS public.automation_event_outbox (
   last_error TEXT,
   CONSTRAINT automation_event_outbox_tenant_event_uq UNIQUE (tenant_id, id)
 );
+ALTER TABLE public.automation_event_outbox DROP CONSTRAINT IF EXISTS automation_event_outbox_origin_check;
+ALTER TABLE public.automation_event_outbox ADD CONSTRAINT automation_event_outbox_origin_check CHECK (origin IN ('crm','meta_webhook','generic_webhook','scheduler','system'));
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.automation_event_outbox TO bdc;
 CREATE INDEX IF NOT EXISTS automation_event_outbox_pending_idx ON public.automation_event_outbox (available_at, created_at, id) WHERE status = 'pending';
 CREATE INDEX IF NOT EXISTS automation_event_outbox_tenant_created_idx ON public.automation_event_outbox (tenant_id, created_at DESC, id DESC);
@@ -33,8 +35,8 @@ DECLARE
   v_actor_type TEXT;
   v_event_id UUID;
 BEGIN
-  IF v_origin NOT IN ('crm','meta_webhook','scheduler','system') THEN v_origin := 'system'; END IF;
-  v_actor_type := CASE WHEN v_actor_id IS NOT NULL THEN 'user' WHEN v_origin='meta_webhook' THEN 'provider' ELSE 'system' END;
+  IF v_origin NOT IN ('crm','meta_webhook','generic_webhook','scheduler','system') THEN v_origin := 'system'; END IF;
+  v_actor_type := CASE WHEN v_actor_id IS NOT NULL THEN 'user' WHEN v_origin IN ('meta_webhook','generic_webhook') THEN 'provider' ELSE 'system' END;
   INSERT INTO public.automation_event_outbox(tenant_id,event_type,origin,actor_type,actor_id,entity_type,entity_id,payload)
     VALUES(p_tenant_id,p_event_type,v_origin,v_actor_type,v_actor_id,p_entity_type,p_entity_id,p_payload) RETURNING id INTO v_event_id;
   RETURN v_event_id;
@@ -44,9 +46,10 @@ $$;
 CREATE OR REPLACE FUNCTION public.capture_contact_automation_event() RETURNS TRIGGER LANGUAGE plpgsql AS $$
 DECLARE v_changed TEXT[] := ARRAY[]::TEXT[];
 BEGIN
+  IF NEW.provider_contact_id LIKE 'qa-local:automation:%' THEN RETURN NEW; END IF;
   IF TG_OP='INSERT' THEN
     PERFORM public.enqueue_automation_event(NEW.tenant_id,'contact.created','contact',NEW.id,
-      jsonb_build_object('source',CASE COALESCE(NULLIF(current_setting('app.automation_origin',true),''),'crm') WHEN 'meta_webhook' THEN 'meta_webhook' WHEN 'scheduler' THEN 'inbound' WHEN 'system' THEN 'inbound' ELSE 'manual' END));
+      jsonb_build_object('source',CASE COALESCE(NULLIF(current_setting('app.automation_origin',true),''),'crm') WHEN 'meta_webhook' THEN 'meta_webhook' WHEN 'generic_webhook' THEN 'webhook' WHEN 'scheduler' THEN 'inbound' WHEN 'system' THEN 'inbound' ELSE 'manual' END));
     RETURN NEW;
   END IF;
   IF NEW.display_name IS DISTINCT FROM OLD.display_name THEN v_changed:=array_append(v_changed,'displayName'); END IF;

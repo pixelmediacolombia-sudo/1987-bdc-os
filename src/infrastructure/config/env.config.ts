@@ -1,6 +1,5 @@
 import "dotenv/config";
 import { loadMetaCapiEnvConfig, type MetaCapiTenantConfig } from "@/modules/control/infrastructure/meta-capi.config";
-import { isAutomationMessageSandboxEnabled } from "@/modules/automations/application/automation-message-sandbox.policy";
 
 export type AppConfig = {
   nodeEnv: string;
@@ -37,7 +36,12 @@ export type AppConfig = {
   mediaUnderstandingEnabled: boolean;
   automationEngineEnabled: boolean;
   automationEnginePollMs: number;
-  automationMessageSandboxEnabled: boolean;
+  automationMessageDeliveryEnabled: boolean;
+  automationLocalMessageOutboxEnabled: boolean;
+  automationLocalWebhookDeliveryEnabled: boolean;
+  automationLocalWebhookReceiverUrl?: string;
+  automationLocalWebhookSecret?: string;
+  crmLocalInboundWebhookEnabled: boolean;
   automationAiClassificationEnabled: boolean;
   whisperCliPath?: string;
   whisperModelPath?: string;
@@ -72,6 +76,22 @@ export function loadAppConfig(): AppConfig {
   if (conversationalAiEnabled && !conversationalModelApiKey) throw new Error("CONVERSATIONAL_MODEL_API_KEY is required when CONVERSATIONAL_AI_ENABLED=true");
   const automationAiClassificationEnabled = booleanEnv("AUTOMATION_AI_CLASSIFICATION_ENABLED", false);
   if (automationAiClassificationEnabled && !conversationalModelApiKey) throw new Error("CONVERSATIONAL_MODEL_API_KEY is required when AUTOMATION_AI_CLASSIFICATION_ENABLED=true");
+  const automationMessageDeliveryEnabled = booleanEnv("AUTOMATION_MESSAGE_DELIVERY_ENABLED", false);
+  const automationLocalMessageOutboxEnabled = booleanEnv("AUTOMATION_LOCAL_MESSAGE_OUTBOX_ENABLED", false);
+  if (automationLocalMessageOutboxEnabled && nodeEnv === "production") throw new Error("AUTOMATION_LOCAL_MESSAGE_OUTBOX_ENABLED is available only outside production");
+  if (automationLocalMessageOutboxEnabled && automationMessageDeliveryEnabled) throw new Error("Enable either the local message outbox or Meta message delivery, not both");
+  const automationLocalWebhookDeliveryEnabled = booleanEnv("AUTOMATION_LOCAL_WEBHOOK_DELIVERY_ENABLED", false);
+  const automationLocalWebhookReceiverUrl = process.env.AUTOMATION_LOCAL_WEBHOOK_RECEIVER_URL?.trim() || undefined;
+  const automationLocalWebhookSecret = process.env.AUTOMATION_LOCAL_WEBHOOK_SECRET?.trim() || undefined;
+  if (automationLocalWebhookDeliveryEnabled && nodeEnv === "production") throw new Error("AUTOMATION_LOCAL_WEBHOOK_DELIVERY_ENABLED is available only outside production");
+  if (automationLocalWebhookDeliveryEnabled) {
+    if (!automationLocalWebhookReceiverUrl || !automationLocalWebhookSecret) throw new Error("Local webhook delivery requires its Docker receiver URL and local signing secret");
+    const receiver = new URL(automationLocalWebhookReceiverUrl);
+    if (receiver.protocol !== "http:" || receiver.hostname !== "webhook-receiver") throw new Error("Local webhook receiver URL must use the webhook-receiver Docker service");
+    if (Buffer.byteLength(automationLocalWebhookSecret, "utf8") < 32) throw new Error("AUTOMATION_LOCAL_WEBHOOK_SECRET must contain at least 32 UTF-8 bytes");
+  }
+  const crmLocalInboundWebhookEnabled = booleanEnv("CRM_LOCAL_INBOUND_WEBHOOK_ENABLED", false);
+  if (crmLocalInboundWebhookEnabled && nodeEnv === "production") throw new Error("CRM_LOCAL_INBOUND_WEBHOOK_ENABLED is available only outside production");
 
   if (Buffer.byteLength(encryptionSecret, "utf8") < 32) {
     throw new Error("ENCRYPTION_SECRET must contain at least 32 UTF-8 bytes");
@@ -131,7 +151,12 @@ export function loadAppConfig(): AppConfig {
     mediaUnderstandingEnabled: booleanEnv("MEDIA_UNDERSTANDING_ENABLED", false),
     automationEngineEnabled: booleanEnv("AUTOMATION_ENGINE_ENABLED", false),
     automationEnginePollMs: positiveNumberEnv("AUTOMATION_ENGINE_POLL_MS", 1000),
-    automationMessageSandboxEnabled: isAutomationMessageSandboxEnabled(nodeEnv, booleanEnv("AUTOMATION_MESSAGE_SANDBOX_ENABLED", false)),
+    automationMessageDeliveryEnabled,
+    automationLocalMessageOutboxEnabled,
+    automationLocalWebhookDeliveryEnabled,
+    crmLocalInboundWebhookEnabled,
+    ...(automationLocalWebhookReceiverUrl ? { automationLocalWebhookReceiverUrl } : {}),
+    ...(automationLocalWebhookSecret ? { automationLocalWebhookSecret } : {}),
     automationAiClassificationEnabled,
     whisperCliPath: process.env.WHISPER_CLI_PATH?.trim() || undefined,
     whisperModelPath: process.env.WHISPER_MODEL_PATH?.trim() || undefined,

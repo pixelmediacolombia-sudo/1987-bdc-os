@@ -19,6 +19,8 @@ import { ensureTasksTable } from "@/features/tasks/infrastructure/persistence/po
 import { ensureAutomationEventOutbox } from "@/modules/automations/infrastructure/persistence/postgres/automation-event-outbox.migration";
 import { ensureAutomationWorkflows } from "@/modules/automations/infrastructure/persistence/postgres/automation-workflows.migration";
 import { ensureAutomationEngine } from "@/modules/automations/infrastructure/persistence/postgres/automation-engine.migration";
+import { ensureAutomationWebhookDeliveries } from "@/modules/automations/infrastructure/persistence/postgres/automation-webhook-deliveries.migration";
+import { ensureCrmInboundWebhookTables } from "@/modules/webhooks/infrastructure/persistence/postgres/crm-inbound-webhooks.migration";
 
 async function main(): Promise<void> {
   const config = loadAppConfig();
@@ -35,6 +37,8 @@ async function main(): Promise<void> {
     await ensureAutomationEventOutbox(pool);
     await ensureAutomationWorkflows(pool);
     await ensureAutomationEngine(pool);
+    await ensureAutomationWebhookDeliveries(pool);
+    await ensureCrmInboundWebhookTables(pool);
     await ensureTenantFeatureFlags(pool);
     await ensureMemoryTables(pool);
     await ensureDecisionLogsTable(pool);

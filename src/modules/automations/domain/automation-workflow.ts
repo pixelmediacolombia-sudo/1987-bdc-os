@@ -185,7 +185,7 @@ export function validateAutomationWorkflowDefinition(value: unknown): Automation
   }
   const messageSends = [...byId.values()].filter((node) => node.type === "message.send");
   if (messageSends.length && (!triggers[0] || triggers[0].config.eventType !== "message.received")) {
-    for (const node of messageSends) issues.push({ code: "invalid_node", message: "El mensaje sandbox requiere el trigger de mensaje entrante.", nodeId: node.id });
+    for (const node of messageSends) issues.push({ code: "invalid_node", message: "El envío de mensaje requiere el trigger de mensaje entrante.", nodeId: node.id });
   }
   const messageClassifications = [...byId.values()].filter((node) => node.type === "conversation.classify_intent");
   if (messageClassifications.length > 1) {
