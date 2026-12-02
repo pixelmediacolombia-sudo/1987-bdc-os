@@ -19,7 +19,9 @@ async function start(): Promise<void> {
       const migrationRoleResult = await migrationPool.query<{ role: string }>("SELECT current_user AS role");
       const migrationRole = migrationRoleResult.rows[0]?.role;
       if (!migrationRole || migrationRole === runtimeRole) {
-        throw new Error("DATABASE_MIGRATION_URL must use a distinct schema-owner role from DATABASE_URL");
+        throw new Error(
+          `DATABASE_MIGRATION_URL must use a distinct schema-owner role from DATABASE_URL (runtime=${runtimeRole}, migration=${migrationRole ?? "missing"})`,
+        );
       }
     }
     await initializeDatabase(migrationPool, runtimeRole);
