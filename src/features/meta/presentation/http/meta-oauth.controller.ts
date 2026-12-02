@@ -66,7 +66,7 @@ export class MetaOAuthController {
         throw error;
       } finally { tenantClient.release(); }
       if (!tenant) {
-        response.status(404).json({ error: "Dealer for Meta connection was not found" });
+        this.redirectResult(response, tenantId, "dealer_not_found");
         return;
       }
       const shortLived = await this.client.exchangeCode(code);
@@ -76,11 +76,18 @@ export class MetaOAuthController {
         ? assets.pages.find((asset) => asset.id === tenant?.facebook_page_id)
         : assets.pages.length === 1 ? assets.pages[0] : undefined;
       if (!page && assets.pages.length > 0) {
-        response.status(409).json({ error: "Meta returned multiple Pages; configure the dealer's Page ID before connecting" });
+        this.redirectResult(response, tenantId, "assets_ambiguous");
         return;
       }
       const whatsappPhoneNumberId = assets.whatsappPhoneNumberIds.length === 1 ? assets.whatsappPhoneNumberIds[0] : undefined;
       const channels = new Set(assets.grantedScopes);
+      const hasUsableMessagingChannel = channels.has("pages_messaging")
+        || channels.has("instagram_manage_messages")
+        || Boolean(whatsappPhoneNumberId && channels.has("whatsapp_business_messaging"));
+      if (!hasUsableMessagingChannel) {
+        this.redirectResult(response, tenantId, "permissions_missing");
+        return;
+      }
       await this.connections.save({
         tenantId,
         ...(page ? { facebookPageId: page.id } : {}),
@@ -102,12 +109,17 @@ export class MetaOAuthController {
           throw error;
         } finally { updateClient.release(); }
       }
-      const result = new URL(this.appUrl ?? this.redirectUri);
-      result.searchParams.set("meta_connection", "connected");
-      result.searchParams.set("dealer_id", tenantId);
-      response.redirect(303, result.toString());
+      this.redirectResult(response, tenantId, "connected");
     } catch {
-      response.status(502).json({ error: "Meta connection could not be completed. Check app permissions and selected dealer assets." });
+      this.redirectResult(response, tenantId, "connection_failed");
     }
   };
+
+  private redirectResult(response: Response, tenantId: string, resultCode: string): void {
+    const result = new URL(this.appUrl ?? this.redirectUri!);
+    result.searchParams.set("meta_connection", resultCode === "connected" ? "connected" : "error");
+    result.searchParams.set("meta_error", resultCode === "connected" ? "" : resultCode);
+    result.searchParams.set("dealer_id", tenantId);
+    response.redirect(303, result.toString());
+  }
 }

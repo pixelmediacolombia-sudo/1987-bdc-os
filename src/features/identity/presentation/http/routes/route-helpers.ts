@@ -13,6 +13,7 @@ export type IdentityRouteOptions = {
   metaCapiDealers?: MetaCapiTenantConfig[];
   metaCapiEventName?: string;
   metaOAuthStart?: (tenantId: string) => string;
+  metaOAuthConfigured?: boolean;
   redisPing?: () => Promise<string>;
   conversationReplySender?: ConversationReplySender;
   automationAiClassificationEnabled?: boolean;

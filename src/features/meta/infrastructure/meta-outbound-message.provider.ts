@@ -1,6 +1,6 @@
 import type { MetaMessagingConnectionPort } from "@/features/meta/application/meta-messaging-connection.port";
 import { accessTokenForChannel, senderIdForChannel } from "@/features/meta/application/meta-messaging-connection.port";
-import { MetaGraphApiClient, type MetaMessagingChannel } from "@/features/meta/infrastructure/meta-graph-api.client";
+import { MetaGraphApiClient, MetaGraphApiError, type MetaMessagingChannel } from "@/features/meta/infrastructure/meta-graph-api.client";
 import type {
   OutboundMessageProviderPort,
   OutboundMessageRequest,
@@ -23,18 +23,24 @@ export class MetaOutboundMessageProvider implements OutboundMessageProviderPort,
 
     const connection = await this.connections.getForTenant(input.tenantId);
     if (!connection) throw new Error("Meta messaging is not connected for this dealer");
+    if (connection.healthState !== "healthy") throw new Error(`Meta messaging connection is ${connection.healthState}; reconnect it before sending`);
+    const requiredScope = channel === "messenger" ? "pages_messaging"
+      : channel === "instagram" ? "instagram_manage_messages" : "whatsapp_business_messaging";
+    if (!connection.grantedScopes.includes(requiredScope)) throw new Error(`Meta ${channel} permission ${requiredScope} was not granted for this dealer`);
     const senderId = senderIdForChannel(channel, connection);
     if (!senderId) throw new Error(`Meta ${channel} sender is not configured for this dealer`);
     const accessToken = accessTokenForChannel(channel, connection);
     if (!accessToken) throw new Error(`Meta ${channel} credentials are not configured for this dealer`);
 
-    const result = await this.graph.sendText({
-      channel,
-      senderId,
-      recipientId: input.contactId,
-      accessToken,
-      text: input.content,
-    });
+    let result: Awaited<ReturnType<MetaGraphApiClient["sendText"]>>;
+    try {
+      result = await this.graph.sendText({ channel, senderId, recipientId: input.contactId, accessToken, text: input.content });
+    } catch (error) {
+      if (error instanceof MetaGraphApiError && (error.status === 401 || error.status === 403)) {
+        await this.connections.updateHealthState(input.tenantId, error.status === 401 ? "revoked" : "degraded").catch(() => undefined);
+      }
+      throw error;
+    }
     return { providerMessageId: result.messageId };
   }
 

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { createServer } from "node:http";
 import express from "express";
 import { Pool } from "pg";
 import test from "node:test";
@@ -26,6 +27,10 @@ import { ensureConversationMessageDelivery } from "@/features/contacts/infrastru
 import { ensureAppointmentsTables } from "@/features/appointments/infrastructure/persistence/postgres/appointments.migration";
 import { ensureTasksTable } from "@/features/tasks/infrastructure/persistence/postgres/tasks.migration";
 import { ensureNotificationsTable } from "@/features/notifications/infrastructure/persistence/postgres/notifications.migration";
+import { ensureMetaMessagingTables } from "@/features/meta/infrastructure/persistence/postgres/meta-messaging.migration";
+import { PostgresMetaMessagingConnectionRepository } from "@/features/meta/infrastructure/persistence/postgres/postgres-meta-messaging-connection.repository";
+import { MetaGraphApiClient } from "@/features/meta/infrastructure/meta-graph-api.client";
+import { MetaOutboundMessageProvider } from "@/features/meta/infrastructure/meta-outbound-message.provider";
 
 const enabled = process.env.AUTOMATION_WORKFLOWS_E2E === "1" && Boolean(process.env.DATABASE_URL);
 test("local automation workflow drafts persist revisions and remain dealer-scoped", { skip: !enabled }, async () => {
@@ -33,7 +38,7 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
   const pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl });
   const apiPool = new Pool({ connectionString: process.env.RUNTIME_DATABASE_URL ?? process.env.DATABASE_URL, ssl, ...(process.env.RUNTIME_DATABASE_URL ? {} : { options: "-c role=bdc" }) });
   const migrationPool = new Pool({ connectionString: process.env.DATABASE_MIGRATION_URL ?? process.env.DATABASE_URL, ssl });
-  await ensureAdminAuditTable(migrationPool); await ensureWebhookTables(migrationPool); await ensureConversationWorkflowColumns(migrationPool); await ensureOpportunitiesTable(migrationPool); await ensureAppointmentsTables(migrationPool); await ensureTasksTable(migrationPool); await ensureNotificationsTable(migrationPool); await ensureAutomationWorkflows(migrationPool); await ensureAutomationEventOutbox(migrationPool); await ensureAutomationEngine(migrationPool); await ensureAutomationWebhookDeliveries(migrationPool); await ensureTenantRowLevelSecurity(migrationPool); await ensureRuntimeRolePrivileges(migrationPool); await migrationPool.end();
+  await ensureAdminAuditTable(migrationPool); await ensureWebhookTables(migrationPool); await ensureConversationWorkflowColumns(migrationPool); await ensureOpportunitiesTable(migrationPool); await ensureAppointmentsTables(migrationPool); await ensureTasksTable(migrationPool); await ensureNotificationsTable(migrationPool); await ensureMetaMessagingTables(migrationPool); await ensureAutomationWorkflows(migrationPool); await ensureAutomationEventOutbox(migrationPool); await ensureAutomationEngine(migrationPool); await ensureAutomationWebhookDeliveries(migrationPool); await ensureTenantRowLevelSecurity(migrationPool); await ensureRuntimeRolePrivileges(migrationPool); await migrationPool.end();
   const fixture = await pool.connect();
   const tenantIds = [randomUUID(), randomUUID()]; const userIds: string[] = [];
   const tokens = tenantIds.map(() => randomBytes(32).toString("base64url")); const hashes = tokens.map((token) => createHash("sha256").update(token).digest("hex"));
@@ -43,6 +48,7 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
   const receivedWebhookKeys = new Set<string>();
   const receivedWebhookEvents: Array<{ eventId: string; eventType: string; idempotencyKey: string; tenantId: string }> = [];
   let failNextWebhook = false;
+  let metaSimulator: ReturnType<typeof createServer> | undefined;
   const app = express();
   app.post("/local-webhook", express.raw({ type: "application/json" }), (request, response) => {
     const body = Buffer.isBuffer(request.body) ? request.body.toString("utf8") : "";
@@ -1215,6 +1221,102 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
     assert.match(sentDelivery.rows[0]?.provider_message_id ?? "",/^local-outbox:[0-9a-f-]{36}$/i);
     assert.equal(sentDelivery.rows[0]?.provider_status,"local_recorded");
     assert.equal(deliveryProviderCalls,2,"a transient local error retries after its requested delay");
+
+    // Exercise the real per-dealer Meta adapter, while an allowlisted localhost
+    // fetch guard makes external provider traffic impossible in this test.
+    const metaTokenA = `local-fake-meta-token-a-${randomUUID()}`;
+    const metaTokenB = `local-fake-meta-token-b-${randomUUID()}`;
+    const pageIdA = `local-page-a-${randomUUID()}`;
+    const pageIdB = `local-page-b-${randomUUID()}`;
+    const metaConnections = new PostgresMetaMessagingConnectionRepository(apiPool, webhookCryptor);
+    await metaConnections.save({ tenantId: tenantIds[0]!, facebookPageId: pageIdA, pageAccessToken: metaTokenA, grantedScopes: ["pages_messaging"] });
+    await metaConnections.save({ tenantId: tenantIds[1]!, facebookPageId: pageIdB, pageAccessToken: metaTokenB, grantedScopes: ["pages_messaging"] });
+    const rawMetaCredentials = await fixture.query<{ tenant_id: string; encrypted_page_access_token: string }>(
+      "SELECT tenant_id::text AS tenant_id,encrypted_page_access_token FROM public.meta_messaging_connections WHERE tenant_id=ANY($1::uuid[]) ORDER BY tenant_id",
+      [tenantIds],
+    );
+    assert.equal(rawMetaCredentials.rows.length, 2);
+    assert.ok(rawMetaCredentials.rows.every((row) => !row.encrypted_page_access_token.includes(metaTokenA) && !row.encrypted_page_access_token.includes(metaTokenB)), "provider tokens are ciphertext at rest");
+    const connectionA = await metaConnections.getForTenant(tenantIds[0]!);
+    const connectionB = await metaConnections.getForTenant(tenantIds[1]!);
+    assert.deepEqual([connectionA?.healthState, connectionA?.pageId, connectionA?.pageAccessToken], ["healthy", pageIdA, metaTokenA]);
+    assert.deepEqual([connectionB?.healthState, connectionB?.pageId, connectionB?.pageAccessToken], ["healthy", pageIdB, metaTokenB]);
+    await metaConnections.updateHealthState(tenantIds[0]!, "revoked");
+    let blockedMetaCalls = 0;
+    const connectionGuard = new MetaOutboundMessageProvider(metaConnections, { sendText: async () => { blockedMetaCalls++; return { messageId: "unexpected-send" }; } } as never);
+    await assert.rejects(connectionGuard.send({ tenantId: tenantIds[0]!, contactId: "synthetic-psid", content: "No enviar", channel: "FB" } as never), /connection is revoked/);
+    assert.equal(blockedMetaCalls, 0, "revoked credentials are blocked before provider access");
+    assert.equal((await metaConnections.getForTenant(tenantIds[0]!))?.healthState, "revoked");
+    await metaConnections.save({ tenantId: tenantIds[0]!, facebookPageId: pageIdA, pageAccessToken: metaTokenA, grantedScopes: ["pages_messaging"] });
+    assert.equal((await metaConnections.getForTenant(tenantIds[0]!))?.healthState, "healthy", "successful reconnection restores the healthy state");
+
+    const simulatedMetaRequests: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const metaServer = metaSimulator = createServer(async (incoming, response) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of incoming) chunks.push(Buffer.from(chunk));
+      simulatedMetaRequests.push({ url: incoming.url ?? "", body: JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown> });
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ message_id: "local-meta-simulator-message-1" }));
+    });
+    metaServer.listen(0, "127.0.0.1");
+    await once(metaServer, "listening");
+    const metaAddress = metaServer.address(); assert.ok(metaAddress && typeof metaAddress !== "string");
+    const localhostOnlyFetch: typeof fetch = (input, init) => {
+      const url = input instanceof URL ? input : new URL(typeof input === "string" ? input : input.url);
+      if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.port !== String(metaAddress.port)) {
+        throw new Error("CRM-05-H E2E blocked a non-local Meta request");
+      }
+      return fetch(input, init);
+    };
+    const metaProvider = new MetaOutboundMessageProvider(metaConnections, new MetaGraphApiClient(`http://127.0.0.1:${metaAddress.port}`, "v27.0", localhostOnlyFetch));
+    const metaContactId = randomUUID(); const metaConversationId = randomUUID(); const metaMessageId = randomUUID();
+    await fixture.query("BEGIN"); await fixture.query("SET LOCAL ROLE bdc"); await fixture.query("SELECT set_config('app.tenant_id',$1,true)", [tenantIds[0]]);
+    await fixture.query("INSERT INTO public.contacts (id,tenant_id,provider_contact_id,display_name,preferred_language,consent_state) VALUES ($1::uuid,$2::uuid,$3,$4,'es','granted')", [metaContactId, tenantIds[0], `local-psid-${metaContactId}`, "CRM05H Local Meta Contact"]);
+    await fixture.query("INSERT INTO public.conversations (id,tenant_id,contact_id,provider_conversation_id,channel,state) VALUES ($1::uuid,$2::uuid,$3::uuid,$4,'messenger','open')", [metaConversationId, tenantIds[0], metaContactId, `crm05h-local-meta:${metaConversationId}`]);
+    await fixture.query("INSERT INTO public.messages (id,tenant_id,conversation_id,direction,sender_type,content) VALUES ($1::uuid,$2::uuid,$3::uuid,'inbound','client','Mensaje local de prueba')", [metaMessageId, tenantIds[0], metaConversationId]);
+    const metaEventId = (await fixture.query<{ id: string }>("SELECT id::text AS id FROM public.automation_event_outbox WHERE tenant_id=$1::uuid AND entity_id=$2::uuid AND event_type='message.received' ORDER BY created_at DESC,id DESC LIMIT 1", [tenantIds[0], metaMessageId])).rows[0]?.id;
+    assert.ok(metaEventId, "the synthetic inbound message creates a workflow event");
+    await fixture.query("COMMIT");
+    const metaEngine = new AutomationEngineWorker(apiPool, 20, undefined, true);
+    await metaEngine.start();
+    try {
+      for (let attempt = 0; attempt < 150; attempt++) {
+        const run = await fixture.query<{ delivery_id: string | null }>(
+          "SELECT s.output_snapshot->>'deliveryId' AS delivery_id FROM public.automation_runs r JOIN public.automation_run_steps s ON s.tenant_id=r.tenant_id AND s.run_id=r.id AND s.node_id=$3::uuid WHERE r.tenant_id=$1::uuid AND r.workflow_id=$2::uuid AND r.event_id=$4::uuid AND r.status='succeeded'",
+          [tenantIds[0], deliveryWorkflowId, deliveryActionId, metaEventId],
+        );
+        if (run.rows[0]?.delivery_id) break;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    } finally { await metaEngine.stop(); }
+    const metaRun = await fixture.query<{ delivery_id: string | null }>(
+      "SELECT s.output_snapshot->>'deliveryId' AS delivery_id FROM public.automation_runs r JOIN public.automation_run_steps s ON s.tenant_id=r.tenant_id AND s.run_id=r.id AND s.node_id=$3::uuid WHERE r.tenant_id=$1::uuid AND r.workflow_id=$2::uuid AND r.event_id=$4::uuid AND r.status='succeeded'",
+      [tenantIds[0], deliveryWorkflowId, deliveryActionId, metaEventId],
+    );
+    const metaDeliveryId = metaRun.rows[0]?.delivery_id;
+    assert.ok(metaDeliveryId, "published workflow creates a durable outbound delivery");
+    const metaDispatcher = new AutomationMessageDeliveryWorker(apiPool, metaProvider, 20);
+    await metaDispatcher.start();
+    try {
+      for (let attempt = 0; attempt < 900; attempt++) {
+        const result = await fixture.query<{ status: string }>("SELECT status FROM public.automation_message_deliveries WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantIds[0], metaDeliveryId]);
+        if (result.rows[0]?.status === "sent") break;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    } finally {
+      await metaDispatcher.stop();
+      metaServer.closeAllConnections();
+      await new Promise<void>((resolve, reject) => metaServer.close((error) => error ? reject(error) : resolve()));
+      metaSimulator = undefined;
+    }
+    const metaSent = await fixture.query<{ status: string; provider_message_id: string | null; provider_status: string | null }>(
+      "SELECT status,provider_message_id,provider_status FROM public.automation_message_deliveries WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantIds[0], metaDeliveryId],
+    );
+    assert.deepEqual(metaSent.rows[0], { status: "sent", provider_message_id: "local-meta-simulator-message-1", provider_status: "sent" });
+    assert.equal(simulatedMetaRequests.length, 1, "the Meta adapter sent exactly one request to the local simulator");
+    assert.match(simulatedMetaRequests[0]!.url, new RegExp(`^/v27\\.0/${pageIdA}/messages\\?access_token=${metaTokenA}$`));
+    assert.deepEqual(simulatedMetaRequests[0]!.body, { recipient: { id: `local-psid-${metaContactId}` }, messaging_type: "RESPONSE", message: { text: "Gracias por escribirnos." } });
+
     const deliveryHistoryResponse=await request(port,tokens[0]!,`/auth/automation/workflows/${deliveryWorkflowId}/runs?dealerId=${tenantIds[0]}`); assert.equal(deliveryHistoryResponse.status,200);
     const deliveryHistoryBody=await deliveryHistoryResponse.json() as {runs:Array<{id:string;steps:Array<{nodeId:string;status:string;delivery?:{id:string;status:string;channel:string;attempts:number;providerStatus:string|null;providerStatusAt:string|null;lastError:string|null;updatedAt:string;canResolveLocally:boolean}|null}>}>};
     const deliveryStep=deliveryHistoryBody.runs.find((run)=>run.id===deliveryRun!.id)?.steps.find((step)=>step.nodeId===deliveryActionId);
@@ -1482,6 +1584,7 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
     assert.equal(((await cancel.json()) as { run: { status: string } }).run.status, "cancelled");
   } finally {
     if (server) { server.closeAllConnections(); await new Promise<void>((resolve) => server!.close(() => resolve())); }
+    if (metaSimulator?.listening) { metaSimulator.closeAllConnections(); await new Promise<void>((resolve) => metaSimulator!.close(() => resolve())); }
     await fixture.query("DELETE FROM public.app_sessions WHERE token_hash = ANY($1::text[])", [hashes]).catch(() => undefined);
     await fixture.query("DELETE FROM public.tenants WHERE dealer_id = ANY($1::uuid[])", [tenantIds]).catch(() => undefined);
     if (userIds.length) await fixture.query("DELETE FROM public.app_users WHERE id = ANY($1::uuid[])", [userIds]).catch(() => undefined);

@@ -219,7 +219,8 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
       invitationMailer: createSmtpDealerInvitationMailer(),
       metaCapiDealers: config.metaCapiDealers,
       metaCapiEventName: config.metaCapiEventName,
-      metaOAuthStart: (tenantId) => metaOAuthController.authorizationUrl(tenantId),
+      metaOAuthStart: metaOAuthClient ? (tenantId) => metaOAuthController.authorizationUrl(tenantId) : undefined,
+      metaOAuthConfigured: Boolean(metaOAuthClient),
       redisPing: () => redis.ping(),
       conversationReplySender: {
         send: (input) => metaOutboundProvider.send({

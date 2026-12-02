@@ -42,8 +42,9 @@ test("Meta outbound provider resolves each dealer's independent channel credenti
   const sent: string[] = [];
   const provider = new MetaOutboundMessageProvider({
     getForTenant: async (tenantId) => tenantId === "dealer-1"
-      ? { pageAccessToken: "page-token", instagramAccessToken: "ig-token", whatsappAccessToken: "wa-token", pageId: "page-1", instagramBusinessId: "ig-1", whatsappPhoneNumberId: "phone-1" }
+      ? { healthState: "healthy", grantedScopes: ["pages_messaging", "instagram_manage_messages", "whatsapp_business_messaging"], pageAccessToken: "page-token", instagramAccessToken: "ig-token", whatsappAccessToken: "wa-token", pageId: "page-1", instagramBusinessId: "ig-1", whatsappPhoneNumberId: "phone-1" }
       : undefined,
+    updateHealthState: async () => undefined,
   }, {
     sendText: async (input: MetaGraphMessageInput) => { sent.push(`${input.channel}:${input.senderId}:${input.recipientId}`); return { messageId: `mid-${sent.length}` }; },
   } as never);
@@ -52,6 +53,29 @@ test("Meta outbound provider resolves each dealer's independent channel credenti
   const third = await provider.send({ tenantId: "dealer-1", contactId: "igsid-1", content: "Hola", channel: "IG" } as never);
   assert.deepEqual(sent, ["messenger:page-1:psid-1", "whatsapp:phone-1:wa-1", "instagram:ig-1:igsid-1"]);
   assert.deepEqual([first.providerMessageId, second.providerMessageId, third.providerMessageId], ["mid-1", "mid-2", "mid-3"]);
+});
+
+test("Meta outbound provider blocks unhealthy dealer connections and records revoked credentials", async () => {
+  let healthState: "healthy" | "degraded" | "revoked" | "unknown" = "degraded";
+  let sends = 0;
+  const states: string[] = [];
+  const provider = new MetaOutboundMessageProvider({
+    getForTenant: async () => ({ healthState, grantedScopes: ["pages_messaging"], pageAccessToken: "page-token", pageId: "page-1" }),
+    updateHealthState: async (_tenantId, value) => { healthState = value; states.push(value); },
+  }, {
+    sendText: async () => { sends++; throw new MetaGraphApiError("Permission revoked", 401); },
+  } as never);
+  const input = { tenantId: "dealer-1", contactId: "psid-1", content: "Hola", channel: "FB" } as never;
+
+  await assert.rejects(provider.send(input), /connection is degraded/);
+  assert.equal(sends, 0, "degraded credentials never reach the provider client");
+  healthState = "revoked";
+  await assert.rejects(provider.send(input), /connection is revoked/);
+  assert.equal(sends, 0, "revoked credentials never reach the provider client");
+  healthState = "healthy";
+  await assert.rejects(provider.send(input), /Permission revoked/);
+  assert.deepEqual(states, ["revoked"], "an authorization rejection marks the dealer connection revoked");
+  assert.equal(sends, 1);
 });
 
 test("Meta Graph errors retain HTTP status and never echo the access token", async () => {

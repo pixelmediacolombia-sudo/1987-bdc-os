@@ -73,6 +73,7 @@ export class AdminDealerController {
         conversational_ai_send_enabled: boolean;
       } | undefined;
       let lastCapiEvent: { status: string; created_at: Date } | undefined;
+      let metaMessaging: { health_state: "healthy" | "degraded" | "revoked" | "unknown"; facebook_page_id: string | null; instagram_business_id: string | null; whatsapp_phone_number_id: string | null; granted_scopes: string[]; connected_at: Date; updated_at: Date } | undefined;
       try {
         await client.query("BEGIN");
         await client.query("SELECT set_config('app.tenant_id', $1, true)", [dealerId]);
@@ -90,6 +91,11 @@ export class AdminDealerController {
           "SELECT status, created_at FROM public.capi_events WHERE dealer_id = $1 ORDER BY created_at DESC LIMIT 1", [dealerId],
         );
         lastCapiEvent = capiResult.rows[0];
+        const messagingResult = await client.query<NonNullable<typeof metaMessaging>>(
+          `SELECT health_state,facebook_page_id,instagram_business_id,whatsapp_phone_number_id,granted_scopes,connected_at,updated_at
+             FROM public.meta_messaging_connections WHERE tenant_id=$1::uuid LIMIT 1`, [dealerId],
+        );
+        metaMessaging = messagingResult.rows[0];
         }
         await client.query("COMMIT");
       } catch (error) {
@@ -120,6 +126,16 @@ export class AdminDealerController {
             eventName: dealer.meta_event_name ?? this.options.metaCapiEventName ?? "LeadSubmitted",
             testEventCodeConfigured: dealer.has_meta_test_event_code,
             lastEventStatus: lastCapiEvent?.status ?? null, lastEventAt: lastCapiEvent?.created_at ?? null,
+          },
+          metaMessaging: {
+            oauthConfigured: Boolean(this.options.metaOAuthConfigured),
+            status: metaMessaging?.health_state ?? "not_connected",
+            pageId: metaMessaging?.facebook_page_id ?? null,
+            instagramBusinessId: metaMessaging?.instagram_business_id ?? null,
+            whatsappPhoneNumberId: metaMessaging?.whatsapp_phone_number_id ?? null,
+            grantedScopes: metaMessaging?.granted_scopes ?? [],
+            connectedAt: metaMessaging?.connected_at ?? null,
+            updatedAt: metaMessaging?.updated_at ?? null,
           },
         },
       });

@@ -17,6 +17,7 @@ test("admin dealer configuration exposes safe state and never returns stored cre
       if (["BEGIN", "COMMIT", "ROLLBACK"].includes(sql)) return { rows: [] };
       if (sql.includes("set_config")) { assert.deepEqual(values, [dealerId]); return { rows: [] }; }
       if (sql.includes("FROM public.capi_events")) return { rows: [{ status: "sent", created_at: "2026-11-20T12:30:00.000Z" }] };
+      if (sql.includes("FROM public.meta_messaging_connections")) return { rows: [{ health_state: "healthy", facebook_page_id: "page-1", instagram_business_id: null, whatsapp_phone_number_id: null, granted_scopes: ["pages_messaging"], connected_at: "2026-11-19T10:00:00.000Z", updated_at: "2026-11-20T12:00:00.000Z" }] };
       if (sql.includes("FROM public.tenants")) return { rows: [{ id: dealerId, name: "Country Club DMV", status: "active", timezone: "America/Bogota", policy_version: "policy-v1", financial_policy: { downPaymentMinimum: 1000 }, sofia_enabled: true, qualification_flow_enabled: true, qualification_signal_enabled: false, meta_dataset_id: "dataset-1", has_meta_access_token: true, meta_event_name: "LeadSubmitted", meta_capi_enabled: true, has_meta_test_event_code: true, facebook_page_id: "page-1", conversational_ai_shadow_enabled: true, conversational_ai_send_enabled: false }] };
       return { rows: [] };
     }, release: () => undefined,
@@ -28,7 +29,7 @@ test("admin dealer configuration exposes safe state and never returns stored cre
     }, connect: async () => client,
   } as unknown as Pool;
   const app = express();
-  app.use("/auth", createIdentityRouter(pool, { production: false }));
+  app.use("/auth", createIdentityRouter(pool, { production: false, metaOAuthConfigured: true, metaOAuthStart: () => "http://localhost/oauth" }));
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   context.after(() => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())));
@@ -42,6 +43,7 @@ test("admin dealer configuration exposes safe state and never returns stored cre
   assert.match(body, /"name":"Country Club DMV"/);
   assert.match(body, /"hasCredential":true/);
   assert.match(body, /"lastEventStatus":"sent"/);
+  assert.match(body, /"metaMessaging":\{"oauthConfigured":true,"status":"healthy","pageId":"page-1"/);
   assert.ok(calls.some((sql) => sql.includes("set_config('app.tenant_id'")));
   assert.equal(calls.some((sql) => sql.includes("FROM public.integrations")), false);
 });
