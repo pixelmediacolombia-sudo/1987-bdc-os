@@ -71,6 +71,10 @@ CREATE TABLE IF NOT EXISTS public.tenant_processing_routes (
   dealer_id UUID PRIMARY KEY REFERENCES public.tenants(dealer_id) ON DELETE CASCADE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+-- Earlier deployments revoked the table owner's direct privileges when the
+-- runtime role and migration role were still the same login. Restore the
+-- minimum privileges the migration and SECURITY DEFINER functions require.
+GRANT SELECT, INSERT ON TABLE public.tenant_processing_routes TO CURRENT_USER;
 -- Backfill only identifiers already present in trusted child records. Directly
 -- scanning public.tenants here is ineffective because FORCE RLS hides rows
 -- without app.tenant_id; do not weaken that policy for migrations.
