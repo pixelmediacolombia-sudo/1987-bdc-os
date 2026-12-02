@@ -1,6 +1,7 @@
 import type { Pool } from "pg";
+import { quotePostgresIdentifier } from "@/infrastructure/database/postgres-identifier";
 
-export const CREATE_META_MESSAGING_CONNECTIONS_SQL = `
+const CREATE_META_MESSAGING_CONNECTIONS_SQL_TEMPLATE = `
 CREATE TABLE IF NOT EXISTS public.meta_messaging_connections (
   tenant_id UUID PRIMARY KEY REFERENCES public.tenants(dealer_id) ON DELETE CASCADE,
   facebook_page_id TEXT,
@@ -43,7 +44,7 @@ CREATE TABLE IF NOT EXISTS public.meta_messaging_routes (
 );
 CREATE INDEX IF NOT EXISTS meta_messaging_routes_tenant_idx
   ON public.meta_messaging_routes (tenant_id, channel);
-REVOKE ALL ON TABLE public.meta_messaging_routes FROM PUBLIC, bdc;
+REVOKE ALL ON TABLE public.meta_messaging_routes FROM PUBLIC, __RUNTIME_ROLE__;
 
 CREATE OR REPLACE FUNCTION public.sync_meta_messaging_routes()
 RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $function$
@@ -73,13 +74,19 @@ RETURNS UUID LANGUAGE SQL STABLE SECURITY DEFINER SET search_path = pg_catalog, 
   SELECT tenant_id FROM public.meta_messaging_routes WHERE account_id = p_account_id LIMIT 1;
 $function$;
 REVOKE ALL ON FUNCTION public.resolve_meta_tenant_id(TEXT) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.resolve_meta_tenant_id(TEXT) TO bdc;
+GRANT EXECUTE ON FUNCTION public.resolve_meta_tenant_id(TEXT) TO __RUNTIME_ROLE__;
 `;
 
-export async function ensureMetaMessagingTables(pool: Pool): Promise<void> {
+export function buildMetaMessagingConnectionsSql(runtimeRole = "bdc"): string {
+  return CREATE_META_MESSAGING_CONNECTIONS_SQL_TEMPLATE.replaceAll("__RUNTIME_ROLE__", quotePostgresIdentifier(runtimeRole));
+}
+
+export const CREATE_META_MESSAGING_CONNECTIONS_SQL = buildMetaMessagingConnectionsSql();
+
+export async function ensureMetaMessagingTables(pool: Pool, runtimeRole = "bdc"): Promise<void> {
   await pool.query("BEGIN");
   try {
-    await pool.query(CREATE_META_MESSAGING_CONNECTIONS_SQL);
+    await pool.query(buildMetaMessagingConnectionsSql(runtimeRole));
     await pool.query("COMMIT");
   } catch (error) {
     await pool.query("ROLLBACK");

@@ -1,6 +1,7 @@
 import type { Pool } from "pg";
+import { quotePostgresIdentifier } from "@/infrastructure/database/postgres-identifier";
 
-export const CREATE_QUALIFICATION_SIGNAL_TABLES_SQL = `
+const CREATE_QUALIFICATION_SIGNAL_TABLES_SQL_TEMPLATE = `
 ALTER TABLE public.contacts
   ADD COLUMN IF NOT EXISTS ctwa_clid TEXT,
   ADD COLUMN IF NOT EXISTS ctwa_source_id TEXT,
@@ -99,7 +100,7 @@ $$;
 DROP TRIGGER IF EXISTS tenants_sync_processing_route ON public.tenants;
 CREATE TRIGGER tenants_sync_processing_route AFTER INSERT ON public.tenants
 FOR EACH ROW EXECUTE FUNCTION public.sync_tenant_processing_route();
-REVOKE ALL ON TABLE public.tenant_processing_routes FROM PUBLIC, bdc;
+REVOKE ALL ON TABLE public.tenant_processing_routes FROM PUBLIC, __RUNTIME_ROLE__;
 
 CREATE OR REPLACE FUNCTION public.list_tenant_route_ids()
 RETURNS TABLE(dealer_id UUID)
@@ -121,16 +122,38 @@ AS $$
   SELECT route.dealer_id FROM public.list_tenant_route_ids() AS route;
 $$;
 
-REVOKE ALL ON FUNCTION public.list_tenant_route_ids() FROM PUBLIC;
-REVOKE ALL ON FUNCTION public.list_qualification_signal_dealers() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.list_tenant_route_ids() TO bdc;
-GRANT EXECUTE ON FUNCTION public.list_qualification_signal_dealers() TO bdc;
+-- Keep these SECURITY DEFINER functions owned by the migration role. The
+-- runtime role must use the functions and must not read the registry table.
+ALTER FUNCTION public.sync_tenant_processing_route() OWNER TO CURRENT_USER;
+ALTER FUNCTION public.list_tenant_route_ids() OWNER TO CURRENT_USER;
+ALTER FUNCTION public.list_qualification_signal_dealers() OWNER TO CURRENT_USER;
+
+DO $assert_route_registry_owner$
+BEGIN
+  IF NOT has_table_privilege(current_user, 'public.tenant_processing_routes', 'SELECT')
+     OR NOT has_table_privilege(current_user, 'public.tenant_processing_routes', 'INSERT') THEN
+    RAISE EXCEPTION 'DATABASE_MIGRATION_URL role must have SELECT and INSERT on public.tenant_processing_routes';
+  END IF;
+END;
+$assert_route_registry_owner$;
+
+REVOKE ALL ON FUNCTION public.sync_tenant_processing_route() FROM PUBLIC, __RUNTIME_ROLE__;
+REVOKE ALL ON FUNCTION public.list_tenant_route_ids() FROM PUBLIC, __RUNTIME_ROLE__;
+REVOKE ALL ON FUNCTION public.list_qualification_signal_dealers() FROM PUBLIC, __RUNTIME_ROLE__;
+GRANT EXECUTE ON FUNCTION public.list_tenant_route_ids() TO __RUNTIME_ROLE__;
+GRANT EXECUTE ON FUNCTION public.list_qualification_signal_dealers() TO __RUNTIME_ROLE__;
 `;
 
-export async function ensureQualificationSignalTables(pool: Pool): Promise<void> {
+export function buildQualificationSignalTablesSql(runtimeRole = "bdc"): string {
+  return CREATE_QUALIFICATION_SIGNAL_TABLES_SQL_TEMPLATE.replaceAll("__RUNTIME_ROLE__", quotePostgresIdentifier(runtimeRole));
+}
+
+export const CREATE_QUALIFICATION_SIGNAL_TABLES_SQL = buildQualificationSignalTablesSql();
+
+export async function ensureQualificationSignalTables(pool: Pool, runtimeRole = "bdc"): Promise<void> {
   await pool.query("BEGIN");
   try {
-    await pool.query(CREATE_QUALIFICATION_SIGNAL_TABLES_SQL);
+    await pool.query(buildQualificationSignalTablesSql(runtimeRole));
     await pool.query("COMMIT");
   } catch (error) {
     await pool.query("ROLLBACK");

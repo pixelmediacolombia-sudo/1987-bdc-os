@@ -12,7 +12,17 @@ async function start(): Promise<void> {
     : pool;
   const redis = new IoredisClient(config.redisUrl);
   try {
-    await initializeDatabase(migrationPool);
+    const runtimeRoleResult = await pool.query<{ role: string }>("SELECT current_user AS role");
+    const runtimeRole = runtimeRoleResult.rows[0]?.role;
+    if (!runtimeRole) throw new Error("DATABASE_URL did not resolve to a PostgreSQL runtime role");
+    if (config.nodeEnv === "production") {
+      const migrationRoleResult = await migrationPool.query<{ role: string }>("SELECT current_user AS role");
+      const migrationRole = migrationRoleResult.rows[0]?.role;
+      if (!migrationRole || migrationRole === runtimeRole) {
+        throw new Error("DATABASE_MIGRATION_URL must use a distinct schema-owner role from DATABASE_URL");
+      }
+    }
+    await initializeDatabase(migrationPool, runtimeRole);
   } finally {
     if (migrationPool !== pool) await migrationPool.end();
   }

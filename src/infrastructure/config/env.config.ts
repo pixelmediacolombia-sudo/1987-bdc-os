@@ -68,6 +68,10 @@ function booleanEnv(name: string, fallback: boolean): boolean {
 
 export function loadAppConfig(): AppConfig {
   const nodeEnv = process.env.NODE_ENV ?? "development";
+  const migrationDatabaseUrl = process.env.DATABASE_MIGRATION_URL?.trim() || undefined;
+  if (nodeEnv === "production" && !migrationDatabaseUrl) {
+    throw new Error("DATABASE_MIGRATION_URL is required in production for schema initialization");
+  }
   const encryptionSecret = required("ENCRYPTION_SECRET");
   const oauthStateSecret = required("OAUTH_STATE_SECRET");
   const metaCapi = loadMetaCapiEnvConfig();
@@ -119,7 +123,7 @@ export function loadAppConfig(): AppConfig {
     nodeEnv,
     port: Number.parseInt(process.env.PORT ?? "3000", 10),
     databaseUrl: required("DATABASE_URL"),
-    migrationDatabaseUrl: process.env.DATABASE_MIGRATION_URL?.trim() || undefined,
+    migrationDatabaseUrl,
     pgSsl: booleanEnv("PGSSL", false),
     redisUrl: required("REDIS_URL"),
     burstBufferSeconds: positiveNumberEnv("BURST_BUFFER_SECONDS", 15),

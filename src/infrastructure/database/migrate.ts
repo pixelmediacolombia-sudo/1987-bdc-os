@@ -24,7 +24,7 @@ import { ensureCrmInboundWebhookTables } from "@/modules/webhooks/infrastructure
 
 async function main(): Promise<void> {
   const config = loadAppConfig();
-  const pool = createPostgresPool(config.databaseUrl, config.pgSsl);
+  const pool = createPostgresPool(config.migrationDatabaseUrl ?? config.databaseUrl, config.pgSsl);
   try {
     await ensureWebhookTables(pool);
     await ensureIdentityTables(pool);

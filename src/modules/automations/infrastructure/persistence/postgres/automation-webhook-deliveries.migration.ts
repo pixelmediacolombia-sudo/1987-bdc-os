@@ -1,6 +1,7 @@
 import type { Pool } from "pg";
+import { quotePostgresIdentifier } from "@/infrastructure/database/postgres-identifier";
 
-export const AUTOMATION_WEBHOOK_DELIVERIES_SQL = `
+const AUTOMATION_WEBHOOK_DELIVERIES_SQL_TEMPLATE = `
 CREATE TABLE IF NOT EXISTS public.automation_webhook_deliveries (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant_id UUID NOT NULL REFERENCES public.tenants(dealer_id) ON DELETE CASCADE,
@@ -61,7 +62,7 @@ RETURNS SETOF UUID LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catal
   SELECT DISTINCT tenant_id FROM public.automation_webhook_deliveries WHERE status IN ('pending','processing')
 $$;
 REVOKE ALL ON FUNCTION public.list_automation_webhook_tenant_ids() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.list_automation_webhook_tenant_ids() TO bdc;
+GRANT EXECUTE ON FUNCTION public.list_automation_webhook_tenant_ids() TO __RUNTIME_ROLE__;
 
 CREATE OR REPLACE FUNCTION public.claim_automation_webhook_deliveries(p_tenant_id UUID,p_limit INTEGER,p_lease_seconds INTEGER)
 RETURNS SETOF public.automation_webhook_deliveries LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
@@ -82,9 +83,15 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION public.claim_automation_webhook_deliveries(UUID,INTEGER,INTEGER) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.claim_automation_webhook_deliveries(UUID,INTEGER,INTEGER) TO bdc;
+GRANT EXECUTE ON FUNCTION public.claim_automation_webhook_deliveries(UUID,INTEGER,INTEGER) TO __RUNTIME_ROLE__;
 `;
 
-export async function ensureAutomationWebhookDeliveries(pool: Pool): Promise<void> {
-  await pool.query(AUTOMATION_WEBHOOK_DELIVERIES_SQL);
+export function buildAutomationWebhookDeliveriesSql(runtimeRole = "bdc"): string {
+  return AUTOMATION_WEBHOOK_DELIVERIES_SQL_TEMPLATE.replaceAll("__RUNTIME_ROLE__", quotePostgresIdentifier(runtimeRole));
+}
+
+export const AUTOMATION_WEBHOOK_DELIVERIES_SQL = buildAutomationWebhookDeliveriesSql();
+
+export async function ensureAutomationWebhookDeliveries(pool: Pool, runtimeRole = "bdc"): Promise<void> {
+  await pool.query(buildAutomationWebhookDeliveriesSql(runtimeRole));
 }

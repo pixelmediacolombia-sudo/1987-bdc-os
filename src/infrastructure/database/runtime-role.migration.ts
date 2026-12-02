@@ -1,20 +1,25 @@
 import type { Pool } from "pg";
+import { quotePostgresIdentifier } from "@/infrastructure/database/postgres-identifier";
 
-export const RUNTIME_ROLE_PRIVILEGES_SQL = `
-GRANT USAGE ON SCHEMA public TO bdc;
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO bdc;
-GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO bdc;
+export function buildRuntimeRolePrivilegesSql(runtimeRole = "bdc"): string {
+  const role = quotePostgresIdentifier(runtimeRole);
+  return `
+GRANT USAGE ON SCHEMA public TO ${role};
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${role};
+GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO ${role};
 `;
+}
 
-export async function ensureRuntimeRolePrivileges(pool: Pool): Promise<void> {
-  await pool.query(`
-    DO $runtime_role$
-    BEGIN
-      EXECUTE format('GRANT CONNECT ON DATABASE %I TO bdc', current_database());
-    END
-    $runtime_role$;
-  `);
-  await pool.query(RUNTIME_ROLE_PRIVILEGES_SQL);
+export const RUNTIME_ROLE_PRIVILEGES_SQL = buildRuntimeRolePrivilegesSql();
+
+export async function ensureRuntimeRolePrivileges(pool: Pool, runtimeRole = "bdc"): Promise<void> {
+  const role = quotePostgresIdentifier(runtimeRole);
+  const databaseResult = await pool.query<{ name: string }>("SELECT current_database() AS name");
+  const databaseName = databaseResult.rows[0]?.name;
+  if (!databaseName) throw new Error("Could not determine the current PostgreSQL database");
+  await pool.query(`GRANT CONNECT ON DATABASE ${quotePostgresIdentifier(databaseName)} TO ${role}`);
+  await pool.query(buildRuntimeRolePrivilegesSql(runtimeRole));
+  const runtimeRoleLiteral = `'${runtimeRole.replace(/'/g, "''")}'`;
   await pool.query(`
     DO $route_privileges$
     DECLARE relation_name text;
@@ -25,7 +30,7 @@ export async function ensureRuntimeRolePrivileges(pool: Pool): Promise<void> {
         'tenant_processing_routes'
       ] LOOP
         IF to_regclass(format('public.%I', relation_name)) IS NOT NULL THEN
-          EXECUTE format('REVOKE ALL ON TABLE public.%I FROM bdc', relation_name);
+          EXECUTE format('REVOKE ALL ON TABLE public.%I FROM %I', relation_name, ${runtimeRoleLiteral});
         END IF;
       END LOOP;
     END;

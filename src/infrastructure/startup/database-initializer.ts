@@ -25,7 +25,7 @@ import { ensureAutomationEngine } from "@/modules/automations/infrastructure/per
 import { ensureAutomationWebhookDeliveries } from "@/modules/automations/infrastructure/persistence/postgres/automation-webhook-deliveries.migration";
 import { ensureCrmInboundWebhookTables } from "@/modules/webhooks/infrastructure/persistence/postgres/crm-inbound-webhooks.migration";
 
-export async function initializeDatabase(pool: Pool): Promise<void> {
+export async function initializeDatabase(pool: Pool, runtimeRole = "bdc"): Promise<void> {
   await ensureWebhookTables(pool);
   await ensureIdentityTables(pool);
   await ensureConversationWorkflowColumns(pool);
@@ -37,8 +37,8 @@ export async function initializeDatabase(pool: Pool): Promise<void> {
   await ensureNotificationsTable(pool);
   await ensureAutomationEventOutbox(pool);
   await ensureAutomationWorkflows(pool);
-  await ensureAutomationEngine(pool);
-  await ensureAutomationWebhookDeliveries(pool);
+  await ensureAutomationEngine(pool, runtimeRole);
+  await ensureAutomationWebhookDeliveries(pool, runtimeRole);
   await ensureCrmInboundWebhookTables(pool);
   const localAdminCreated = await bootstrapLocalAdmin(pool);
   if (localAdminCreated) console.info("[Identity] local platform admin bootstrapped");
@@ -47,12 +47,12 @@ export async function initializeDatabase(pool: Pool): Promise<void> {
   const sharedDealerActivated = await ensureSharedDealerPolicy(pool);
   console.info(`[SharedDealerPolicy] baseline=shared_dealer_v1 dealer_overrides=planned migrated=${sharedDealerActivated}`);
   await ensureDecisionLogsTable(pool);
-  await ensureQualificationSignalTables(pool);
-  await ensureMetaMessagingTables(pool);
+  await ensureQualificationSignalTables(pool, runtimeRole);
+  await ensureMetaMessagingTables(pool, runtimeRole);
   await ensureConversationAiShadowTables(pool);
   await ensureInternalDiagnosticAuditTable(pool);
   await ensureTenantRowLevelSecurity(pool);
-  await ensureRuntimeRolePrivileges(pool);
+  await ensureRuntimeRolePrivileges(pool, runtimeRole);
 }
 
 

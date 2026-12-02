@@ -1,6 +1,7 @@
 import type { Pool } from "pg";
+import { quotePostgresIdentifier } from "@/infrastructure/database/postgres-identifier";
 
-export const AUTOMATION_ENGINE_SQL = `
+const AUTOMATION_ENGINE_SQL_TEMPLATE = `
 ALTER TABLE public.automation_event_outbox ADD COLUMN IF NOT EXISTS lock_token UUID;
 ALTER TABLE public.automation_event_outbox ADD COLUMN IF NOT EXISTS locked_at TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS automation_event_outbox_processing_idx ON public.automation_event_outbox (tenant_id,locked_at) WHERE status='processing';
@@ -88,7 +89,7 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION public.claim_automation_message_deliveries(UUID,INTEGER,INTEGER) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.claim_automation_message_deliveries(UUID,INTEGER,INTEGER) TO bdc;
+GRANT EXECUTE ON FUNCTION public.claim_automation_message_deliveries(UUID,INTEGER,INTEGER) TO __RUNTIME_ROLE__;
 
 -- Tenant discovery returns identifiers only. All data claims require the active app.tenant_id.
 CREATE OR REPLACE FUNCTION public.list_automation_tenant_ids()
@@ -98,7 +99,7 @@ RETURNS SETOF UUID LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catal
   UNION SELECT tenant_id FROM public.automation_message_deliveries WHERE status IN ('pending','processing')
 $$;
 REVOKE ALL ON FUNCTION public.list_automation_tenant_ids() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.list_automation_tenant_ids() TO bdc;
+GRANT EXECUTE ON FUNCTION public.list_automation_tenant_ids() TO __RUNTIME_ROLE__;
 
 CREATE OR REPLACE FUNCTION public.claim_automation_events(p_tenant_id UUID,p_limit INTEGER,p_lease_seconds INTEGER)
 RETURNS SETOF public.automation_event_outbox LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
@@ -118,7 +119,7 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION public.claim_automation_events(UUID,INTEGER,INTEGER) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.claim_automation_events(UUID,INTEGER,INTEGER) TO bdc;
+GRANT EXECUTE ON FUNCTION public.claim_automation_events(UUID,INTEGER,INTEGER) TO __RUNTIME_ROLE__;
 
 CREATE OR REPLACE FUNCTION public.claim_automation_runs(p_tenant_id UUID,p_limit INTEGER,p_lease_seconds INTEGER)
 RETURNS SETOF public.automation_runs LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
@@ -138,7 +139,7 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION public.claim_automation_runs(UUID,INTEGER,INTEGER) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.claim_automation_runs(UUID,INTEGER,INTEGER) TO bdc;
+GRANT EXECUTE ON FUNCTION public.claim_automation_runs(UUID,INTEGER,INTEGER) TO __RUNTIME_ROLE__;
 
 ALTER TABLE public.automation_runs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.automation_runs FORCE ROW LEVEL SECURITY;
@@ -152,6 +153,12 @@ CREATE POLICY automation_run_steps_isolation ON public.automation_run_steps FOR 
  USING (tenant_id=NULLIF(current_setting('app.tenant_id',true),'')::uuid) WITH CHECK (tenant_id=NULLIF(current_setting('app.tenant_id',true),'')::uuid);
 `;
 
-export async function ensureAutomationEngine(pool: Pool): Promise<void> {
-  await pool.query(AUTOMATION_ENGINE_SQL);
+export function buildAutomationEngineSql(runtimeRole = "bdc"): string {
+  return AUTOMATION_ENGINE_SQL_TEMPLATE.replaceAll("__RUNTIME_ROLE__", quotePostgresIdentifier(runtimeRole));
+}
+
+export const AUTOMATION_ENGINE_SQL = buildAutomationEngineSql();
+
+export async function ensureAutomationEngine(pool: Pool, runtimeRole = "bdc"): Promise<void> {
+  await pool.query(buildAutomationEngineSql(runtimeRole));
 }
