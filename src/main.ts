@@ -4,6 +4,14 @@ import { IoredisClient } from "@/modules/control/infrastructure/redis/ioredis-cl
 import { initializeDatabase } from "@/infrastructure/startup/database-initializer";
 import { createBackendRuntime } from "@/infrastructure/startup/create-backend-runtime";
 
+function connectionUsername(databaseUrl: string): string {
+  try {
+    return new URL(databaseUrl).username || "unspecified";
+  } catch {
+    return "invalid";
+  }
+}
+
 async function start(): Promise<void> {
   const config = loadAppConfig();
   const pool = createPostgresPool(config.databaseUrl, config.pgSsl);
@@ -20,7 +28,7 @@ async function start(): Promise<void> {
       const migrationRole = migrationRoleResult.rows[0]?.role;
       if (!migrationRole || migrationRole === runtimeRole) {
         throw new Error(
-          `DATABASE_MIGRATION_URL must use a distinct schema-owner role from DATABASE_URL (runtime=${runtimeRole}, migration=${migrationRole ?? "missing"})`,
+          `DATABASE_MIGRATION_URL must use a distinct schema-owner role from DATABASE_URL (configured runtime user=${connectionUsername(config.databaseUrl)}, runtime=${runtimeRole}; configured migration user=${connectionUsername(config.migrationDatabaseUrl ?? "")}, migration=${migrationRole ?? "missing"})`,
         );
       }
     }
