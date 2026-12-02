@@ -36,6 +36,17 @@ test("requires one trigger and at least one terminal node", () => {
   assert.ok(codes.includes("missing_end"));
 });
 
+test("rejects graphs above the bounded node and edge limits", () => {
+  const tooManyNodes = validDefinition();
+  const template = tooManyNodes.nodes[0]!;
+  while (tooManyNodes.nodes.length <= 100) tooManyNodes.nodes.push({ ...template, id: randomUUID(), position: { x: tooManyNodes.nodes.length * 10, y: 400 } });
+  assert.ok(validateAutomationWorkflowDefinition(tooManyNodes).some((issue) => issue.code === "too_many_nodes"));
+
+  const tooManyEdges = validDefinition();
+  while (tooManyEdges.edges.length <= 200) tooManyEdges.edges.push({ ...tooManyEdges.edges[0]!, id: randomUUID() });
+  assert.ok(validateAutomationWorkflowDefinition(tooManyEdges).some((issue) => issue.code === "too_many_nodes"));
+});
+
 test("rejects multiple event triggers in a workflow", () => {
   const definition = validDefinition();
   definition.nodes.push({ id: randomUUID(), type: "trigger.event", position: { x: 0, y: 300 }, config: { eventType: "contact.created" } });

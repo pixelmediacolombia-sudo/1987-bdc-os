@@ -218,7 +218,34 @@ test("automation engine executes saved graph, deduplicates runs and scopes worke
       const state = await client.query<{ status: string; lock_token: string | null }>("SELECT status,lock_token::text FROM public.automation_message_deliveries WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantIds[0],queuedDelivery.claim!.id]);
       assert.equal(retried.rowCount, 0, "an expired provider call must not be resent automatically");
       assert.deepEqual(state.rows[0], { status: "uncertain", lock_token: null });
+      await client.query("UPDATE public.automation_message_deliveries SET updated_at=now()-interval '2 minutes' WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantIds[0],queuedDelivery.claim!.id]);
+      await client.query(
+        `INSERT INTO public.automation_message_deliveries (tenant_id,run_id,node_id,conversation_id,contact_id,channel,body,status,reference_key)
+         SELECT $1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,'messenger','Mensaje sintético de límite','sent','rate-sent:'||n FROM generate_series(1,19) n`,
+        [tenantIds[0],stageRunIds[0],stageActionId,conversationId,contactId],
+      );
+      await client.query(
+        `INSERT INTO public.automation_message_deliveries (tenant_id,run_id,node_id,conversation_id,contact_id,channel,body,reference_key)
+         SELECT $1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,'messenger','Mensaje sintético pendiente','rate-pending:'||n FROM generate_series(1,3) n`,
+        [tenantIds[0],stageRunIds[0],stageActionId,conversationId,contactId],
+      );
     });
+    const rateLimitedClaims = await Promise.all([1, 2].map(() => withTenant(runtimePool, tenantIds[0]!, async (client) =>
+      (await client.query("SELECT id FROM public.claim_automation_message_deliveries($1::uuid,10,30)", [tenantIds[0]])).rowCount ?? 0,
+    )));
+    assert.equal(rateLimitedClaims.reduce((sum, count) => sum + count, 0), 1, "concurrent claims must reserve only the single remaining per-tenant message slot");
+    await withTenant(runtimePool, tenantIds[0]!, async (client) => {
+      await client.query("UPDATE public.automation_message_deliveries SET status='failed',updated_at=now()-interval '2 minutes' WHERE tenant_id=$1::uuid AND reference_key LIKE 'rate-%'", [tenantIds[0]]);
+      await client.query(
+        `INSERT INTO public.automation_message_deliveries (tenant_id,run_id,node_id,conversation_id,contact_id,channel,body,reference_key)
+         SELECT $1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,'messenger','Mensaje de estrés local','stress-pending:'||n FROM generate_series(1,25) n`,
+        [tenantIds[0],stageRunIds[0],stageActionId,conversationId,contactId],
+      );
+    });
+    const stressClaims = await Promise.all(Array.from({ length: 40 }, () => withTenant(runtimePool, tenantIds[0]!, async (client) =>
+      (await client.query("SELECT id FROM public.claim_automation_message_deliveries($1::uuid,10,30)", [tenantIds[0]])).rowCount ?? 0,
+    )));
+    assert.equal(stressClaims.reduce((sum, count) => sum + count, 0), 20, "40 concurrent claim requests must reserve no more than the configured 20 messages per minute");
 
     const tenantBView = await withTenant(runtimePool, tenantIds[1]!, async (client) => (await client.query("SELECT id FROM public.automation_runs WHERE tenant_id=$1::uuid", [tenantIds[0]])).rowCount);
     assert.equal(tenantBView, 0);

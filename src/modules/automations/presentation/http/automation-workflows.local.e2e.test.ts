@@ -570,11 +570,11 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
               AND s.node_id=$4::uuid AND s.status='succeeded'`,
           [tenantIds[0], created.workflow.id, contactId, fieldActionId],
         )).rows[0];
-        if (fieldResults?.total && fieldResults.changed === 1) break;
+        if (fieldResults?.total >= 2 && fieldResults.changed === 1) break;
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
     } finally { await fieldWorker.stop(); }
-    assert.deepEqual(fieldResults, { total: 1, changed: 1 });
+    assert.deepEqual(fieldResults, { total: 2, changed: 1 });
     const replayEventId = randomUUID();
     await fixture.query("BEGIN"); await fixture.query("SET LOCAL ROLE bdc"); await fixture.query("SELECT set_config('app.tenant_id',$1,true)", [tenantIds[0]]);
     await fixture.query(
@@ -594,12 +594,12 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
               AND s.node_id=$4::uuid AND s.status='succeeded'`,
           [tenantIds[0], created.workflow.id, contactId, fieldActionId],
         )).rows[0];
-        if (fieldResults?.total === 2) break;
+        if (fieldResults?.total === 3 && fieldResults.changed === 1) break;
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
     } finally { await replayWorker.stop(); }
     const fieldRunDiagnostics = await fixture.query("SELECT e.id::text AS event_id,e.origin,e.created_at,r.id::text AS run_id,r.status,s.output_snapshot AS step_output FROM public.automation_event_outbox e LEFT JOIN public.automation_runs r ON r.tenant_id=e.tenant_id AND r.event_id=e.id AND r.workflow_id=$2::uuid LEFT JOIN public.automation_run_steps s ON s.tenant_id=r.tenant_id AND s.run_id=r.id AND s.node_id=$4::uuid WHERE e.tenant_id=$1::uuid AND e.entity_id=$3::uuid AND e.event_type=$5 ORDER BY e.created_at,e.id",[tenantIds[0],created.workflow.id,contactId,fieldActionId,"contact.updated"]);
-    assert.deepEqual(fieldResults, { total: 2, changed: 1 }, JSON.stringify(fieldRunDiagnostics.rows));
+    assert.deepEqual(fieldResults, { total: 3, changed: 1 }, JSON.stringify(fieldRunDiagnostics.rows));
     const updatedField = await fixture.query<{ preferred_language: string }>("SELECT preferred_language FROM public.contacts WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantIds[0], contactId]);
     assert.equal(updatedField.rows[0]?.preferred_language, "es");
     const fieldAudit = await fixture.query<{ total: number }>("SELECT COUNT(*)::int AS total FROM public.admin_audit_events WHERE target_tenant_id=$1::uuid AND entity_id::text=$2::text AND action='contact.field_updated_by_automation'", [tenantIds[0], contactId]);
@@ -899,6 +899,11 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
       verifyUnchanged: async () => assert.deepEqual((await foreignContact()).rows[0], { display_name: "CRM-05 foreign contact", tags: [] }),
     });
     await assertForeignEntityActionRejected({
+      name: "Foreign contact task guard", eventType: "contact.created", entityType: "contact", entityId: foreignContactId,
+      payload: { source: "manual" }, actionType: "task.create", config: { title: "Unauthorized task", description: "Must not be created cross-dealer", assignedUserId: null, dueInHours: 24 },
+      verifyUnchanged: async () => assert.equal((await fixture.query<{ total: number }>("SELECT COUNT(*)::int AS total FROM public.crm_tasks WHERE tenant_id=$1::uuid AND source_entity_type='contact' AND source_entity_id=$2::uuid", [tenantIds[0], foreignContactId])).rows[0]?.total, 0),
+    });
+    await assertForeignEntityActionRejected({
       name: "Foreign opportunity stage guard", eventType: "opportunity.stage_changed", entityType: "opportunity", entityId: foreignOpportunityId,
       payload: { previousStage: "new", stage: "working" }, actionType: "opportunity.update_stage", config: { stage: "won" },
       verifyUnchanged: async () => assert.equal((await fixture.query<{ stage: string }>("SELECT stage FROM public.opportunities WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantIds[1], foreignOpportunityId])).rows[0]?.stage, "new"),
@@ -1067,6 +1072,15 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
       { id: randomUUID(), source: taskTriggerId, sourcePort: "next", target: taskActionId, targetPort: "in" },
       { id: randomUUID(), source: taskActionId, sourcePort: "next", target: taskEndId, targetPort: "in" },
     ] };
+    const foreignAssigneeTaskDefinition = { ...taskDefinition, nodes: taskDefinition.nodes.map((node) => node.id === taskActionId ? { ...node, config: { ...node.config, assignedUserId: userIds[1] } } : node) };
+    const saveForeignAssigneeTask = await request(port, tokens[0]!, "/auth/automation/workflows/" + created.workflow.id + "/draft?dealerId=" + tenantIds[0], {
+      method: "PUT", body: JSON.stringify({ dealerId: tenantIds[0], name: foreignAssigneeTaskDefinition.name, definition: foreignAssigneeTaskDefinition, expectedRevision: workflowRevision }),
+    });
+    assert.equal(saveForeignAssigneeTask.status, 200, "task draft is saved before member validation"); workflowRevision += 1;
+    const publishForeignAssigneeTask = await request(port, tokens[0]!, "/auth/automation/workflows/" + created.workflow.id + "/publish", {
+      method: "POST", body: JSON.stringify({ dealerId: tenantIds[0], expectedRevision: workflowRevision }),
+    });
+    assert.equal(publishForeignAssigneeTask.status, 400, "task.create cannot assign a user from another dealer");
     const saveTaskDraft = await request(port, tokens[0]!, "/auth/automation/workflows/" + created.workflow.id + "/draft?dealerId=" + tenantIds[0], {
       method: "PUT", body: JSON.stringify({ dealerId: tenantIds[0], name: taskDefinition.name, definition: taskDefinition, expectedRevision: workflowRevision }),
     });
@@ -1074,7 +1088,7 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
     const publishTask = await request(port, tokens[0]!, "/auth/automation/workflows/" + created.workflow.id + "/publish", {
       method: "POST", body: JSON.stringify({ dealerId: tenantIds[0], expectedRevision: workflowRevision }),
     });
-    assert.equal(publishTask.status, 200, "task.create is a publishable CRM action");
+    assert.equal(publishTask.status, 200, "task.create is a publishable CRM action after valid dealer assignment");
     await fixture.query("BEGIN"); await fixture.query("SET LOCAL ROLE bdc"); await fixture.query("SELECT set_config('app.tenant_id',$1,true)", [tenantIds[0]]);
     await fixture.query(
       "INSERT INTO public.automation_event_outbox (id,tenant_id,event_type,origin,actor_type,actor_id,entity_type,entity_id,payload) VALUES ($1::uuid,$2::uuid,'contact.created','crm','user','crm05f-task-e2e','contact',$3::uuid,'{\"source\":\"manual\"}'::jsonb)",
@@ -1123,9 +1137,14 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
       {id:randomUUID(),source:notificationTriggerId,sourcePort:"next",target:notificationActionId,targetPort:"in"},
       {id:randomUUID(),source:notificationActionId,sourcePort:"next",target:notificationEndId,targetPort:"in"},
     ]};
-    const saveNotificationDraft=await request(port,tokens[0]!,"/auth/automation/workflows/"+notificationWorkflowId+"/draft?dealerId="+tenantIds[0],{method:"PUT",body:JSON.stringify({dealerId:tenantIds[0],name:notificationDefinition.name,definition:notificationDefinition,expectedRevision:1})});
+    const foreignRecipientDefinition={...notificationDefinition,nodes:notificationDefinition.nodes.map((node)=>node.id===notificationActionId?{...node,config:{...node.config,recipientUserId:userIds[1]}}:node)};
+    const saveForeignRecipientDraft=await request(port,tokens[0]! ,"/auth/automation/workflows/"+notificationWorkflowId+"/draft?dealerId="+tenantIds[0],{method:"PUT",body:JSON.stringify({dealerId:tenantIds[0],name:foreignRecipientDefinition.name,definition:foreignRecipientDefinition,expectedRevision:1})});
+    assert.equal(saveForeignRecipientDraft.status,200,"a draft can be edited before publish-time membership validation");
+    const publishForeignRecipient=await request(port,tokens[0]! ,"/auth/automation/workflows/"+notificationWorkflowId+"/publish",{method:"POST",body:JSON.stringify({dealerId:tenantIds[0],expectedRevision:2})});
+    assert.equal(publishForeignRecipient.status,400,"notification.create cannot target a user from another dealer");
+    const saveNotificationDraft=await request(port,tokens[0]! ,"/auth/automation/workflows/"+notificationWorkflowId+"/draft?dealerId="+tenantIds[0],{method:"PUT",body:JSON.stringify({dealerId:tenantIds[0],name:notificationDefinition.name,definition:notificationDefinition,expectedRevision:2})});
     assert.equal(saveNotificationDraft.status,200,"notification.create draft validates and saves");
-    const publishNotification=await request(port,tokens[0]!,"/auth/automation/workflows/"+notificationWorkflowId+"/publish",{method:"POST",body:JSON.stringify({dealerId:tenantIds[0],expectedRevision:2})});
+    const publishNotification=await request(port,tokens[0]!,"/auth/automation/workflows/"+notificationWorkflowId+"/publish",{method:"POST",body:JSON.stringify({dealerId:tenantIds[0],expectedRevision:3})});
     assert.equal(publishNotification.status,200,"notification.create is publishable");
     await fixture.query("BEGIN"); await fixture.query("SET LOCAL ROLE bdc"); await fixture.query("SELECT set_config('app.tenant_id',$1,true)",[tenantIds[0]]);
     await fixture.query("INSERT INTO public.automation_event_outbox (id,tenant_id,event_type,origin,actor_type,actor_id,entity_type,entity_id,payload) VALUES ($1::uuid,$2::uuid,'contact.created','crm','user','crm05h-notification-e2e','contact',$3::uuid,'{\"source\":\"manual\"}'::jsonb)",[notificationEventId,tenantIds[0],contactId]);

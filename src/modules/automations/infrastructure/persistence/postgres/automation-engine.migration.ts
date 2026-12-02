@@ -68,18 +68,21 @@ CREATE POLICY automation_message_deliveries_isolation ON public.automation_messa
 
 CREATE OR REPLACE FUNCTION public.claim_automation_message_deliveries(p_tenant_id UUID,p_limit INTEGER,p_lease_seconds INTEGER)
 RETURNS SETOF public.automation_message_deliveries LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
-DECLARE v_limit INTEGER := LEAST(GREATEST(COALESCE(p_limit,1),1),10); v_lease INTEGER := LEAST(GREATEST(COALESCE(p_lease_seconds,120),30),900);
+DECLARE v_limit INTEGER := LEAST(GREATEST(COALESCE(p_limit,1),1),10); v_lease INTEGER := LEAST(GREATEST(COALESCE(p_lease_seconds,120),30),900); v_remaining INTEGER;
 BEGIN
   IF p_tenant_id IS DISTINCT FROM NULLIF(current_setting('app.tenant_id',true),'')::uuid THEN RAISE EXCEPTION 'tenant scope mismatch' USING ERRCODE='42501'; END IF;
+  -- Serialize claims per tenant so concurrent workers cannot reserve the same remaining provider capacity.
+  PERFORM pg_advisory_xact_lock(hashtextextended(p_tenant_id::text,0));
   UPDATE public.automation_message_deliveries SET status='uncertain',lock_token=NULL,locked_at=NULL,
     last_error=COALESCE(last_error,'El lease venció durante una llamada al proveedor; requiere reconciliación.'),updated_at=now()
    WHERE tenant_id=p_tenant_id AND status='processing' AND locked_at < now()-make_interval(secs=>v_lease);
-  IF (SELECT count(*) FROM public.automation_message_deliveries WHERE tenant_id=p_tenant_id AND status='sent' AND updated_at>=now()-interval '1 minute') >= 20 THEN
-    RETURN;
-  END IF;
+  SELECT GREATEST(0,20-COUNT(*))::integer INTO v_remaining
+    FROM public.automation_message_deliveries
+   WHERE tenant_id=p_tenant_id AND status IN ('sent','processing','uncertain') AND updated_at>=now()-interval '1 minute';
+  IF v_remaining=0 THEN RETURN; END IF;
   RETURN QUERY WITH candidates AS (
     SELECT id FROM public.automation_message_deliveries WHERE tenant_id=p_tenant_id AND status='pending' AND available_at<=now() AND attempts<5
-     ORDER BY available_at,created_at,id FOR UPDATE SKIP LOCKED LIMIT v_limit
+     ORDER BY available_at,created_at,id FOR UPDATE SKIP LOCKED LIMIT LEAST(v_limit,v_remaining)
   ) UPDATE public.automation_message_deliveries d SET status='processing',attempts=d.attempts+1,locked_at=now(),lock_token=gen_random_uuid(),updated_at=now()
       FROM candidates c WHERE d.tenant_id=p_tenant_id AND d.id=c.id RETURNING d.*;
 END;
