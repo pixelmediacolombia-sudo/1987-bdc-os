@@ -31,11 +31,38 @@ CREATE TABLE IF NOT EXISTS public.appointments (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   CHECK (ends_at > starts_at)
 );
-CREATE INDEX IF NOT EXISTS appointments_tenant_start_idx ON public.appointments (tenant_id, starts_at, id);
-CREATE INDEX IF NOT EXISTS appointments_tenant_assignee_start_idx ON public.appointments (tenant_id, assigned_user_id, starts_at) WHERE status IN ('scheduled','confirmed');
+CREATE INDEX IF NOT EXISTS appointments_schedule_tenant_start_idx ON public.appointments (tenant_id, starts_at, id);
+CREATE INDEX IF NOT EXISTS appointments_schedule_tenant_assignee_start_idx ON public.appointments (tenant_id, assigned_user_id, starts_at) WHERE status IN ('scheduled','confirmed');
 `;
 
 export async function ensureAppointmentsTables(pool: Pool): Promise<void> {
-  await pool.query(APPOINTMENTS_SQL);
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const schema = await client.query<{ legacy_shape: boolean }>(`
+      SELECT
+        EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='appointments' AND column_name='appointment_time')
+          AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='appointments' AND column_name='ghl_calendar_id')
+          AND NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='appointments' AND column_name='starts_at') AS legacy_shape
+    `);
+
+    if (schema.rows[0]?.legacy_shape) {
+      const archive = await client.query<{ exists: boolean }>("SELECT to_regclass('public.appointments_legacy') IS NOT NULL AS exists");
+      if (archive.rows[0]?.exists) {
+        throw new Error("Legacy public.appointments detected, but public.appointments_legacy already exists; refusing to replace either table.");
+      }
+      await client.query("ALTER TABLE public.appointments RENAME TO appointments_legacy");
+      console.info("[Appointments] preserved the incompatible legacy table as public.appointments_legacy");
+    }
+
+    await client.query(APPOINTMENTS_SQL);
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
 }
+
 
