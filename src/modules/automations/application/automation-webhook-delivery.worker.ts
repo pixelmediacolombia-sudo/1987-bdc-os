@@ -88,6 +88,7 @@ export class AutomationWebhookDeliveryWorker {
     try {
       const registration = await fetch(new URL("/configure", target.origin), {
         method: "POST",
+        redirect: "manual",
         headers: { "content-type": "application/json", "x-bdc-config-secret": this.adminSecret },
         body: JSON.stringify({ tenantId: delivery.tenant_id, signingSecret: dealerSecret }),
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
@@ -97,6 +98,7 @@ export class AutomationWebhookDeliveryWorker {
       const signature = automationWebhookSignature(body, dealerSecret);
       const response = await fetch(target, {
         method: "POST",
+        redirect: "manual",
         headers: {
           "content-type": "application/json",
           "x-bdc-event-id": delivery.event_id,
