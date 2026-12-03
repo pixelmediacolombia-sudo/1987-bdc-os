@@ -5,6 +5,7 @@ import type { DealerInvitationMailer } from "@/features/identity/infrastructure/
 import type { MetaCapiTenantConfig } from "@/modules/control/infrastructure/meta-capi.config";
 import type { ConversationReplySender } from "@/features/contacts/application/conversation-reply-sender.port";
 import type { SecretCryptor } from "@/modules/security/application/secret-cryptor.port";
+import type { AutomationWorkflowGenerationPort } from "@/modules/automations/application/automation-workflow-generation.port";
 
 export type IdentityRouteOptions = {
   production: boolean;
@@ -17,6 +18,8 @@ export type IdentityRouteOptions = {
   redisPing?: () => Promise<string>;
   conversationReplySender?: ConversationReplySender;
   automationAiClassificationEnabled?: boolean;
+  automationAiWorkflowBuilderEnabled?: boolean;
+  automationWorkflowGenerator?: AutomationWorkflowGenerationPort;
   automationMessageDeliveryEnabled?: boolean;
   automationLocalMessageOutboxEnabled?: boolean;
   automationLocalWebhookDeliveryEnabled?: boolean;

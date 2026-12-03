@@ -6,6 +6,7 @@ import { AUTOMATION_WORKFLOW_SCHEMA_VERSION, validateAutomationWorkflowDefinitio
 import { automationRunStartNode } from "@/modules/automations/domain/automation-engine";
 import { AUTOMATION_EVENT_TYPES } from "@/modules/automations/domain/automation-event";
 import type { SecretCryptor } from "@/modules/security/application/secret-cryptor.port";
+import type { AutomationWorkflowGenerationPort } from "@/modules/automations/application/automation-workflow-generation.port";
 
 const LOCAL_WEBHOOK_RECEIVER_URL = "http://webhook-receiver:3031/events";
 
@@ -35,7 +36,17 @@ function serialize(row: WorkflowRow) {
 }
 
 export class AutomationWorkflowsController {
-  constructor(private readonly pool: Pool, private readonly aiClassificationEnabled = false, private readonly messageDeliveryEnabled = false, private readonly localOutboxEnabled = false, private readonly webhookCryptor?: SecretCryptor) {}
+  private readonly workflowGenerationAttempts = new Map<string, number[]>();
+
+  constructor(
+    private readonly pool: Pool,
+    private readonly aiClassificationEnabled = false,
+    private readonly messageDeliveryEnabled = false,
+    private readonly localOutboxEnabled = false,
+    private readonly webhookCryptor?: SecretCryptor,
+    private readonly aiWorkflowBuilderEnabled = false,
+    private readonly workflowGenerator?: AutomationWorkflowGenerationPort,
+  ) {}
 
   async getAutomationWorkflowFolders(request: Request, response: Response): Promise<void> {
     try {
@@ -120,14 +131,63 @@ export class AutomationWorkflowsController {
       const name = typeof body.name === "string" ? body.name.trim() : "";
       if (!await isMember(this.pool, user.id, dealerId)) { response.status(403).json({ error: "No tienes acceso a este dealer." }); return; }
       if (!name || name.length > 120) { response.status(400).json({ error: "El nombre debe tener entre 1 y 120 caracteres." }); return; }
-      const definition = { schemaVersion: AUTOMATION_WORKFLOW_SCHEMA_VERSION, name, nodes: [], edges: [] };
+      const suppliedDefinition = body.definition === undefined ? null : asRecord(body.definition);
+      if (body.definition !== undefined && !suppliedDefinition) { response.status(400).json({ error: "La definición del workflow no es válida." }); return; }
+      const definition = suppliedDefinition
+        ? { ...suppliedDefinition, name, schemaVersion: AUTOMATION_WORKFLOW_SCHEMA_VERSION }
+        : { schemaVersion: AUTOMATION_WORKFLOW_SCHEMA_VERSION, name, nodes: [], edges: [] };
+      const validationIssues = validateAutomationWorkflowDefinition(definition);
+      if (suppliedDefinition && validationIssues.length) { response.status(422).json({ error: "La definición no pasa la validación del DSL.", validationIssues }); return; }
+      if (JSON.stringify(definition).length > 256_000) { response.status(413).json({ error: "La definición supera el tamaño permitido." }); return; }
       const row = await withTenant(this.pool, dealerId, async (client) => (await client.query<WorkflowRow>(
         `INSERT INTO public.automation_workflows (tenant_id,name,draft_definition,created_by_user_id,updated_by_user_id)
          VALUES ($1::uuid,$2,$3::jsonb,$4::uuid,$4::uuid) RETURNING ${COLUMNS}`,
         [dealerId, name, JSON.stringify(definition), user.id],
       )).rows[0]);
-      response.status(201).json({ workflow: serialize(row!), validationIssues: validateAutomationWorkflowDefinition(definition) });
+      response.status(201).json({ workflow: serialize(row!), validationIssues });
     } catch { if (!response.headersSent) response.status(500).json({ error: "No pudimos crear el borrador." }); }
+  }
+
+  async generateAutomationWorkflow(request: Request, response: Response): Promise<void> {
+    try {
+      const user = await dealerUser(this.pool, request, response); if (!user) return;
+      if (!this.aiWorkflowBuilderEnabled || !this.workflowGenerator) {
+        response.status(503).json({ error: "La generación de workflows con IA no está habilitada en este entorno." }); return;
+      }
+      const body = asRecord(request.body) ?? {};
+      const dealerId = typeof body.dealerId === "string" ? body.dealerId : "";
+      const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
+      if (!await isMember(this.pool, user.id, dealerId)) { response.status(403).json({ error: "No tienes acceso a este dealer." }); return; }
+      if (body.confirmExternalProcessing !== true) {
+        response.status(400).json({ error: "Confirma el envío del prompt al proveedor IA antes de generar." }); return;
+      }
+      if (prompt.length < 12 || prompt.length > 2000) {
+        response.status(400).json({ error: "Describe el workflow con entre 12 y 2.000 caracteres." }); return;
+      }
+      const now = Date.now();
+      const key = `${dealerId}:${user.id}`;
+      const attempts = (this.workflowGenerationAttempts.get(key) ?? []).filter((timestamp) => now - timestamp < 60_000);
+      if (attempts.length >= 5) { response.status(429).json({ error: "Alcanzaste el límite local de 5 generaciones por minuto." }); return; }
+      attempts.push(now); this.workflowGenerationAttempts.set(key, attempts);
+
+      const generated = asRecord(await this.workflowGenerator.generate(prompt));
+      const clarification = typeof generated?.clarification === "string" ? generated.clarification.trim().slice(0, 400) : "";
+      if (clarification) { response.json({ clarification }); return; }
+      const definition = asRecord(generated?.definition);
+      if (!definition || !Array.isArray(definition.nodes) || !Array.isArray(definition.edges)) {
+        response.status(502).json({ error: "El proveedor no devolvió una definición de workflow válida." }); return;
+      }
+      if (definition.nodes.length > 100 || definition.edges.length > 200 || JSON.stringify(definition).length > 256_000) {
+        response.status(422).json({ error: "El workflow generado supera los límites permitidos." }); return;
+      }
+      const validationIssues = validateAutomationWorkflowDefinition(definition);
+      if (validationIssues.length) {
+        response.status(422).json({ error: "La propuesta no pasa la validación del DSL. Revisa o vuelve a generar el workflow.", validationIssues }); return;
+      }
+      response.json({ definition });
+    } catch {
+      if (!response.headersSent) response.status(502).json({ error: "No pudimos generar el workflow. Intenta simplificar el prompt y revisarlo de nuevo." });
+    }
   }
 
   async getAutomationWorkflowsByWorkflowId(request: Request, response: Response): Promise<void> {

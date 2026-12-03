@@ -2,15 +2,25 @@ import express from "express";
 import type { Pool } from "pg";
 import { AutomationWorkflowsController } from "./controllers/automation-workflows.controller";
 import type { SecretCryptor } from "@/modules/security/application/secret-cryptor.port";
+import type { AutomationWorkflowGenerationPort } from "@/modules/automations/application/automation-workflow-generation.port";
 
-export function createAutomationWorkflowsRouter(pool: Pool, aiClassificationEnabled = false, messageDeliveryEnabled = false, localOutboxEnabled = false, webhookCryptor?: SecretCryptor): express.Router {
+export function createAutomationWorkflowsRouter(
+  pool: Pool,
+  aiClassificationEnabled = false,
+  messageDeliveryEnabled = false,
+  localOutboxEnabled = false,
+  webhookCryptor?: SecretCryptor,
+  aiWorkflowBuilderEnabled = false,
+  workflowGenerator?: AutomationWorkflowGenerationPort,
+): express.Router {
   const router = express.Router();
-  const controller = new AutomationWorkflowsController(pool, aiClassificationEnabled, messageDeliveryEnabled, localOutboxEnabled, webhookCryptor);
+  const controller = new AutomationWorkflowsController(pool, aiClassificationEnabled, messageDeliveryEnabled, localOutboxEnabled, webhookCryptor, aiWorkflowBuilderEnabled, workflowGenerator);
   router.get("/automation/workflow-folders", controller.getAutomationWorkflowFolders.bind(controller));
   router.post("/automation/workflow-folders", controller.createAutomationWorkflowFolder.bind(controller));
   router.get("/automation/workflows", controller.getAutomationWorkflows.bind(controller));
 
   router.post("/automation/workflows", controller.createAutomationWorkflows.bind(controller));
+  router.post("/automation/workflows/generate", controller.generateAutomationWorkflow.bind(controller));
 
   router.get("/automation/workflows/:workflowId", controller.getAutomationWorkflowsByWorkflowId.bind(controller));
 

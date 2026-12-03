@@ -37,6 +37,7 @@ export type AppConfig = {
   automationEngineEnabled: boolean;
   automationEnginePollMs: number;
   automationMessageDeliveryEnabled: boolean;
+  automationAiWorkflowBuilderEnabled: boolean;
   automationLocalMessageOutboxEnabled: boolean;
   automationLocalWebhookDeliveryEnabled: boolean;
   automationLocalWebhookReceiverUrl?: string;
@@ -80,6 +81,9 @@ export function loadAppConfig(): AppConfig {
   if (conversationalAiEnabled && !conversationalModelApiKey) throw new Error("CONVERSATIONAL_MODEL_API_KEY is required when CONVERSATIONAL_AI_ENABLED=true");
   const automationAiClassificationEnabled = booleanEnv("AUTOMATION_AI_CLASSIFICATION_ENABLED", false);
   if (automationAiClassificationEnabled && !conversationalModelApiKey) throw new Error("CONVERSATIONAL_MODEL_API_KEY is required when AUTOMATION_AI_CLASSIFICATION_ENABLED=true");
+  const automationAiWorkflowBuilderEnabled = booleanEnv("AUTOMATION_AI_WORKFLOW_BUILDER_ENABLED", false);
+  if (automationAiWorkflowBuilderEnabled && nodeEnv === "production") throw new Error("AUTOMATION_AI_WORKFLOW_BUILDER_ENABLED is available only outside production during the local build phase");
+  if (automationAiWorkflowBuilderEnabled && !conversationalModelApiKey) throw new Error("CONVERSATIONAL_MODEL_API_KEY is required when AUTOMATION_AI_WORKFLOW_BUILDER_ENABLED=true");
   const automationMessageDeliveryEnabled = booleanEnv("AUTOMATION_MESSAGE_DELIVERY_ENABLED", false);
   const automationLocalMessageOutboxEnabled = booleanEnv("AUTOMATION_LOCAL_MESSAGE_OUTBOX_ENABLED", false);
   if (automationLocalMessageOutboxEnabled && nodeEnv === "production") throw new Error("AUTOMATION_LOCAL_MESSAGE_OUTBOX_ENABLED is available only outside production");
@@ -156,6 +160,7 @@ export function loadAppConfig(): AppConfig {
     automationEngineEnabled: booleanEnv("AUTOMATION_ENGINE_ENABLED", false),
     automationEnginePollMs: positiveNumberEnv("AUTOMATION_ENGINE_POLL_MS", 1000),
     automationMessageDeliveryEnabled,
+    automationAiWorkflowBuilderEnabled,
     automationLocalMessageOutboxEnabled,
     automationLocalWebhookDeliveryEnabled,
     crmLocalInboundWebhookEnabled,

@@ -27,7 +27,15 @@ export function createIdentityRouter(pool: Pool, options: IdentityRouteOptions):
   router.use(createTasksRouter(pool));
   router.use(createNotificationsRouter(pool));
   router.use(createCrmInboundWebhookSettingsRouter(pool, options.crmLocalInboundWebhookEnabled ?? false));
-  router.use(createAutomationWorkflowsRouter(pool, options.automationAiClassificationEnabled ?? false, options.automationMessageDeliveryEnabled ?? false, options.automationLocalWebhookDeliveryEnabled ?? false, options.automationWebhookCryptor));
+  router.use(createAutomationWorkflowsRouter(
+    pool,
+    options.automationAiClassificationEnabled ?? false,
+    options.automationMessageDeliveryEnabled ?? false,
+    options.automationLocalWebhookDeliveryEnabled ?? false,
+    options.automationWebhookCryptor,
+    options.automationAiWorkflowBuilderEnabled ?? false,
+    options.automationWorkflowGenerator,
+  ));
   return router;
 }
 

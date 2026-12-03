@@ -202,6 +202,15 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
   const automationMessageDeliveryProvider = config.automationLocalMessageOutboxEnabled
     ? new LocalAutomationMessageOutboxProvider()
     : metaOutboundProvider;
+  const automationAiModel = config.automationAiClassificationEnabled || config.automationAiWorkflowBuilderEnabled
+    ? new OpenAICompatibleConversationalModel(
+        config.conversationalModelBaseUrl,
+        config.conversationalModelApiKey!,
+        config.conversationalExtractionModel,
+        config.conversationalDraftingModel,
+        config.conversationalModelTimeoutMs,
+      )
+    : undefined;
   const app = createHttpApp({
     policyDiagnosticController,
     redisDiagnosticController,
@@ -229,6 +238,8 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
         }),
       },
       automationAiClassificationEnabled: config.automationAiClassificationEnabled,
+      automationAiWorkflowBuilderEnabled: config.automationAiWorkflowBuilderEnabled,
+      automationWorkflowGenerator: automationAiModel ? { generate: (prompt) => automationAiModel.generateAutomationWorkflow(prompt) } : undefined,
       automationMessageDeliveryEnabled,
       automationLocalMessageOutboxEnabled: config.automationLocalMessageOutboxEnabled,
       automationLocalWebhookDeliveryEnabled: config.automationLocalWebhookDeliveryEnabled,
@@ -239,21 +250,12 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
     metaWebhook: { controller: metaWebhookController, appSecret: config.metaAppSecret },
     metaOAuth: metaOAuthController,
   });
-  const automationClassificationModel = config.automationAiClassificationEnabled
-    ? new OpenAICompatibleConversationalModel(
-        config.conversationalModelBaseUrl,
-        config.conversationalModelApiKey!,
-        config.conversationalExtractionModel,
-        config.conversationalDraftingModel,
-        config.conversationalModelTimeoutMs,
-      )
-    : undefined;
   const automationEngine = config.automationEngineEnabled
     ? new AutomationEngineWorker(
         pool,
         config.automationEnginePollMs,
-        automationClassificationModel?.classifyIntent
-          ? async (input) => (await automationClassificationModel.classifyIntent!(input)).value
+        automationAiModel?.classifyIntent
+          ? async (input) => (await automationAiModel.classifyIntent!(input)).value
           : undefined,
         automationMessageDeliveryEnabled,
         config.automationLocalWebhookDeliveryEnabled,
