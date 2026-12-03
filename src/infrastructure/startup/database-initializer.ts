@@ -24,6 +24,7 @@ import { ensureAutomationWorkflows } from "@/modules/automations/infrastructure/
 import { ensureAutomationEngine } from "@/modules/automations/infrastructure/persistence/postgres/automation-engine.migration";
 import { ensureAutomationWebhookDeliveries } from "@/modules/automations/infrastructure/persistence/postgres/automation-webhook-deliveries.migration";
 import { ensureCrmInboundWebhookTables } from "@/modules/webhooks/infrastructure/persistence/postgres/crm-inbound-webhooks.migration";
+import { ensureConversationAgents } from "@/modules/conversation-agents/infrastructure/persistence/postgres/conversation-agents.migration";
 
 export async function initializeDatabase(pool: Pool, runtimeRole = "bdc"): Promise<void> {
   await ensureWebhookTables(pool);
@@ -40,6 +41,7 @@ export async function initializeDatabase(pool: Pool, runtimeRole = "bdc"): Promi
   await ensureAutomationEngine(pool, runtimeRole);
   await ensureAutomationWebhookDeliveries(pool, runtimeRole);
   await ensureCrmInboundWebhookTables(pool);
+  await ensureConversationAgents(pool, runtimeRole);
   const localAdminCreated = await bootstrapLocalAdmin(pool);
   if (localAdminCreated) console.info("[Identity] local platform admin bootstrapped");
   await ensureTenantFeatureFlags(pool);

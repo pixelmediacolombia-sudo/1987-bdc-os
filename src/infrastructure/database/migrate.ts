@@ -21,6 +21,7 @@ import { ensureAutomationWorkflows } from "@/modules/automations/infrastructure/
 import { ensureAutomationEngine } from "@/modules/automations/infrastructure/persistence/postgres/automation-engine.migration";
 import { ensureAutomationWebhookDeliveries } from "@/modules/automations/infrastructure/persistence/postgres/automation-webhook-deliveries.migration";
 import { ensureCrmInboundWebhookTables } from "@/modules/webhooks/infrastructure/persistence/postgres/crm-inbound-webhooks.migration";
+import { ensureConversationAgents } from "@/modules/conversation-agents/infrastructure/persistence/postgres/conversation-agents.migration";
 
 async function main(): Promise<void> {
   const config = loadAppConfig();
@@ -39,6 +40,7 @@ async function main(): Promise<void> {
     await ensureAutomationEngine(pool);
     await ensureAutomationWebhookDeliveries(pool);
     await ensureCrmInboundWebhookTables(pool);
+    await ensureConversationAgents(pool);
     await ensureTenantFeatureFlags(pool);
     await ensureMemoryTables(pool);
     await ensureDecisionLogsTable(pool);

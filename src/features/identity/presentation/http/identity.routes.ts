@@ -12,6 +12,7 @@ import { createTasksRouter } from "@/features/tasks/presentation/http/tasks.rout
 import { createNotificationsRouter } from "@/features/notifications/presentation/http/notifications.routes";
 import { createAutomationWorkflowsRouter } from "@/modules/automations/presentation/http/automation-workflows.routes";
 import { createCrmInboundWebhookSettingsRouter } from "@/modules/webhooks/presentation/http/crm-inbound-webhook.routes";
+import { createConversationAgentsRouter } from "@/modules/conversation-agents/presentation/http/conversation-agents.routes";
 import type { IdentityRouteOptions } from "./routes/route-helpers";
 
 export function createIdentityRouter(pool: Pool, options: IdentityRouteOptions): express.Router {
@@ -27,6 +28,7 @@ export function createIdentityRouter(pool: Pool, options: IdentityRouteOptions):
   router.use(createTasksRouter(pool));
   router.use(createNotificationsRouter(pool));
   router.use(createCrmInboundWebhookSettingsRouter(pool, options.crmLocalInboundWebhookEnabled ?? false));
+  router.use(createConversationAgentsRouter(pool, options.conversationAgentsEnabled ?? false, options.conversationAgentModels ?? [], options.conversationAgentDraftGenerator));
   router.use(createAutomationWorkflowsRouter(
     pool,
     options.automationAiClassificationEnabled ?? false,

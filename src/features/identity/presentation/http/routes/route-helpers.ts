@@ -25,6 +25,9 @@ export type IdentityRouteOptions = {
   automationLocalWebhookDeliveryEnabled?: boolean;
   automationWebhookCryptor?: SecretCryptor;
   crmLocalInboundWebhookEnabled?: boolean;
+  conversationAgentsEnabled?: boolean;
+  conversationAgentModels?: string[];
+  conversationAgentDraftGenerator?: (model: string, input: import("@/modules/conversation-agents/presentation/http/conversation-agents.routes").ConversationAgentDraftInput) => Promise<string>;
 };
 
 const SESSION_COOKIE = "bdc_os_session";

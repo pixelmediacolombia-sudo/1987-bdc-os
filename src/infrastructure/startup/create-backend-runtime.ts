@@ -49,6 +49,7 @@ import { AutomationEngineWorker } from "@/modules/automations/application/automa
 import { AutomationMessageDeliveryWorker } from "@/modules/automations/application/automation-message-delivery.worker";
 import { LocalAutomationMessageOutboxProvider } from "@/modules/automations/infrastructure/local-automation-message-outbox.provider";
 import { AutomationWebhookDeliveryWorker } from "@/modules/automations/application/automation-webhook-delivery.worker";
+import { ConversationAgentOpenAiAdapter } from "@/modules/conversation-agents/infrastructure/conversation-agent-openai.adapter";
 
 export async function createBackendRuntime(config: AppConfig, pool: Pool, redis: IoredisClient): Promise<{
   app: ReturnType<typeof createHttpApp>;
@@ -211,6 +212,9 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
         config.conversationalModelTimeoutMs,
       )
     : undefined;
+  const conversationAgentAdapter = config.conversationalModelApiKey
+    ? new ConversationAgentOpenAiAdapter(config.conversationalModelBaseUrl, config.conversationalModelApiKey, config.conversationalModelTimeoutMs)
+    : undefined;
   const app = createHttpApp({
     policyDiagnosticController,
     redisDiagnosticController,
@@ -245,6 +249,9 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
       automationLocalWebhookDeliveryEnabled: config.automationLocalWebhookDeliveryEnabled,
       automationWebhookCryptor: cryptor,
       crmLocalInboundWebhookEnabled: config.crmLocalInboundWebhookEnabled,
+      conversationAgentsEnabled: config.conversationAgentsEnabled,
+      conversationAgentModels: config.conversationAgentModels,
+      conversationAgentDraftGenerator: conversationAgentAdapter?.generate.bind(conversationAgentAdapter),
     }),
     crmInboundWebhook: { pool, enabled: config.crmLocalInboundWebhookEnabled },
     metaWebhook: { controller: metaWebhookController, appSecret: config.metaAppSecret },

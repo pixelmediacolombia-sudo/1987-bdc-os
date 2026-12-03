@@ -43,6 +43,8 @@ export type AppConfig = {
   automationLocalWebhookReceiverUrl?: string;
   automationLocalWebhookSecret?: string;
   crmLocalInboundWebhookEnabled: boolean;
+  conversationAgentsEnabled: boolean;
+  conversationAgentModels: string[];
   automationAiClassificationEnabled: boolean;
   whisperCliPath?: string;
   whisperModelPath?: string;
@@ -99,6 +101,11 @@ export function loadAppConfig(): AppConfig {
     if (Buffer.byteLength(automationLocalWebhookSecret, "utf8") < 32) throw new Error("AUTOMATION_LOCAL_WEBHOOK_SECRET must contain at least 32 UTF-8 bytes");
   }
   const crmLocalInboundWebhookEnabled = booleanEnv("CRM_LOCAL_INBOUND_WEBHOOK_ENABLED", false);
+  const conversationAgentsEnabled = booleanEnv('CONVERSATION_AGENTS_ENABLED', false);
+  if (conversationAgentsEnabled && nodeEnv === 'production') throw new Error('CONVERSATION_AGENTS_ENABLED is available only outside production during the local build phase');
+  if (conversationAgentsEnabled && !conversationalModelApiKey) throw new Error('CONVERSATIONAL_MODEL_API_KEY is required when CONVERSATION_AGENTS_ENABLED=true');
+  const conversationAgentModels = (process.env.OPENAI_CONVERSATION_AGENT_MODELS ?? process.env.CONVERSATIONAL_DRAFTING_MODEL ?? 'gpt-6-luna').split(',').map((value) => value.trim()).filter(Boolean);
+  if (!conversationAgentModels.length || conversationAgentModels.some((model) => !/^gpt-[a-z0-9.-]+$/i.test(model))) throw new Error('OPENAI_CONVERSATION_AGENT_MODELS must contain allowed OpenAI GPT model IDs');
   if (crmLocalInboundWebhookEnabled && nodeEnv === "production") throw new Error("CRM_LOCAL_INBOUND_WEBHOOK_ENABLED is available only outside production");
 
   if (Buffer.byteLength(encryptionSecret, "utf8") < 32) {
@@ -164,6 +171,8 @@ export function loadAppConfig(): AppConfig {
     automationLocalMessageOutboxEnabled,
     automationLocalWebhookDeliveryEnabled,
     crmLocalInboundWebhookEnabled,
+    conversationAgentsEnabled,
+    conversationAgentModels,
     ...(automationLocalWebhookReceiverUrl ? { automationLocalWebhookReceiverUrl } : {}),
     ...(automationLocalWebhookSecret ? { automationLocalWebhookSecret } : {}),
     automationAiClassificationEnabled,
