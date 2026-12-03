@@ -74,7 +74,10 @@ export class OpenAICompatibleConversationalModel implements ConversationalModelP
     return { value: { matched: parsed.matched, confidence: parsed.confidence }, ...(response.usage ? { usage: response.usage } : {}) };
   }
 
-  async generateAutomationWorkflow(prompt: string): Promise<unknown> {
+  async generateAutomationWorkflow(prompt: string, validationFeedback?: string): Promise<unknown> {
+    const userPrompt = validationFeedback
+      ? `${prompt}\n\nThe previous draft failed backend validation. Correct these issues while preserving the requested intent:\n${validationFeedback}`
+      : prompt;
     const response = await this.complete(this.draftingModel, [
       {
         role: "system",
@@ -89,7 +92,7 @@ export class OpenAICompatibleConversationalModel implements ConversationalModelP
           "If essential details are missing, return JSON with top-level key clarification and a concise question instead of definition.",
         ].join(" "),
       },
-      { role: "user", content: prompt },
+      { role: "user", content: userPrompt },
     ], true, 2400);
     return parseObject(response.content);
   }

@@ -239,7 +239,7 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
       },
       automationAiClassificationEnabled: config.automationAiClassificationEnabled,
       automationAiWorkflowBuilderEnabled: config.automationAiWorkflowBuilderEnabled,
-      automationWorkflowGenerator: automationAiModel ? { generate: (prompt) => automationAiModel.generateAutomationWorkflow(prompt) } : undefined,
+      automationWorkflowGenerator: automationAiModel ? { generate: (prompt, validationFeedback) => automationAiModel.generateAutomationWorkflow(prompt, validationFeedback) } : undefined,
       automationMessageDeliveryEnabled,
       automationLocalMessageOutboxEnabled: config.automationLocalMessageOutboxEnabled,
       automationLocalWebhookDeliveryEnabled: config.automationLocalWebhookDeliveryEnabled,

@@ -2,13 +2,21 @@ import express, { type Request, type Response } from "express";
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { dealerUser, isMember, withTenant, UUID } from "@/features/contacts/presentation/http/contacts.route-helpers";
-import { AUTOMATION_WORKFLOW_SCHEMA_VERSION, validateAutomationWorkflowDefinition, type AutomationWorkflowDefinition } from "@/modules/automations/domain/automation-workflow";
+import { AUTOMATION_WORKFLOW_SCHEMA_VERSION, validateAutomationWorkflowDefinition, type AutomationWorkflowDefinition, type AutomationWorkflowIssue } from "@/modules/automations/domain/automation-workflow";
 import { automationRunStartNode } from "@/modules/automations/domain/automation-engine";
 import { AUTOMATION_EVENT_TYPES } from "@/modules/automations/domain/automation-event";
 import type { SecretCryptor } from "@/modules/security/application/secret-cryptor.port";
 import type { AutomationWorkflowGenerationPort } from "@/modules/automations/application/automation-workflow-generation.port";
 
 const LOCAL_WEBHOOK_RECEIVER_URL = "http://webhook-receiver:3031/events";
+
+function formatWorkflowValidationFeedback(issues: AutomationWorkflowIssue[]): string {
+  return issues.slice(0, 8).map((issue, index) => {
+    const path = issue.path ? ` (${issue.path})` : "";
+    const message = issue.message.replace(/\s+/g, " ").slice(0, 240);
+    return `${index + 1}. ${issue.code}${path}: ${message}`;
+  }).join("\n");
+}
 
 type WorkflowRow = {
   id: string; name: string; draft_definition: unknown; draft_revision: number;
@@ -170,19 +178,37 @@ export class AutomationWorkflowsController {
       if (attempts.length >= 5) { response.status(429).json({ error: "Alcanzaste el límite local de 5 generaciones por minuto." }); return; }
       attempts.push(now); this.workflowGenerationAttempts.set(key, attempts);
 
-      const generated = asRecord(await this.workflowGenerator.generate(prompt));
-      const clarification = typeof generated?.clarification === "string" ? generated.clarification.trim().slice(0, 400) : "";
+      let generated = asRecord(await this.workflowGenerator.generate(prompt));
+      let clarification = typeof generated?.clarification === "string" ? generated.clarification.trim().slice(0, 400) : "";
       if (clarification) { response.json({ clarification }); return; }
-      const definition = asRecord(generated?.definition);
+      let definition = asRecord(generated?.definition);
       if (!definition || !Array.isArray(definition.nodes) || !Array.isArray(definition.edges)) {
         response.status(502).json({ error: "El proveedor no devolvió una definición de workflow válida." }); return;
       }
       if (definition.nodes.length > 100 || definition.edges.length > 200 || JSON.stringify(definition).length > 256_000) {
         response.status(422).json({ error: "El workflow generado supera los límites permitidos." }); return;
       }
-      const validationIssues = validateAutomationWorkflowDefinition(definition);
+      let validationIssues = validateAutomationWorkflowDefinition(definition);
       if (validationIssues.length) {
-        response.status(422).json({ error: "La propuesta no pasa la validación del DSL. Revisa o vuelve a generar el workflow.", validationIssues }); return;
+        const validationFeedback = formatWorkflowValidationFeedback(validationIssues);
+        generated = asRecord(await this.workflowGenerator.generate(prompt, validationFeedback));
+        clarification = typeof generated?.clarification === "string" ? generated.clarification.trim().slice(0, 400) : "";
+        if (clarification) { response.json({ clarification }); return; }
+        definition = asRecord(generated?.definition);
+        if (!definition || !Array.isArray(definition.nodes) || !Array.isArray(definition.edges)) {
+          response.status(502).json({ error: "El proveedor no devolvió una propuesta válida después del intento de corrección." }); return;
+        }
+        if (definition.nodes.length > 100 || definition.edges.length > 200 || JSON.stringify(definition).length > 256_000) {
+          response.status(422).json({ error: "La propuesta corregida supera los límites permitidos." }); return;
+        }
+        validationIssues = validateAutomationWorkflowDefinition(definition);
+      }
+      if (validationIssues.length) {
+        const details = [...new Set(validationIssues.slice(0, 3).map((issue) => issue.message.replace(/\s+/g, " ").slice(0, 180)))];
+        response.status(422).json({
+          error: `La propuesta no pasó la validación del DSL después de un reintento. ${details.join(" ")} Ajusta la descripción e inténtalo de nuevo.`,
+          validationIssues: validationIssues.slice(0, 8),
+        }); return;
       }
       response.json({ definition });
     } catch {

@@ -1,3 +1,3 @@
 export interface AutomationWorkflowGenerationPort {
-  generate(prompt: string): Promise<unknown>;
+  generate(prompt: string, validationFeedback?: string): Promise<unknown>;
 }
