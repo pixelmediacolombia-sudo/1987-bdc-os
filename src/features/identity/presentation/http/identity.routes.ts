@@ -13,6 +13,7 @@ import { createNotificationsRouter } from "@/features/notifications/presentation
 import { createAutomationWorkflowsRouter } from "@/modules/automations/presentation/http/automation-workflows.routes";
 import { createCrmInboundWebhookSettingsRouter } from "@/modules/webhooks/presentation/http/crm-inbound-webhook.routes";
 import { createConversationAgentsRouter } from "@/modules/conversation-agents/presentation/http/conversation-agents.routes";
+import { createContactReportsRouter } from "@/features/reports/presentation/http/contact-reports.routes";
 import type { IdentityRouteOptions } from "./routes/route-helpers";
 
 export function createIdentityRouter(pool: Pool, options: IdentityRouteOptions): express.Router {
@@ -23,6 +24,7 @@ export function createIdentityRouter(pool: Pool, options: IdentityRouteOptions):
   router.use(createAdminDealerMutationRoutes(pool, options));
   router.use(createInvitationRoutes(pool, options));
   router.use(createContactsRouter(pool, options.conversationReplySender));
+  router.use(createContactReportsRouter(pool));
   router.use(createOpportunitiesRouter(pool));
   router.use(createAppointmentsRouter(pool));
   router.use(createTasksRouter(pool));

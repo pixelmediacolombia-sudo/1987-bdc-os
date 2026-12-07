@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import express from "express";
 import { Pool } from "pg";
@@ -94,6 +94,48 @@ test("local Docker opportunities persist changes and isolate two dealer sessions
       assert.deepEqual(membership.dealers.map(({ id }) => id), [tenantIds[index]]);
     }
 
+    const seededConversationId = randomUUID();
+    await client.query("INSERT INTO public.conversations (id, tenant_id, contact_id, provider_conversation_id, channel, state, assigned_user_id, last_activity) VALUES ($1, $2, $3, $4, 'messenger', 'open', $5, now())", [seededConversationId, tenantIds[0], contactIds[0], `crm06-report:${seededConversationId}`, userIds[0]]);
+    const reportDate = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Bogota" }).format(new Date());
+    const reportStart = new Date(`${reportDate}T12:00:00.000Z`);
+    reportStart.setUTCDate(reportStart.getUTCDate() - 2);
+    const reportFrom = reportStart.toISOString().slice(0, 10);
+    const reportUrl = `/auth/reports/contacts?dealerId=${tenantIds[0]}&from=${reportFrom}&to=${reportDate}`;
+    const initialReportResponse = await request(port, tokens[0]!, reportUrl);
+    assert.equal(initialReportResponse.status, 200);
+    const initialReport = await initialReportResponse.json() as { summary: { newContacts: number; previousPeriodContacts: number; withConversation: number; reachable: number }; channels: Array<{ channel: string; contacts: number }>; recentContacts: Array<{ name: string }> };
+    assert.equal(initialReport.summary.newContacts, 1);
+    assert.equal(initialReport.summary.previousPeriodContacts, 0);
+    assert.equal(initialReport.summary.withConversation, 1);
+    assert.equal(initialReport.summary.reachable, 1);
+    assert.deepEqual(initialReport.channels.map(({ channel, contacts }) => [channel, contacts]), [["messenger", 1]]);
+    const channelReportResponse = await request(port, tokens[0]!, `${reportUrl}&channel=messenger`);
+    assert.equal((await channelReportResponse.json() as { summary: { newContacts: number } }).summary.newContacts, 1);
+    const assigneeReportResponse = await request(port, tokens[0]!, `${reportUrl}&assignedUserId=${userIds[0]}`);
+    assert.equal((await assigneeReportResponse.json() as { summary: { newContacts: number } }).summary.newContacts, 1);
+    const crossDealerReportResponse = await request(port, tokens[1]!, reportUrl);
+    assert.equal(crossDealerReportResponse.status, 403);
+
+    const newContactName = `CRM-06 contacto sintético ${randomUUID().slice(0, 8)}`;
+    const newContactRef = `crm06-contact-${randomUUID()}`;
+    auditRefs.push(newContactRef);
+    const createReportContactResponse = await request(port, tokens[0]!, "/auth/contacts", {
+      method: "POST", headers: { "x-correlation-id": newContactRef },
+      body: JSON.stringify({ dealerId: tenantIds[0], displayName: newContactName, phone: `+1 555 02${String(randomInt(0, 1000000)).padStart(6, "0")}`, email: `${randomUUID()}@example.test`, preferredLanguage: "es" }),
+    });
+    assert.equal(createReportContactResponse.status, 201);
+    const updatedReportResponse = await request(port, tokens[0]!, reportUrl);
+    assert.equal(updatedReportResponse.status, 200);
+    const updatedReport = await updatedReportResponse.json() as { summary: { newContacts: number; withConversation: number; reachable: number; consentUnknown: number }; daily: Array<{ date: string; contacts: number }>; sources: Array<{ source: string; contacts: number }>; recentContacts: Array<{ name: string }> };
+    assert.equal(updatedReport.summary.newContacts, 2);
+    assert.equal(updatedReport.summary.withConversation, 1);
+    assert.equal(updatedReport.summary.reachable, 2);
+    assert.equal(updatedReport.summary.consentUnknown, 2);
+    const reportPreviousDay = new Date(`${reportDate}T12:00:00.000Z`);
+    reportPreviousDay.setUTCDate(reportPreviousDay.getUTCDate() - 1);
+    assert.deepEqual(updatedReport.daily, [{ date: reportFrom, contacts: 0 }, { date: reportPreviousDay.toISOString().slice(0, 10), contacts: 0 }, { date: reportDate, contacts: 2 }]);
+    assert.deepEqual(updatedReport.sources, [{ source: "manual", contacts: 2 }, { source: "meta", contacts: 0 }]);
+    assert.ok(updatedReport.recentContacts.some(({ name }) => name === newContactName));
     const createdIds: string[] = [];
     for (const index of [0, 1]) {
       const createResponse = await request(port, tokens[index]!, "/auth/opportunities", {
