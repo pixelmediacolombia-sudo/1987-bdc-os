@@ -81,6 +81,39 @@ test("returns a validated proposal from a simulated provider without persisting 
   assert.equal(h.writes(), 0);
 });
 
+test("repairs generated Switch node, case, edge ids and case-value ports before DSL validation", async () => {
+  const definition = {
+    schemaVersion: 1,
+    name: "Rutas por fuente",
+    nodes: [
+      { id: "trigger", type: "trigger.event", position: { x: 0, y: 0 }, config: { eventType: "contact.created" } },
+      { id: "source-switch", type: "condition.switch", position: { x: 320, y: 0 }, config: { field: "contact.source", cases: [{ id: "web", value: "web" }, { id: "meta", value: "meta" }] } },
+      { id: "web-end", type: "flow.end", position: { x: 640, y: 0 }, config: { outcome: "complete" } },
+      { id: "meta-end", type: "flow.end", position: { x: 640, y: 160 }, config: { outcome: "complete" } },
+      { id: "default-end", type: "flow.end", position: { x: 640, y: 320 }, config: { outcome: "stop" } },
+    ],
+    edges: [
+      { id: "start", source: "trigger", sourcePort: "next", target: "source-switch", targetPort: "in" },
+      { id: "web-route", source: "source-switch", sourcePort: "case:web", target: "web-end", targetPort: "in" },
+      { id: "meta-route", source: "source-switch", sourcePort: "case:meta", target: "meta-end", targetPort: "in" },
+      { id: "default-route", source: "source-switch", sourcePort: "default", target: "default-end", targetPort: "in" },
+    ],
+  };
+  const h = harness({ generated: { definition } });
+  await h.controller.generateAutomationWorkflow(h.request, h.response);
+  assert.equal(h.responseState.statusCode, 200);
+  assert.equal(h.calls(), 1);
+  assert.equal(h.writes(), 0);
+  const result = (h.responseState.body as { definition: typeof definition }).definition;
+  const switchNode = result.nodes.find((node) => node.type === "condition.switch")!;
+  assert.match(switchNode.id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+  const cases = switchNode.config.cases as Array<{ id: string; value: string }>;
+  const switchEdges = result.edges.filter((edge) => edge.source === switchNode.id);
+  assert.deepEqual(new Set(switchEdges.map((edge) => edge.sourcePort)), new Set([...cases.map((item) => `case:${item.id}`), "default"]));
+  assert.ok(result.nodes.every((node) => /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(node.id)));
+  assert.ok(result.edges.every((edge) => /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(edge.id)));
+});
+
 test("returns provider clarification without persisting a workflow", async () => {
   const h = harness({ generated: { clarification: "¿Qué evento debe iniciar el seguimiento?" } });
   await h.controller.generateAutomationWorkflow(h.request, h.response);
@@ -190,10 +223,19 @@ test("returns a safe gateway error for malformed provider output or a provider f
   assert.equal(malformed.writes(), 0);
 
   const failed = harness({ failProvider: true });
-  await failed.controller.generateAutomationWorkflow(failed.request, failed.response);
+  const logs: unknown[][] = [];
+  const originalConsoleError = console.error;
+  console.error = (...args: unknown[]) => { logs.push(args); };
+  try {
+    await failed.controller.generateAutomationWorkflow(failed.request, failed.response);
+  } finally {
+    console.error = originalConsoleError;
+  }
   assert.equal(failed.responseState.statusCode, 502);
   const message = (failed.responseState.body as { error: string }).error;
   assert.match(message, /No pudimos generar/);
   assert.doesNotMatch(message, /private simulated provider details/);
+  assert.deepEqual(logs, [["[Automations] workflow AI generation failed", { stage: "provider_initial", category: "unexpected", errorName: "Error" }]]);
+  assert.doesNotMatch(JSON.stringify(logs), /private simulated provider details|Create a simple follow-up workflow/);
   assert.equal(failed.writes(), 0);
 });

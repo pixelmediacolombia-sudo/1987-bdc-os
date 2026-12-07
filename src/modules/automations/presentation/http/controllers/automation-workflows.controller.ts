@@ -10,11 +10,70 @@ import type { AutomationWorkflowGenerationPort } from "@/modules/automations/app
 
 const LOCAL_WEBHOOK_RECEIVER_URL = "http://webhook-receiver:3031/events";
 
+function normalizeGeneratedWorkflowIdentifiers(value: Record<string, unknown>): Record<string, unknown> {
+  if (!Array.isArray(value.nodes) || !Array.isArray(value.edges)) return value;
+  const nodeIdMap = new Map<string, string>();
+  const switchCasesByNodeId = new Map<string, Map<string, string>>();
+  const seenNodeIds = new Set<string>();
+  const nodes = value.nodes.map((raw) => {
+    const node = asRecord(raw);
+    if (!node) return raw;
+    const oldId = typeof node.id === "string" ? node.id : "";
+    let id = oldId;
+    if (!UUID.test(id) || seenNodeIds.has(id)) id = randomUUID();
+    seenNodeIds.add(id);
+    if (oldId && !nodeIdMap.has(oldId)) nodeIdMap.set(oldId, id);
+    const next: Record<string, unknown> = { ...node, ...(id ? { id } : {}) };
+    if (node.type === "condition.switch") {
+      const config = asRecord(node.config);
+      if (config && Array.isArray(config.cases)) {
+        const seenCaseIds = new Set<string>();
+        const caseMap = new Map<string, string>();
+        const cases = config.cases.map((rawCase) => {
+          const item = asRecord(rawCase);
+          if (!item) return rawCase;
+          const oldCaseId = typeof item.id === "string" ? item.id : "";
+          let caseId = oldCaseId;
+          if (!UUID.test(caseId) || seenCaseIds.has(caseId)) caseId = randomUUID();
+          seenCaseIds.add(caseId);
+          if (oldCaseId) caseMap.set(oldCaseId, caseId);
+          if (typeof item.value === "string" && item.value.trim()) caseMap.set(item.value.trim().toLocaleLowerCase("en-US"), caseId);
+          return { ...item, ...(caseId ? { id: caseId } : {}) };
+        });
+        if (oldId) switchCasesByNodeId.set(oldId, caseMap);
+        next.config = { ...config, cases };
+      }
+    }
+    return next;
+  });
+  const seenEdgeIds = new Set<string>();
+  const edges = value.edges.map((raw) => {
+    const edge = asRecord(raw);
+    if (!edge) return raw;
+    let id = typeof edge.id === "string" ? edge.id : "";
+    if (!UUID.test(id) || seenEdgeIds.has(id)) id = randomUUID();
+    seenEdgeIds.add(id);
+    const oldSource = typeof edge.source === "string" ? edge.source : "";
+    const oldTarget = typeof edge.target === "string" ? edge.target : "";
+    const source = nodeIdMap.get(oldSource) ?? edge.source;
+    const target = nodeIdMap.get(oldTarget) ?? edge.target;
+    let sourcePort = edge.sourcePort;
+    if (typeof sourcePort === "string" && sourcePort.startsWith("case:")) {
+      const caseToken = sourcePort.slice("case:".length);
+      const caseMap = switchCasesByNodeId.get(oldSource);
+      const caseId = caseMap?.get(caseToken) ?? caseMap?.get(caseToken.toLocaleLowerCase("en-US"));
+      if (caseId) sourcePort = `case:${caseId}`;
+    }
+    return { ...edge, id, source, target, sourcePort };
+  });
+  return { ...value, nodes, edges };
+}
 function formatWorkflowValidationFeedback(issues: AutomationWorkflowIssue[]): string {
   return issues.slice(0, 8).map((issue, index) => {
     const path = issue.path ? ` (${issue.path})` : "";
+    const identifier = issue.nodeId ? ` nodeId=${issue.nodeId}` : issue.edgeId ? ` edgeId=${issue.edgeId}` : "";
     const message = issue.message.replace(/\s+/g, " ").slice(0, 240);
-    return `${index + 1}. ${issue.code}${path}: ${message}`;
+    return `${index + 1}. ${issue.code}${path}${identifier}: ${message}`;
   }).join("\n");
 }
 
@@ -30,6 +89,35 @@ const COLUMNS = `id::text AS id, name, draft_definition, draft_revision, publish
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function workflowGenerationFailureDetails(error: unknown, stage: string): Record<string, string | number | boolean> {
+  if (error instanceof Error) {
+    const providerStatus = /^Conversational model request failed with status (\d{3})$/.exec(error.message);
+    if (providerStatus) return { stage, category: "provider_http", status: Number(providerStatus[1]) };
+    if (error.name === "AbortError") return { stage, category: "timeout" };
+    if (error instanceof SyntaxError) return { stage, category: "invalid_json" };
+    if (error.message === "Conversational model returned empty content") {
+      const responseDiagnostics = (error as Error & { responseDiagnostics?: unknown }).responseDiagnostics;
+      const details = asRecord(responseDiagnostics);
+      const finishReason = details?.finishReason;
+      const refusalPresent = details?.refusalPresent === true;
+      const category = refusalPresent ? "refusal" : finishReason === "length" ? "output_limit" : "empty_content";
+      return {
+        stage,
+        category,
+        ...(typeof details?.choiceCount === "number" ? { choiceCount: details.choiceCount } : {}),
+        ...(typeof finishReason === "string" && ["stop", "length", "tool_calls", "content_filter", "function_call"].includes(finishReason) ? { finishReason } : {}),
+        ...(typeof details?.refusalPresent === "boolean" ? { refusalPresent: details.refusalPresent } : {}),
+        ...(typeof details?.completionTokens === "number" ? { completionTokens: details.completionTokens } : {}),
+        ...(typeof details?.reasoningTokens === "number" ? { reasoningTokens: details.reasoningTokens } : {}),
+      };
+    }
+    if (error.name === "TypeError") return { stage, category: "network" };
+    const safeName = ["Error", "TypeError", "SyntaxError", "AbortError"].includes(error.name) ? error.name : "OtherError";
+    return { stage, category: "unexpected", errorName: safeName };
+  }
+  return { stage, category: "unexpected", errorName: typeof error };
 }
 
 function serialize(row: WorkflowRow) {
@@ -157,6 +245,7 @@ export class AutomationWorkflowsController {
   }
 
   async generateAutomationWorkflow(request: Request, response: Response): Promise<void> {
+    let generationStage = "request";
     try {
       const user = await dealerUser(this.pool, request, response); if (!user) return;
       if (!this.aiWorkflowBuilderEnabled || !this.workflowGenerator) {
@@ -178,6 +267,7 @@ export class AutomationWorkflowsController {
       if (attempts.length >= 5) { response.status(429).json({ error: "Alcanzaste el límite local de 5 generaciones por minuto." }); return; }
       attempts.push(now); this.workflowGenerationAttempts.set(key, attempts);
 
+      generationStage = "provider_initial";
       let generated = asRecord(await this.workflowGenerator.generate(prompt));
       let clarification = typeof generated?.clarification === "string" ? generated.clarification.trim().slice(0, 400) : "";
       if (clarification) { response.json({ clarification }); return; }
@@ -188,9 +278,16 @@ export class AutomationWorkflowsController {
       if (definition.nodes.length > 100 || definition.edges.length > 200 || JSON.stringify(definition).length > 256_000) {
         response.status(422).json({ error: "El workflow generado supera los límites permitidos." }); return;
       }
+      definition = normalizeGeneratedWorkflowIdentifiers(definition);
       let validationIssues = validateAutomationWorkflowDefinition(definition);
       if (validationIssues.length) {
+        console.warn("[Automations] workflow AI proposal failed DSL validation", {
+          stage: "initial",
+          issueCount: validationIssues.length,
+          issueCodes: validationIssues.slice(0, 8).map((issue) => issue.code),
+        });
         const validationFeedback = formatWorkflowValidationFeedback(validationIssues);
+        generationStage = "provider_correction";
         generated = asRecord(await this.workflowGenerator.generate(prompt, validationFeedback));
         clarification = typeof generated?.clarification === "string" ? generated.clarification.trim().slice(0, 400) : "";
         if (clarification) { response.json({ clarification }); return; }
@@ -201,9 +298,15 @@ export class AutomationWorkflowsController {
         if (definition.nodes.length > 100 || definition.edges.length > 200 || JSON.stringify(definition).length > 256_000) {
           response.status(422).json({ error: "La propuesta corregida supera los límites permitidos." }); return;
         }
+        definition = normalizeGeneratedWorkflowIdentifiers(definition);
         validationIssues = validateAutomationWorkflowDefinition(definition);
       }
       if (validationIssues.length) {
+        console.warn("[Automations] workflow AI correction still failed DSL validation", {
+          stage: "correction",
+          issueCount: validationIssues.length,
+          issueCodes: validationIssues.slice(0, 8).map((issue) => issue.code),
+        });
         const details = [...new Set(validationIssues.slice(0, 3).map((issue) => issue.message.replace(/\s+/g, " ").slice(0, 180)))];
         response.status(422).json({
           error: `La propuesta no pasó la validación del DSL después de un reintento. ${details.join(" ")} Ajusta la descripción e inténtalo de nuevo.`,
@@ -211,7 +314,8 @@ export class AutomationWorkflowsController {
         }); return;
       }
       response.json({ definition });
-    } catch {
+    } catch (error) {
+      console.error("[Automations] workflow AI generation failed", workflowGenerationFailureDetails(error, generationStage));
       if (!response.headersSent) response.status(502).json({ error: "No pudimos generar el workflow. Intenta simplificar el prompt y revisarlo de nuevo." });
     }
   }

@@ -7,9 +7,33 @@ import type {
 } from "@/modules/control/application/conversation-ai-model-contract";
 
 type ChatCompletionResponse = {
-  choices?: Array<{ message?: { content?: unknown } }>;
-  usage?: { prompt_tokens?: unknown; completion_tokens?: unknown };
+  choices?: Array<{ finish_reason?: unknown; message?: { content?: unknown; refusal?: unknown } }>;
+  usage?: {
+    prompt_tokens?: unknown;
+    completion_tokens?: unknown;
+    completion_tokens_details?: { reasoning_tokens?: unknown };
+  };
 };
+
+const WORKFLOW_MAX_COMPLETION_TOKENS = 12_000;
+
+type EmptyResponseDiagnostics = {
+  choiceCount: number;
+  finishReason?: string;
+  refusalPresent: boolean;
+  completionTokens?: number;
+  reasoningTokens?: number;
+};
+
+class EmptyConversationalModelResponseError extends Error {
+  readonly responseDiagnostics: EmptyResponseDiagnostics;
+
+  constructor(responseDiagnostics: EmptyResponseDiagnostics) {
+    super("Conversational model returned empty content");
+    this.name = "EmptyConversationalModelResponseError";
+    this.responseDiagnostics = responseDiagnostics;
+  }
+}
 
 /** OpenAI-compatible adapter; provider and model remain runtime configuration. */
 export class OpenAICompatibleConversationalModel implements ConversationalModelPort {
@@ -90,11 +114,12 @@ export class OpenAICompatibleConversationalModel implements ConversationalModelP
           "For simple linear requests, follow this exact structure and change only the requested name/config values: {\"definition\":{\"schemaVersion\":1,\"name\":\"Seguimiento de lead nuevo\",\"nodes\":[{\"id\":\"00000000-0000-4000-8000-000000000001\",\"type\":\"trigger.event\",\"position\":{\"x\":0,\"y\":0},\"config\":{\"eventType\":\"contact.created\"}},{\"id\":\"00000000-0000-4000-8000-000000000002\",\"type\":\"task.create\",\"position\":{\"x\":320,\"y\":0},\"config\":{\"title\":\"Llamar al lead nuevo\",\"assignedUserId\":null,\"dueInHours\":24}},{\"id\":\"00000000-0000-4000-8000-000000000003\",\"type\":\"flow.end\",\"position\":{\"x\":640,\"y\":0},\"config\":{\"outcome\":\"complete\"}}],\"edges\":[{\"id\":\"00000000-0000-4000-8000-000000000004\",\"source\":\"00000000-0000-4000-8000-000000000001\",\"sourcePort\":\"next\",\"target\":\"00000000-0000-4000-8000-000000000002\",\"targetPort\":\"in\"},{\"id\":\"00000000-0000-4000-8000-000000000005\",\"source\":\"00000000-0000-4000-8000-000000000002\",\"sourcePort\":\"next\",\"target\":\"00000000-0000-4000-8000-000000000003\",\"targetPort\":\"in\"}]}}. Do not add properties beyond each node's allowed config; every route must end at flow.end.",
           "Condition fields: event.type, event.origin, contact.source, message.channel, conversation.status, opportunity.stage, appointment.status. Operators: equals, not_equals, contains, is_empty, is_not_empty.",
           "Edges have {id,source,sourcePort,target,targetPort:'in'}. Ports are next, true, false, default, and case:<case-id>. IF and message evaluation/classification nodes need exactly one true and one false edge; Switch needs one edge for every case and default. Every path must reach flow.end; no cycles. Use only supported nodes; never generate code, SQL, external requests, credentials, or auto-publish instructions.",
+          "For condition.switch, every config.cases[].id must itself be a unique UUID v4 (not a label such as website). First assign exact UUIDs to every node and every switch case, then build edges using those IDs verbatim: edge source/target must exactly equal existing node IDs, and each Switch sourcePort must be case:<the exact UUID from that case> plus one default edge. Every targetPort is in. Do not invent node IDs inside edges or add keys to node/config objects.",
           "If essential details are missing, return JSON with top-level key clarification and a concise question instead of definition.",
         ].join(" "),
       },
       { role: "user", content: userPrompt },
-    ], true, 2400);
+    ], true, WORKFLOW_MAX_COMPLETION_TOKENS);
     return parseObject(response.content);
   }
 
@@ -119,13 +144,38 @@ export class OpenAICompatibleConversationalModel implements ConversationalModelP
       });
       if (!response.ok) throw new Error(`Conversational model request failed with status ${response.status}`);
       const data = await response.json() as ChatCompletionResponse;
-      const content = extractContent(data.choices?.[0]?.message?.content);
-      if (!content) throw new Error("Conversational model returned empty content");
+      const choice = data.choices?.[0];
+      const message = choice?.message;
+      const rawContent = message?.content;
+      const content = extractContent(rawContent);
+      if (!content) {
+        const finishReason = safeFinishReason(choice?.finish_reason);
+        throw new EmptyConversationalModelResponseError({
+          choiceCount: data.choices?.length ?? 0,
+          ...(finishReason ? { finishReason } : {}),
+          refusalPresent: hasRefusal(message?.refusal) || hasRefusal(rawContent),
+          ...(typeof data.usage?.completion_tokens === "number" ? { completionTokens: data.usage.completion_tokens } : {}),
+          ...(typeof data.usage?.completion_tokens_details?.reasoning_tokens === "number"
+            ? { reasoningTokens: data.usage.completion_tokens_details.reasoning_tokens }
+            : {}),
+        });
+      }
       return { content, ...(data.usage ? { usage: usageFromResponse(data.usage) } : {}) };
     } finally {
       clearTimeout(timeout);
     }
   }
+}
+
+function safeFinishReason(value: unknown): string | undefined {
+  return typeof value === "string" && ["stop", "length", "tool_calls", "content_filter", "function_call"].includes(value)
+    ? value
+    : undefined;
+}
+
+function hasRefusal(value: unknown): boolean {
+  if (typeof value === "string") return value.trim().length > 0;
+  return Array.isArray(value) && value.some((part) => isObject(part) && (part.type === "refusal" || (typeof part.refusal === "string" && part.refusal.length > 0)));
 }
 
 function extractContent(value: unknown): string | undefined {
