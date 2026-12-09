@@ -23,15 +23,25 @@ export function evaluateAutomationSwitch(event: AutomationEvent, node: Extract<A
 }
 
 export function evaluateAutomationCondition(event: AutomationEvent, node: Extract<AutomationWorkflowNode, { type: "condition.if" }>): AutomationConditionResult {
-  const value = readConditionValue(event, node.config.field);
+  const conditions = "conditions" in node.config ? node.config.conditions : [node.config];
+  const results = conditions.map((condition) => evaluateConditionClause(event, condition));
+  const matched = "conditions" in node.config && node.config.combinator === "or"
+    ? results.some((result) => result.matched)
+    : results.every((result) => result.matched);
+  return { matched, value: results[0]?.value ?? null };
+}
+
+function evaluateConditionClause(event: AutomationEvent, condition: { field: string; operator: string; value?: string }): AutomationConditionResult {
+  const value = readConditionValue(event, condition.field as Parameters<typeof readConditionValue>[1]);
   const normalized = value?.toLocaleLowerCase("en-US") ?? null;
-  const expected = node.config.value?.toLocaleLowerCase("en-US") ?? "";
-  switch (node.config.operator) {
+  const expected = condition.value?.toLocaleLowerCase("en-US") ?? "";
+  switch (condition.operator) {
     case "equals": return { matched: normalized !== null && normalized === expected, value };
     case "not_equals": return { matched: normalized !== null && normalized !== expected, value };
     case "contains": return { matched: normalized !== null && normalized.includes(expected), value };
     case "is_empty": return { matched: normalized === null || normalized.trim() === "", value };
     case "is_not_empty": return { matched: normalized !== null && normalized.trim() !== "", value };
+    default: return { matched: false, value };
   }
 }
 

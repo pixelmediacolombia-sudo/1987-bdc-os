@@ -12,10 +12,15 @@ export type AutomationWorkflowConditionField =
   | "opportunity.stage"
   | "appointment.status";
 export type AutomationWorkflowOperator = "equals" | "not_equals" | "contains" | "is_empty" | "is_not_empty";
+export type AutomationWorkflowConditionClause = { field: AutomationWorkflowConditionField; operator: AutomationWorkflowOperator; value?: string };
+export type AutomationWorkflowConditionCombinator = "and" | "or";
+export type AutomationWorkflowConditionIfConfig =
+  | AutomationWorkflowConditionClause
+  | { conditions: AutomationWorkflowConditionClause[]; combinator: AutomationWorkflowConditionCombinator };
 
 export type AutomationWorkflowNode =
   | { id: string; type: "trigger.event"; position: { x: number; y: number }; config: { eventType: AutomationEventType } }
-  | { id: string; type: "condition.if"; position: { x: number; y: number }; config: { field: AutomationWorkflowConditionField; operator: AutomationWorkflowOperator; value?: string } }
+  | { id: string; type: "condition.if"; position: { x: number; y: number }; config: AutomationWorkflowConditionIfConfig }
   | { id: string; type: "condition.switch"; position: { x: number; y: number }; config: { field: AutomationWorkflowConditionField; cases: Array<{ id: string; value: string }> } }
   | { id: string; type: "conversation.evaluate_messages"; position: { x: number; y: number }; config: { source: "latest" | "recent"; operator: "contains" | "not_contains"; text: string; maxMessages: number } }
   | { id: string; type: "conversation.classify_intent"; position: { x: number; y: number }; config: { question: string; maxMessages: number } }
@@ -241,12 +246,14 @@ function isNodeConfigValid(value: Record<string, unknown>): boolean {
   }
   if (value.type === "condition.if") {
     const config = value.config;
-    return exactKeys(value, ["id", "type", "position", "config"]) &&
-      (exactKeys(config, ["field", "operator"]) || exactKeys(config, ["field", "operator", "value"])) &&
-      typeof config.field === "string" && CONDITION_FIELDS.includes(config.field as AutomationWorkflowConditionField) &&
-      typeof config.operator === "string" && OPERATORS.includes(config.operator as AutomationWorkflowOperator) &&
-      ((["is_empty", "is_not_empty"].includes(config.operator) && config.value === undefined) ||
-        (!["is_empty", "is_not_empty"].includes(config.operator) && typeof config.value === "string" && config.value.length <= 200));
+    if (!exactKeys(value, ["id", "type", "position", "config"])) return false;
+    if (exactKeys(config, ["field", "operator"]) || exactKeys(config, ["field", "operator", "value"])) {
+      return isValidConditionClause(config);
+    }
+    return exactKeys(config, ["conditions", "combinator"]) &&
+      (config.combinator === "and" || config.combinator === "or") &&
+      Array.isArray(config.conditions) && config.conditions.length >= 1 && config.conditions.length <= 10 &&
+      config.conditions.every((condition) => isRecord(condition) && isValidConditionClause(condition));
   }
   if (value.type === "condition.switch") {
     const config = value.config;
@@ -338,6 +345,14 @@ function isNodeConfigValid(value: Record<string, unknown>): boolean {
       && typeof value.config.isRead === "boolean";
   }
   return false;
+}
+
+function isValidConditionClause(config: Record<string, unknown>): boolean {
+  return (exactKeys(config, ["field", "operator"]) || exactKeys(config, ["field", "operator", "value"])) &&
+    typeof config.field === "string" && CONDITION_FIELDS.includes(config.field as AutomationWorkflowConditionField) &&
+    typeof config.operator === "string" && OPERATORS.includes(config.operator as AutomationWorkflowOperator) &&
+    ((["is_empty", "is_not_empty"].includes(config.operator) && config.value === undefined) ||
+      (!["is_empty", "is_not_empty"].includes(config.operator) && typeof config.value === "string" && config.value.length <= 200));
 }
 
 function isValidSourcePort(node: AutomationWorkflowNode, port: unknown): boolean {

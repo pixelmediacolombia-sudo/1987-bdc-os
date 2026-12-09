@@ -28,6 +28,24 @@ test("accepts a versioned graph with explicit condition branches and terminal no
   assert.deepEqual(migrateAutomationWorkflowDefinition(definition), definition);
 });
 
+test("accepts bounded IF condition groups with AND or OR and rejects invalid groups", () => {
+  const definition = validDefinition();
+  const condition = definition.nodes.find((node) => node.type === "condition.if")!;
+  if (condition.type !== "condition.if") return;
+  condition.config = { conditions: [
+    { field: "message.channel", operator: "equals", value: "messenger" },
+    { field: "event.origin", operator: "is_not_empty" },
+  ], combinator: "or" };
+  assert.deepEqual(validateAutomationWorkflowDefinition(definition), []);
+  const malformed = structuredClone(definition) as unknown as { nodes: Array<{ type: string; config: Record<string, unknown> }> };
+  const malformedCondition = malformed.nodes.find((node) => node.type === "condition.if")!;
+  malformedCondition.config.combinator = "xor";
+  assert.ok(validateAutomationWorkflowDefinition(malformed).some((issue) => issue.code === "invalid_node"));
+  malformedCondition.config.combinator = "and";
+  malformedCondition.config.conditions = Array.from({ length: 11 }, () => ({ field: "event.origin", operator: "is_not_empty" }));
+  assert.ok(validateAutomationWorkflowDefinition(malformed).some((issue) => issue.code === "invalid_node"));
+});
+
 test("requires one trigger and at least one terminal node", () => {
   const definition = validDefinition();
   definition.nodes = definition.nodes.filter((node) => node.type !== "trigger.event" && node.type !== "flow.end");

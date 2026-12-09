@@ -30,6 +30,23 @@ test("evaluates IF against allowlisted event fields with case-insensitive matchi
   assert.equal(evaluateAutomationCondition(differentEvent, condition).matched, false);
 });
 
+test("combines IF conditions with AND and OR while preserving legacy single conditions", () => {
+  const node = {
+    id: "00000000-0000-4000-8000-000000000007", type: "condition.if" as const,
+    position: { x: 1, y: 1 }, config: { conditions: [
+      { field: "message.channel" as const, operator: "equals" as const, value: "messenger" },
+      { field: "event.origin" as const, operator: "equals" as const, value: "meta_webhook" },
+    ], combinator: "and" as const },
+  };
+  assert.equal(evaluateAutomationCondition(event, node).matched, true);
+  const otherOrigin: AutomationEvent = { ...event, origin: "generic_webhook" };
+  assert.equal(evaluateAutomationCondition(otherOrigin, node).matched, false);
+  const orNode = { ...node, config: { ...node.config, combinator: "or" as const } };
+  assert.equal(evaluateAutomationCondition(otherOrigin, orNode).matched, true);
+  const neitherMatch: AutomationEvent = { ...otherOrigin, payload: { conversationId: "00000000-0000-4000-8000-000000000004", contactId: "00000000-0000-4000-8000-000000000005", channel: "sms", senderType: "client" } };
+  assert.equal(evaluateAutomationCondition(neitherMatch, orNode).matched, false);
+});
+
 test("routes Switch to the first case match or its default branch", () => {
   const node = {
     id: "00000000-0000-4000-8000-000000000007", type: "condition.switch" as const,
