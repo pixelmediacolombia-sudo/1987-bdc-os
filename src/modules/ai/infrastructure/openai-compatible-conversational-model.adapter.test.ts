@@ -19,6 +19,11 @@ test("uses an expanded completion budget for complex workflow proposals", async 
   try {
     await adapter().generateAutomationWorkflow("Build a branched test workflow");
     assert.equal(requestBody?.max_completion_tokens, 12_000);
+    const messages = requestBody?.messages as Array<{ role: string; content: string }> | undefined;
+    const systemPrompt = messages?.find((message) => message.role === "system")?.content ?? "";
+    assert.match(systemPrompt, /multi-clause object \{conditions:/);
+    assert.match(systemPrompt, /combinator:'and'\|'or'/);
+    assert.match(systemPrompt, /sourcePort true and one with sourcePort false/);
   } finally {
     globalThis.fetch = originalFetch;
   }
