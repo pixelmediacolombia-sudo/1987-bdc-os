@@ -28,19 +28,38 @@ test("automation engine executes saved graph, deduplicates runs and scopes worke
   const switchWorkflowId = randomUUID(); const switchTriggerId = randomUUID(); const switchNodeId = randomUUID(); const switchCaseIds = [randomUUID(), randomUUID()]; const switchEndIds = [randomUUID(), randomUUID(), randomUUID()];
   const stageWorkflowId = randomUUID(); const stageTriggerId = randomUUID(); const stageActionId = randomUUID(); const stageEndId = randomUUID();
   const stageEventId = randomUUID(); const opportunityId = randomUUID(); const stageRunIds = [randomUUID(), randomUUID()];
-  const connectionIds = Array.from({ length: 8 }, () => randomUUID());
-  const definition = (index: number) => ({ schemaVersion: 1, name: `Engine E2E ${index + 1}`, nodes: [
-    { id: triggerIds[index], type: "trigger.event", position: { x: 0, y: 0 }, config: { eventType: "message.received" } },
-    { id: conditionIds[index], type: "condition.if", position: { x: 300, y: 0 }, config: { field: "message.channel", operator: "equals", value: "messenger" } },
-    { id: waitIds[index], type: "flow.wait", position: { x: 600, y: 0 }, config: { durationSeconds: 1 } },
-    { id: trueEndIds[index], type: "flow.end", position: { x: 900, y: 0 }, config: { outcome: "complete" } },
-    { id: falseEndIds[index], type: "flow.end", position: { x: 600, y: 180 }, config: { outcome: "stop" } },
-  ], edges: [
-    { id: connectionIds[index * 4], source: triggerIds[index], sourcePort: "next", target: conditionIds[index], targetPort: "in" },
-    { id: connectionIds[index * 4 + 1], source: conditionIds[index], sourcePort: "true", target: waitIds[index], targetPort: "in" },
-    { id: connectionIds[index * 4 + 2], source: conditionIds[index], sourcePort: "false", target: falseEndIds[index], targetPort: "in" },
-    { id: connectionIds[index * 4 + 3], source: waitIds[index], sourcePort: "next", target: trueEndIds[index], targetPort: "in" },
-  ] });
+  const compoundConditionIds = [randomUUID(), randomUUID()]; const compoundFalseEndIds = [randomUUID(), randomUUID()];
+  const definition = (index: number) => {
+    const usesCompoundConditions = index === 0;
+    const andConfig = { conditions: [
+      { field: "message.channel", operator: "equals", value: "messenger" },
+      { field: "event.origin", operator: "equals", value: "system" },
+    ], combinator: "and" };
+    const orConfig = { conditions: [
+      { field: "message.channel", operator: "equals", value: "whatsapp" },
+      { field: "event.origin", operator: "equals", value: "system" },
+    ], combinator: "or" };
+    const nodes = [
+      { id: triggerIds[index], type: "trigger.event", position: { x: 0, y: 0 }, config: { eventType: "message.received" } },
+      { id: conditionIds[index], type: "condition.if", position: { x: 300, y: 0 }, config: usesCompoundConditions ? andConfig : { field: "message.channel", operator: "equals", value: "messenger" } },
+      ...(usesCompoundConditions ? [{ id: compoundConditionIds[index], type: "condition.if", position: { x: 600, y: 0 }, config: orConfig }] : []),
+      { id: waitIds[index], type: "flow.wait", position: { x: 900, y: 0 }, config: { durationSeconds: 1 } },
+      { id: trueEndIds[index], type: "flow.end", position: { x: 1200, y: 0 }, config: { outcome: "complete" } },
+      { id: falseEndIds[index], type: "flow.end", position: { x: 600, y: 180 }, config: { outcome: "stop" } },
+      ...(usesCompoundConditions ? [{ id: compoundFalseEndIds[index], type: "flow.end", position: { x: 600, y: 300 }, config: { outcome: "stop" } }] : []),
+    ];
+    const edges = [
+      { id: randomUUID(), source: triggerIds[index], sourcePort: "next", target: conditionIds[index], targetPort: "in" },
+      { id: randomUUID(), source: conditionIds[index], sourcePort: "true", target: usesCompoundConditions ? compoundConditionIds[index] : waitIds[index], targetPort: "in" },
+      { id: randomUUID(), source: conditionIds[index], sourcePort: "false", target: falseEndIds[index], targetPort: "in" },
+      ...(usesCompoundConditions ? [
+        { id: randomUUID(), source: compoundConditionIds[index], sourcePort: "true", target: waitIds[index], targetPort: "in" },
+        { id: randomUUID(), source: compoundConditionIds[index], sourcePort: "false", target: compoundFalseEndIds[index], targetPort: "in" },
+      ] : []),
+      { id: randomUUID(), source: waitIds[index], sourcePort: "next", target: trueEndIds[index], targetPort: "in" },
+    ];
+    return { schemaVersion: 1, name: `Engine E2E ${index + 1}`, nodes, edges };
+  };
   const event = { schemaVersion: 1, eventId, tenantId: tenantIds[0], type: "message.received", occurredAt: "2026-11-26T14:00:00.000Z", origin: "system", actor: { type: "contact" }, entity: { type: "message", id: messageId }, payload: { conversationId, contactId, channel: "Messenger", senderType: "client" } };
   const workers: AutomationEngineWorker[] = [];
   try {
@@ -168,8 +187,9 @@ test("automation engine executes saved graph, deduplicates runs and scopes worke
       event: (await client.query<{ status: string; attempts: number }>("SELECT status,attempts FROM public.automation_event_outbox WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantIds[0], eventId])).rows[0],
       runs: (await client.query<{ id: string; generation: number }>("SELECT id::text AS id,generation FROM public.automation_runs WHERE tenant_id=$1::uuid AND workflow_id=$2::uuid ORDER BY generation", [tenantIds[0], workflowIds[0]])).rows,
     }));
-    assert.equal(results.steps.length, 4); assert.ok(results.steps.every((step) => step.status === "succeeded"));
-    assert.equal(results.steps.find((step) => step.node_id === conditionIds[0])?.output_snapshot?.selectedPort, "true");
+    assert.equal(results.steps.length, 5); assert.ok(results.steps.every((step) => step.status === "succeeded"));
+    assert.equal(results.steps.find((step) => step.node_id === conditionIds[0])?.output_snapshot?.selectedPort, "true", "the AND group must route true when all clauses match");
+    assert.equal(results.steps.find((step) => step.node_id === compoundConditionIds[0])?.output_snapshot?.selectedPort, "true", "the OR group must route true when any clause matches");
     assert.deepEqual(results.event, { status: "completed", attempts: 1 }); assert.equal(results.runs.length, 2);
 
     const switchResult = await withTenant(runtimePool, tenantIds[0]!, async (client) => ({
