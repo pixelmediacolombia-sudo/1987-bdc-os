@@ -8,8 +8,11 @@ import { createIdentityRouter } from "@/features/identity/presentation/http/iden
 import { ensureTenantRowLevelSecurity } from "@/features/identity/infrastructure/persistence/postgres/tenant-rls.migration";
 import { ensureAdminAuditTable } from "@/features/identity/infrastructure/persistence/postgres/admin-audit.migration";
 import { ensureAppointmentsTables } from "@/features/appointments/infrastructure/persistence/postgres/appointments.migration";
+import { AppointmentReminderWorker } from "@/features/appointments/application/appointment-reminder.worker";
+import { ensureNotificationsTable } from "@/features/notifications/infrastructure/persistence/postgres/notifications.migration";
 import { ensureOpportunitiesTable } from "@/features/opportunities/infrastructure/persistence/postgres/opportunities.migration";
 import { ensureRuntimeRolePrivileges } from "@/infrastructure/database/runtime-role.migration";
+import { withTenant } from "@/features/identity/infrastructure/persistence/postgres/tenant-transaction";
 
 const enabled = process.env.APPOINTMENTS_E2E === "1" && Boolean(process.env.DATABASE_URL);
 test("local appointments enforce dealer availability, timezone, overlap and tenant isolation", { skip: !enabled }, async () => {
@@ -17,7 +20,7 @@ test("local appointments enforce dealer availability, timezone, overlap and tena
   const pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl });
   const apiPool = new Pool({ connectionString: process.env.RUNTIME_DATABASE_URL ?? process.env.DATABASE_URL, ssl, ...(process.env.RUNTIME_DATABASE_URL ? {} : { options: "-c role=bdc" }) });
   const migrationPool = new Pool({ connectionString: process.env.DATABASE_MIGRATION_URL ?? process.env.DATABASE_URL, ssl });
-  await ensureAdminAuditTable(migrationPool); await ensureOpportunitiesTable(migrationPool); await ensureAppointmentsTables(migrationPool); await ensureTenantRowLevelSecurity(migrationPool); await ensureRuntimeRolePrivileges(migrationPool); await migrationPool.end();
+  await ensureAdminAuditTable(migrationPool); await ensureOpportunitiesTable(migrationPool); await ensureAppointmentsTables(migrationPool); await ensureNotificationsTable(migrationPool); await ensureTenantRowLevelSecurity(migrationPool); await ensureRuntimeRolePrivileges(migrationPool); await migrationPool.end();
   const fixture = await pool.connect();
   const tenantIds = [randomUUID(), randomUUID()]; const userIds: string[] = []; const contactIds = tenantIds.map(() => randomUUID());
   const tokens = tenantIds.map(() => randomBytes(32).toString("base64url")); const hashes = tokens.map((token) => createHash("sha256").update(token).digest("hex"));
@@ -53,6 +56,52 @@ test("local appointments enforce dealer availability, timezone, overlap and tena
     const replacement = await request(port, tokens[0]!, "/auth/appointments", { method: "POST", body: JSON.stringify({ ...payload, title: "Cita tras cancelación" }) }); assert.equal(replacement.status, 201);
     const list = await request(port, tokens[0]!, `/auth/appointments?dealerId=${tenantIds[0]}&from=2026-12-07T00:00:00.000Z&to=2026-12-08T00:00:00.000Z`); assert.equal(list.status, 200);
     const listBody = await list.json() as { appointments: Array<{ status: string }> }; assert.deepEqual(listBody.appointments.map((item) => item.status).sort(), ["cancelled", "scheduled"]);
+
+    const futureStart = new Date(Date.now() + 15 * 60_000);
+    const dueReminder = new Date(Date.now() - 5_000);
+    const reminderFixtures = [
+      { id: randomUUID(), tenantId: tenantIds[0]!, contactId: contactIds[0]!, recipientId: userIds[0]!, assignedUserId: userIds[0]!, title: "CRM04 aviso asignado", status: "scheduled", start: futureStart, reminder: dueReminder, minutes: 15 },
+      { id: randomUUID(), tenantId: tenantIds[1]!, contactId: contactIds[1]!, recipientId: userIds[1]!, assignedUserId: null, title: "CRM04 aviso creador", status: "confirmed", start: futureStart, reminder: dueReminder, minutes: 15 },
+      { id: randomUUID(), tenantId: tenantIds[0]!, contactId: contactIds[0]!, recipientId: userIds[0]!, assignedUserId: userIds[0]!, title: "CRM04 aviso al iniciar", status: "scheduled", start: dueReminder, reminder: dueReminder, minutes: 0 },
+      { id: randomUUID(), tenantId: tenantIds[0]!, contactId: contactIds[0]!, recipientId: userIds[0]!, assignedUserId: userIds[0]!, title: "CRM04 cita cancelada", status: "cancelled", start: futureStart, reminder: dueReminder, minutes: 15 },
+      { id: randomUUID(), tenantId: tenantIds[0]!, contactId: contactIds[0]!, recipientId: userIds[0]!, assignedUserId: userIds[0]!, title: "CRM04 recordatorio vencido", status: "scheduled", start: new Date(Date.now() - 10 * 60_000), reminder: dueReminder, minutes: 15 },
+      { id: randomUUID(), tenantId: tenantIds[0]!, contactId: contactIds[0]!, recipientId: userIds[0]!, assignedUserId: userIds[0]!, title: "CRM04 sin recordatorio", status: "scheduled", start: futureStart, reminder: null, minutes: null },
+      { id: randomUUID(), tenantId: tenantIds[0]!, contactId: contactIds[0]!, recipientId: userIds[0]!, assignedUserId: userIds[0]!, title: "CRM04 recordatorio futuro", status: "scheduled", start: new Date(Date.now() + 45 * 60_000), reminder: new Date(Date.now() + 30 * 60_000), minutes: 15 },
+    ];
+    for (const reminder of reminderFixtures) {
+      await fixture.query(
+        "INSERT INTO public.appointments (id,tenant_id,contact_id,assigned_user_id,title,starts_at,ends_at,status,reminder_minutes,reminder_at,created_by_user_id) " +
+        "VALUES ($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5,$6,$7,$8,$9,$10,$11::uuid)",
+        [reminder.id, reminder.tenantId, reminder.contactId, reminder.assignedUserId, reminder.title, reminder.start.toISOString(), new Date(reminder.start.getTime() + 60 * 60_000).toISOString(), reminder.status, reminder.minutes, reminder.reminder?.toISOString() ?? null, reminder.recipientId],
+      );
+    }
+    const reminderWorkers = [new AppointmentReminderWorker(apiPool, 60_000), new AppointmentReminderWorker(apiPool, 60_000)];
+    try {
+      await Promise.all(reminderWorkers.map((worker) => worker.start()));
+      await Promise.all(reminderWorkers.map((worker) => worker.runOnce()));
+      await Promise.all(reminderWorkers.map((worker) => worker.runOnce()));
+    } finally {
+      await Promise.all(reminderWorkers.map((worker) => worker.stop()));
+    }
+    const notificationsByTenant = await Promise.all(tenantIds.map((tenantId) => withTenant(apiPool, tenantId, async (client) =>
+      (await client.query<{ title: string; body: string; recipient_user_id: string; automation_reference_id: string }>(
+        "SELECT title,body,recipient_user_id::text AS recipient_user_id,automation_reference_id " +
+        "FROM public.crm_notifications WHERE tenant_id=$1::uuid AND automation_reference_id LIKE 'appointment-reminder:v1:%' " +
+        "ORDER BY automation_reference_id", [tenantId],
+      )).rows,
+    )));
+    assert.equal(notificationsByTenant[0]!.length, 2);
+    assert.equal(notificationsByTenant[0]![0]!.recipient_user_id, userIds[0]);
+    assert.ok(notificationsByTenant[0]!.some((item) => item.body.includes("CRM04 aviso asignado")));
+    assert.ok(notificationsByTenant[0]!.some((item) => item.body.includes("CRM04 aviso al iniciar")));
+    assert.equal(notificationsByTenant[1]!.length, 1);
+    assert.equal(notificationsByTenant[1]![0]!.recipient_user_id, userIds[1]);
+    assert.match(notificationsByTenant[1]![0]!.body, /CRM04 aviso creador/);
+    const firstDealerNotifications = await request(port, tokens[0]!, "/auth/notifications");
+    assert.equal(firstDealerNotifications.status, 200);
+    const firstDealerNotificationRows = await firstDealerNotifications.json() as { notifications: Array<{ dealerId: string; title: string }> };
+    assert.deepEqual(firstDealerNotificationRows.notifications.map((item) => item.dealerId), [tenantIds[0], tenantIds[0]]);
+    assert.ok(firstDealerNotificationRows.notifications.every((item) => item.title === "Recordatorio de cita"));
   } finally {
     if (server) { server.closeAllConnections(); await new Promise<void>((resolve) => server!.close(() => resolve())); }
     await fixture.query("DELETE FROM public.admin_audit_events WHERE reference_id = ANY($1::text[])", [refs]).catch(() => undefined);
