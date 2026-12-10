@@ -1,4 +1,5 @@
 import type { Pool } from "pg";
+import { quotePostgresIdentifier } from "@/infrastructure/database/postgres-identifier";
 
 export const APPOINTMENTS_SQL = `
 ALTER TABLE public.tenants ALTER COLUMN timezone SET DEFAULT 'America/New_York';
@@ -35,7 +36,24 @@ CREATE INDEX IF NOT EXISTS appointments_schedule_tenant_start_idx ON public.appo
 CREATE INDEX IF NOT EXISTS appointments_schedule_tenant_assignee_start_idx ON public.appointments (tenant_id, assigned_user_id, starts_at) WHERE status IN ('scheduled','confirmed');
 `;
 
-export async function ensureAppointmentsTables(pool: Pool): Promise<void> {
+const APPOINTMENT_REMINDER_TENANT_DISCOVERY_SQL = [
+  "CREATE OR REPLACE FUNCTION public.list_appointment_reminder_tenant_ids()",
+  "RETURNS SETOF UUID LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public AS $$",
+  "  SELECT DISTINCT a.tenant_id",
+  "    FROM public.appointments a",
+  "   WHERE a.reminder_at IS NOT NULL AND a.reminder_minutes IS NOT NULL",
+  "     AND a.reminder_at <= now() AND a.starts_at > now()-interval '30 seconds'",
+  "     AND a.status IN ('scheduled','confirmed')",
+  "     AND EXISTS (",
+  "       SELECT 1 FROM public.user_tenant_memberships m",
+  "       JOIN public.app_users u ON u.id=m.user_id AND u.status='active'",
+  "        WHERE m.tenant_id=a.tenant_id AND m.user_id IN (a.assigned_user_id,a.created_by_user_id)",
+  "     )",
+  "$$;",
+  "REVOKE ALL ON FUNCTION public.list_appointment_reminder_tenant_ids() FROM PUBLIC;",
+].join("\n");
+
+export async function ensureAppointmentsTables(pool: Pool, runtimeRole = "bdc"): Promise<void> {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -56,6 +74,9 @@ export async function ensureAppointmentsTables(pool: Pool): Promise<void> {
     }
 
     await client.query(APPOINTMENTS_SQL);
+    await client.query("CREATE INDEX IF NOT EXISTS appointments_reminder_due_idx ON public.appointments (reminder_at, tenant_id, starts_at) WHERE reminder_at IS NOT NULL AND reminder_minutes IS NOT NULL AND status IN ('scheduled','confirmed')");
+    await client.query(APPOINTMENT_REMINDER_TENANT_DISCOVERY_SQL);
+    await client.query("GRANT EXECUTE ON FUNCTION public.list_appointment_reminder_tenant_ids() TO " + quotePostgresIdentifier(runtimeRole));
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK");

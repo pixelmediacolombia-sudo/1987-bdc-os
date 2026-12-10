@@ -50,6 +50,7 @@ import { AutomationMessageDeliveryWorker } from "@/modules/automations/applicati
 import { LocalAutomationMessageOutboxProvider } from "@/modules/automations/infrastructure/local-automation-message-outbox.provider";
 import { AutomationWebhookDeliveryWorker } from "@/modules/automations/application/automation-webhook-delivery.worker";
 import { ConversationAgentOpenAiAdapter } from "@/modules/conversation-agents/infrastructure/conversation-agent-openai.adapter";
+import { AppointmentReminderWorker } from "@/features/appointments/application/appointment-reminder.worker";
 
 export async function createBackendRuntime(config: AppConfig, pool: Pool, redis: IoredisClient): Promise<{
   app: ReturnType<typeof createHttpApp>;
@@ -268,6 +269,9 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
         config.automationLocalWebhookDeliveryEnabled,
       )
     : undefined;
+  const appointmentReminderWorker = config.appointmentReminderDispatchEnabled
+    ? new AppointmentReminderWorker(pool, config.appointmentReminderPollMs)
+    : undefined;
   const automationMessageDeliveryWorker = config.automationEngineEnabled && automationMessageDeliveryEnabled
     ? new AutomationMessageDeliveryWorker(pool, automationMessageDeliveryProvider, config.automationEnginePollMs)
     : undefined;
@@ -290,6 +294,12 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
     await automationWebhookDeliveryWorker.start();
     console.info(`[Automations] local webhook receiver enabled poll_ms=${config.automationEnginePollMs}`);
   }
+  if (appointmentReminderWorker) {
+    await appointmentReminderWorker.start();
+    console.info("[Appointments] local in-app reminder worker enabled poll_ms=" + config.appointmentReminderPollMs);
+  } else {
+    console.info("[Appointments] reminder worker disabled reason=APPOINTMENT_REMINDER_DISPATCH_ENABLED_false");
+  }
   return {
     app,
     shutdown: async () => {
@@ -300,6 +310,7 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
         automationEngine?.stop(),
         automationMessageDeliveryWorker?.stop(),
         automationWebhookDeliveryWorker?.stop(),
+        appointmentReminderWorker?.stop(),
         pool.end(),
         redis.close(),
       ]);

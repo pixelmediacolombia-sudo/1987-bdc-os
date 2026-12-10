@@ -36,6 +36,8 @@ export type AppConfig = {
   mediaUnderstandingEnabled: boolean;
   automationEngineEnabled: boolean;
   automationEnginePollMs: number;
+  appointmentReminderDispatchEnabled: boolean;
+  appointmentReminderPollMs: number;
   automationMessageDeliveryEnabled: boolean;
   automationAiWorkflowBuilderEnabled: boolean;
   automationLocalMessageOutboxEnabled: boolean;
@@ -87,6 +89,10 @@ export function loadAppConfig(): AppConfig {
   if (automationAiWorkflowBuilderEnabled && nodeEnv === "production") throw new Error("AUTOMATION_AI_WORKFLOW_BUILDER_ENABLED is available only outside production during the local build phase");
   if (automationAiWorkflowBuilderEnabled && !conversationalModelApiKey) throw new Error("CONVERSATIONAL_MODEL_API_KEY is required when AUTOMATION_AI_WORKFLOW_BUILDER_ENABLED=true");
   const automationMessageDeliveryEnabled = booleanEnv("AUTOMATION_MESSAGE_DELIVERY_ENABLED", false);
+  const appointmentReminderDispatchEnabled = booleanEnv("APPOINTMENT_REMINDER_DISPATCH_ENABLED", false);
+  if (appointmentReminderDispatchEnabled && nodeEnv !== "development") {
+    throw new Error("APPOINTMENT_REMINDER_DISPATCH_ENABLED is available only in the local development environment");
+  }
   const automationLocalMessageOutboxEnabled = booleanEnv("AUTOMATION_LOCAL_MESSAGE_OUTBOX_ENABLED", false);
   if (automationLocalMessageOutboxEnabled && nodeEnv === "production") throw new Error("AUTOMATION_LOCAL_MESSAGE_OUTBOX_ENABLED is available only outside production");
   if (automationLocalMessageOutboxEnabled && automationMessageDeliveryEnabled) throw new Error("Enable either the local message outbox or Meta message delivery, not both");
@@ -166,6 +172,8 @@ export function loadAppConfig(): AppConfig {
     mediaUnderstandingEnabled: booleanEnv("MEDIA_UNDERSTANDING_ENABLED", false),
     automationEngineEnabled: booleanEnv("AUTOMATION_ENGINE_ENABLED", false),
     automationEnginePollMs: positiveNumberEnv("AUTOMATION_ENGINE_POLL_MS", 1000),
+    appointmentReminderDispatchEnabled,
+    appointmentReminderPollMs: positiveNumberEnv("APPOINTMENT_REMINDER_POLL_MS", 15_000),
     automationMessageDeliveryEnabled,
     automationAiWorkflowBuilderEnabled,
     automationLocalMessageOutboxEnabled,

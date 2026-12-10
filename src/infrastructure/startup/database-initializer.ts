@@ -33,7 +33,7 @@ export async function initializeDatabase(pool: Pool, runtimeRole = "bdc"): Promi
   await ensureConversationMessageDelivery(pool);
   await ensureAdminAuditTable(pool);
   await ensureOpportunitiesTable(pool);
-  await ensureAppointmentsTables(pool);
+  await ensureAppointmentsTables(pool, runtimeRole);
   await ensureTasksTable(pool);
   await ensureNotificationsTable(pool);
   await ensureAutomationEventOutbox(pool);
