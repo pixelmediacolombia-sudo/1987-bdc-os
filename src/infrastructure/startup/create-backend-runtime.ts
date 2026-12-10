@@ -236,6 +236,11 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
       metaOAuthStart: metaOAuthClient ? (tenantId) => metaOAuthController.authorizationUrl(tenantId) : undefined,
       metaOAuthConfigured: Boolean(metaOAuthClient),
       redisPing: () => redis.ping(),
+      redisDeadLetterCount: () => redis.zcard("queue:webhook:dead-letter"),
+      webhookPendingOldest: async () => {
+        const oldest = await redis.zrangeWithScores("queue:webhook:pending", 0, 0);
+        return oldest[0] ? oldest[0].score : null;
+      },
       conversationReplySender: {
         send: (input) => metaOutboundProvider.send({
           tenantId: input.tenantId, contactId: input.contactId, content: input.content,

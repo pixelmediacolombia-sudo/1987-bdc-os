@@ -11,6 +11,7 @@ import { ensureIdentityTables } from "@/features/identity/infrastructure/persist
 import { ensureConversationWorkflowColumns } from "@/features/contacts/infrastructure/persistence/postgres/conversation-workflow.migration";
 import { ensureConversationMessageDelivery } from "@/features/contacts/infrastructure/persistence/postgres/conversation-messages.migration";
 import { ensureAdminAuditTable } from "@/features/identity/infrastructure/persistence/postgres/admin-audit.migration";
+import { ensureAdminControls } from "@/features/identity/infrastructure/persistence/postgres/admin-controls.migration";
 import { ensureTenantRowLevelSecurity } from "@/features/identity/infrastructure/persistence/postgres/tenant-rls.migration";
 import { bootstrapLocalAdmin } from "@/features/identity/infrastructure/persistence/postgres/local-admin.bootstrap";
 import { ensureMetaMessagingTables } from "@/features/meta/infrastructure/persistence/postgres/meta-messaging.migration";
@@ -32,6 +33,7 @@ export async function initializeDatabase(pool: Pool, runtimeRole = "bdc"): Promi
   await ensureConversationWorkflowColumns(pool);
   await ensureConversationMessageDelivery(pool);
   await ensureAdminAuditTable(pool);
+  await ensureAdminControls(pool, runtimeRole);
   await ensureOpportunitiesTable(pool);
   await ensureAppointmentsTables(pool, runtimeRole);
   await ensureTasksTable(pool);

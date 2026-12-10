@@ -12,6 +12,7 @@ import { ensureIdentityTables } from "@/features/identity/infrastructure/persist
 import { ensureConversationWorkflowColumns } from "@/features/contacts/infrastructure/persistence/postgres/conversation-workflow.migration";
 import { ensureConversationMessageDelivery } from "@/features/contacts/infrastructure/persistence/postgres/conversation-messages.migration";
 import { ensureAdminAuditTable } from "@/features/identity/infrastructure/persistence/postgres/admin-audit.migration";
+import { ensureAdminControls } from "@/features/identity/infrastructure/persistence/postgres/admin-controls.migration";
 import { ensureTenantRowLevelSecurity } from "@/features/identity/infrastructure/persistence/postgres/tenant-rls.migration";
 import { ensureOpportunitiesTable } from "@/features/opportunities/infrastructure/persistence/postgres/opportunities.migration";
 import { ensureAppointmentsTables } from "@/features/appointments/infrastructure/persistence/postgres/appointments.migration";
@@ -32,6 +33,7 @@ async function main(): Promise<void> {
     await ensureConversationWorkflowColumns(pool);
     await ensureConversationMessageDelivery(pool);
     await ensureAdminAuditTable(pool);
+    await ensureAdminControls(pool);
     await ensureOpportunitiesTable(pool);
     await ensureAppointmentsTables(pool);
     await ensureTasksTable(pool);

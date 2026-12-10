@@ -89,6 +89,13 @@ export class IoredisClient implements RedisClientPort {
     return this.client.zrangebyscore(key, min, max);
   }
 
+  async zrangeWithScores(key: string, start: number, stop: number): Promise<Array<{ member: string; score: number }>> {
+    const values = await this.client.zrange(key, String(start), String(stop), "WITHSCORES");
+    const result: Array<{ member: string; score: number }> = [];
+    for (let index = 0; index + 1 < values.length; index += 2) result.push({ member: values[index]!, score: Number(values[index + 1]) });
+    return result;
+  }
+
   async zrem(key: string, member: string): Promise<number> {
     return this.client.zrem(key, member);
   }

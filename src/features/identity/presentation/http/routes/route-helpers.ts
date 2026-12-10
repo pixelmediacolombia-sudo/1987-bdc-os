@@ -16,6 +16,8 @@ export type IdentityRouteOptions = {
   metaOAuthStart?: (tenantId: string) => string;
   metaOAuthConfigured?: boolean;
   redisPing?: () => Promise<string>;
+  redisDeadLetterCount?: () => Promise<number>;
+  webhookPendingOldest?: () => Promise<number | null>;
   conversationReplySender?: ConversationReplySender;
   automationAiClassificationEnabled?: boolean;
   automationAiWorkflowBuilderEnabled?: boolean;
