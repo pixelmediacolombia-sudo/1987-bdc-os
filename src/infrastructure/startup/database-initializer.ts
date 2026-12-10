@@ -26,6 +26,7 @@ import { ensureAutomationEngine } from "@/modules/automations/infrastructure/per
 import { ensureAutomationWebhookDeliveries } from "@/modules/automations/infrastructure/persistence/postgres/automation-webhook-deliveries.migration";
 import { ensureCrmInboundWebhookTables } from "@/modules/webhooks/infrastructure/persistence/postgres/crm-inbound-webhooks.migration";
 import { ensureConversationAgents } from "@/modules/conversation-agents/infrastructure/persistence/postgres/conversation-agents.migration";
+import { ensureDealerPolicyOverrides } from "@/modules/control/infrastructure/persistence/postgres/dealer-policy-overrides.migration";
 
 export async function initializeDatabase(pool: Pool, runtimeRole = "bdc"): Promise<void> {
   await ensureWebhookTables(pool);
@@ -49,13 +50,14 @@ export async function initializeDatabase(pool: Pool, runtimeRole = "bdc"): Promi
   await ensureTenantFeatureFlags(pool);
   await ensureMemoryTables(pool);
   const sharedDealerActivated = await ensureSharedDealerPolicy(pool);
-  console.info(`[SharedDealerPolicy] baseline=shared_dealer_v1 dealer_overrides=planned migrated=${sharedDealerActivated}`);
+  console.info(`[SharedDealerPolicy] baseline=shared_dealer_v1 dealer_overrides=versioned migrated=${sharedDealerActivated}`);
   await ensureDecisionLogsTable(pool);
   await ensureQualificationSignalTables(pool, runtimeRole);
   await ensureMetaMessagingTables(pool, runtimeRole);
   await ensureConversationAiShadowTables(pool);
   await ensureInternalDiagnosticAuditTable(pool);
   await ensureTenantRowLevelSecurity(pool);
+  await ensureDealerPolicyOverrides(pool, runtimeRole);
   await ensureRuntimeRolePrivileges(pool, runtimeRole);
 }
 

@@ -22,7 +22,7 @@ export async function bootstrapLocalAdmin(
   if (configured.every((value) => !value)) return false;
   const nodeEnvironment = environment.NODE_ENV;
   if (nodeEnvironment !== "development" && nodeEnvironment !== "production") {
-    throw new Error("BDC OS admin bootstrap is allowed only when NODE_ENV=development or production");
+    throw new Error("HGS CRM admin bootstrap is allowed only when NODE_ENV=development or production");
   }
   if (configured.some((value) => !value?.trim())) {
     throw new Error("BDC_ADMIN_EMAIL, BDC_ADMIN_NAME, and BDC_ADMIN_PASSWORD_HASH must all be set");

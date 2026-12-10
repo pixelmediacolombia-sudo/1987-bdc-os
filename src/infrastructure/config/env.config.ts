@@ -109,7 +109,8 @@ export function loadAppConfig(): AppConfig {
   const crmLocalInboundWebhookEnabled = booleanEnv("CRM_LOCAL_INBOUND_WEBHOOK_ENABLED", false);
   const conversationAgentsEnabled = booleanEnv('CONVERSATION_AGENTS_ENABLED', false);
   if (conversationAgentsEnabled && nodeEnv === 'production') throw new Error('CONVERSATION_AGENTS_ENABLED is available only outside production during the local build phase');
-  if (conversationAgentsEnabled && !conversationalModelApiKey) throw new Error('CONVERSATIONAL_MODEL_API_KEY is required when CONVERSATION_AGENTS_ENABLED=true');
+  // Keep local agent configuration available without a provider key; draft
+  // generation remains unavailable until the optional provider is configured.
   const conversationAgentModels = (process.env.OPENAI_CONVERSATION_AGENT_MODELS ?? process.env.CONVERSATIONAL_DRAFTING_MODEL ?? 'gpt-6-luna').split(',').map((value) => value.trim()).filter(Boolean);
   if (!conversationAgentModels.length || conversationAgentModels.some((model) => !/^gpt-[a-z0-9.-]+$/i.test(model))) throw new Error('OPENAI_CONVERSATION_AGENT_MODELS must contain allowed OpenAI GPT model IDs');
   if (crmLocalInboundWebhookEnabled && nodeEnv === "production") throw new Error("CRM_LOCAL_INBOUND_WEBHOOK_ENABLED is available only outside production");

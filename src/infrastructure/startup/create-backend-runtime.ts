@@ -14,6 +14,7 @@ import { HumanSuppressionService } from "@/modules/control/application/human-sup
 import { RedisBurstFlushQueue } from "@/modules/control/infrastructure/redis/redis-burst-flush-queue";
 import { ConversationHydrator } from "@/modules/memory/application/conversation-hydrator";
 import { LocalPolicyPackProvider } from "@/modules/memory/infrastructure/policies/local-policy-pack.provider";
+import { PostgresDealerPolicyOverridesRepository } from "@/modules/control/infrastructure/persistence/postgres/postgres-dealer-policy-overrides.repository";
 import { PostgresHydrationRepository } from "@/modules/memory/infrastructure/persistence/postgres/postgres-hydration.repository";
 import { PostgresOutboundMessageRegistry } from "@/modules/control/infrastructure/persistence/postgres/postgres-outbound-message-registry";
 import { createQualificationFlow } from "@/modules/control/infrastructure/composition/qualification-flow.composer";
@@ -71,7 +72,10 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
     metaMessagingConnections,
     new MetaGraphApiClient(config.metaGraphApiBaseUrl, config.metaGraphApiVersion),
   );
-  const policyPackProvider = new LocalPolicyPackProvider();
+  const policyPackProvider = new LocalPolicyPackProvider(
+    resolve(process.cwd(), "policies"),
+    new PostgresDealerPolicyOverridesRepository(pool),
+  );
   const hydrator = new ConversationHydrator(
     new PostgresHydrationRepository(pool),
     policyPackProvider,
@@ -193,7 +197,7 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
     outboundRegistry,
     outboundDeliveryReconciliation,
   );
-  // The internal operations dashboard reads BDC OS-owned data.
+  // The internal operations dashboard reads HGS CRM-owned data.
   const { createDashboardRouter } = require(resolve(process.cwd(), "dashboard/compiled/router.cjs"));
   const dashboardRouter = createDashboardRouter({
     pool,
@@ -257,6 +261,7 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
       crmLocalInboundWebhookEnabled: config.crmLocalInboundWebhookEnabled,
       conversationAgentsEnabled: config.conversationAgentsEnabled,
       conversationAgentModels: config.conversationAgentModels,
+      conversationAgentPolicyProvider: policyPackProvider,
       conversationAgentDraftGenerator: conversationAgentAdapter?.generate.bind(conversationAgentAdapter),
     }),
     crmInboundWebhook: { pool, enabled: config.crmLocalInboundWebhookEnabled },

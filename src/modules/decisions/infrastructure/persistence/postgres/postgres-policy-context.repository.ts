@@ -41,7 +41,7 @@ export class PostgresPolicyContextRepository implements PolicyContextRepositoryP
         [tenantId, contact.id],
       );
       await client.query("COMMIT");
-      const policies = await this.policyProvider.load(tenant.policy_version);
+      const policies = await this.policyProvider.load(tenant.policy_version, tenantId);
       return {
         tenant: {
           id: tenant.id,

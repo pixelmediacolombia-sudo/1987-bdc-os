@@ -6,6 +6,7 @@ import type { MetaCapiTenantConfig } from "@/modules/control/infrastructure/meta
 import type { ConversationReplySender } from "@/features/contacts/application/conversation-reply-sender.port";
 import type { SecretCryptor } from "@/modules/security/application/secret-cryptor.port";
 import type { AutomationWorkflowGenerationPort } from "@/modules/automations/application/automation-workflow-generation.port";
+import type { PolicyPackProviderPort } from "@/modules/memory/application/ports/policy-pack.provider.port";
 
 export type IdentityRouteOptions = {
   production: boolean;
@@ -29,6 +30,7 @@ export type IdentityRouteOptions = {
   crmLocalInboundWebhookEnabled?: boolean;
   conversationAgentsEnabled?: boolean;
   conversationAgentModels?: string[];
+  conversationAgentPolicyProvider?: PolicyPackProviderPort;
   conversationAgentDraftGenerator?: (model: string, input: import("@/modules/conversation-agents/presentation/http/conversation-agents.routes").ConversationAgentDraftInput) => Promise<string>;
 };
 

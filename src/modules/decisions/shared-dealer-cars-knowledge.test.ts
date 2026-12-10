@@ -6,7 +6,10 @@ import { LocalPolicyPackProvider } from "@/modules/memory/infrastructure/policie
 async function sharedDealerEngine(): Promise<SofiaConversationEngine> {
   const policy = await new LocalPolicyPackProvider().load("shared_dealer_v1");
   assert.ok(policy.sofia);
-  return new SofiaConversationEngine(policy.sofia);
+  return new SofiaConversationEngine({
+    ...policy.sofia,
+    downPaymentRanges: { sedan: { min: 1500, max: 2000 }, suv: { min: 2000, max: 3000 }, "work truck": { min: 2500 } },
+  });
 }
 
 test("shared policy contains common qualification guidance and no dealer identity or address", async () => {
@@ -15,7 +18,7 @@ test("shared policy contains common qualification guidance and no dealer identit
   assert.equal(policy.sofia?.knowledge?.id, "shared_dealer");
   assert.equal(policy.sofia?.knowledge?.dealer, undefined);
   assert.doesNotMatch(JSON.stringify(policy), /Dealer Demo|8606 Wise Ave|Baltimore/i);
-  assert.equal(policy.sofia?.downPaymentRanges["work truck"]?.min, 2500);
+  assert.deepEqual(policy.sofia?.downPaymentRanges, {});
   assert.equal(policy.sofia?.knowledge?.modelCategories.tacoma, "work truck");
   assert.doesNotMatch(policy.sofia?.knowledge?.requirements.es ?? "", /referencias/i);
 });
@@ -37,6 +40,22 @@ test("shared engine greets using the runtime dealer name and asks for the name w
   assert.doesNotMatch(result.response ?? "", /\$2,500/);
   assert.match(result.response ?? "", /¿Con quién tengo el gusto\?/);
   assert.doesNotMatch(result.response ?? "", /te llamas|¿cómo/);
+});
+
+test("unconfigured shared policy captures a down payment without inventing a target", async () => {
+  const policy = await new LocalPolicyPackProvider().load("shared_dealer_v1");
+  assert.ok(policy.sofia);
+  const engine = new SofiaConversationEngine(policy.sofia);
+  const result = engine.processTurn({
+    dealerName: "Dealer Demo Inc.",
+    latestMessage: "Tengo 1000 de enganche",
+    priorFacts: { vehicle_category: "suv", vehicle_use: "solo" },
+    turnCount: 2,
+    contactChannel: "WhatsApp",
+  });
+  assert.equal(result.facts.down_payment_declared, 1000);
+  assert.equal(result.facts.down_payment_push_target, undefined);
+  assert.doesNotMatch(result.response ?? "", /1,500|2,000|2,500/);
 });
 
 test("Dealer Demo normalizes 1k, does not reopen the down-payment box, and starts the staircase", async () => {
@@ -221,22 +240,23 @@ test("Dealer Demo supports the English response layer without changing the rules
     contactChannel: "Messenger",
     language: "en",
   });
-  assert.match(result.response ?? "", /ID|proof of income/i);
-  assert.match(result.response ?? "", /down payment/i);
+  assert.match(result.response ?? "", /advisor can confirm|policies of the dealer/i);
+  assert.match(result.response ?? "", /income documents/i);
   assert.equal((result.response?.match(/\?/g) ?? []).length, 1);
 });
 
 test("Dealer Demo classification follows A/B/C and does not ask employment length", async () => {
   const policy = await new LocalPolicyPackProvider().load("shared_dealer_v1");
   assert.ok(policy.sofia);
-  const a = classifyLead({ contact_name: "Juan", contact_channel: "whatsapp", vehicle_category: "suv", down_payment_declared: 2000, has_income_proof: true, purchase_timeline: "this_month" }, policy.sofia);
-  const b = classifyLead({ contact_name: "Juan", contact_channel: "whatsapp", vehicle_category: "suv", down_payment_declared: 1000, has_trade_in: true }, policy.sofia);
-  const c = classifyLead({ contact_name: "Juan", contact_channel: "whatsapp", vehicle_category: "suv", down_payment_declared: 1000, purchase_timeline: "none" }, policy.sofia);
+  const dealerPolicy = { ...policy.sofia, downPaymentRanges: { suv: { min: 2000 } } };
+  const a = classifyLead({ contact_name: "Juan", contact_channel: "whatsapp", vehicle_category: "suv", down_payment_declared: 2000, has_income_proof: true, purchase_timeline: "this_month" }, dealerPolicy);
+  const b = classifyLead({ contact_name: "Juan", contact_channel: "whatsapp", vehicle_category: "suv", down_payment_declared: 1000, has_trade_in: true }, dealerPolicy);
+  const c = classifyLead({ contact_name: "Juan", contact_channel: "whatsapp", vehicle_category: "suv", down_payment_declared: 1000, purchase_timeline: "none" }, dealerPolicy);
   assert.equal(a, "A");
   assert.equal(b, "B");
   assert.equal(c, "C");
 
-  const engine = new SofiaConversationEngine(policy.sofia);
+  const engine = new SofiaConversationEngine(dealerPolicy);
   const result = engine.processTurn({
     dealerName: "Dealer Demo Inc.",
     latestMessage: "Esta semana",
@@ -249,7 +269,7 @@ test("Dealer Demo classification follows A/B/C and does not ask employment lengt
   assert.doesNotMatch(result.response ?? "", /antigüedad|cuánto tiempo lleva trabajando/i);
 });
 
-test("Dealer Demo applies the purchase-intent filter and closes when the customer declines", async () => {
+test("Dealer Demo keeps timeline neutral and does not disqualify a customer who is not ready", async () => {
   const engine = await sharedDealerEngine();
   const filter = engine.processTurn({
     dealerName: "Dealer Demo Inc.",
@@ -260,7 +280,7 @@ test("Dealer Demo applies the purchase-intent filter and closes when the custome
     language: "es",
   });
   assert.equal(filter.facts.purchase_timeline, "none");
-  assert.match(filter.response ?? "", /esta semana|este mes/i);
+  assert.match(filter.response ?? "", /cuando esté listo/i);
 
   const close = engine.processTurn({
     dealerName: "Dealer Demo Inc.",
@@ -270,9 +290,9 @@ test("Dealer Demo applies the purchase-intent filter and closes when the custome
     contactChannel: "WhatsApp",
     language: "es",
   });
-  assert.equal(close.leadLevel, "C");
-  assert.match(close.response ?? "", /Cualquier cosa aquí estamos/i);
-  assert.equal(close.nextStep, "follow_up");
+  assert.notEqual(close.leadLevel, "C");
+  assert.doesNotMatch(close.response ?? "", /Cualquier cosa aquí estamos/i);
+  assert.equal(close.nextStep, "ask");
 });
 
 test("Dealer Demo handles a photo without commenting on price, condition or availability", async () => {

@@ -37,7 +37,7 @@ async function start(): Promise<void> {
     if (migrationPool !== pool) await migrationPool.end();
   }
   const runtime = await createBackendRuntime(config, pool, redis);
-  const server = runtime.app.listen(config.port, () => console.log(`1987 BDC OS backend listening on port ${config.port}`));
+  const server = runtime.app.listen(config.port, () => console.log(`1987 HGS CRM backend listening on port ${config.port}`));
 
   const shutdown = (signal: string) => {
     console.log(`Received ${signal}; shutting down`);

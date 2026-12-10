@@ -1,11 +1,12 @@
 import express from "express";
 import type { Pool } from "pg";
 import { ConversationAgentsController, type DraftGenerator } from "./controllers/conversation-agents.controller";
+import type { PolicyPackProviderPort } from "@/modules/memory/application/ports/policy-pack.provider.port";
 export type { ConversationAgentDraftInput } from "./controllers/conversation-agents.controller";
 
-export function createConversationAgentsRouter(pool: Pool, enabled: boolean, allowedModels: string[], draftGenerator?: DraftGenerator): express.Router {
+export function createConversationAgentsRouter(pool: Pool, enabled: boolean, allowedModels: string[], draftGenerator?: DraftGenerator, policyPackProvider?: PolicyPackProviderPort): express.Router {
   const router = express.Router();
-  const controller = new ConversationAgentsController(pool, enabled, allowedModels, draftGenerator);
+  const controller = new ConversationAgentsController(pool, enabled, allowedModels, draftGenerator, policyPackProvider);
   router.get("/conversation-agents/models", controller.getModels.bind(controller));
   router.get("/conversation-agents", controller.listAgents.bind(controller));
   router.post("/conversation-agents", controller.createAgent.bind(controller));

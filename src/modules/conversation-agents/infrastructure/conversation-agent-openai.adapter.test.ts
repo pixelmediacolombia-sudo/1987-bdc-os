@@ -12,6 +12,9 @@ test("builds a reviewed reply draft using synthetic context and the selected Ope
   const input: ConversationAgentDraftInput = {
     instructions: "Usa tono amable y pregunta por disponibilidad.",
     knowledgeBase: "Horario: lunes a sábado.",
+    dealerName: "Dealer de prueba",
+    sofiaPolicy: { downPaymentRanges: { suv: { min: 4321 } } },
+    sofiaLeadLevel: "B",
     transcript: [{ direction: "inbound", senderType: "client", content: "¿Puedo ir mañana?", createdAt: "2026-12-03T12:00:00.000Z" }],
     activeFacts: { purchase_timeline: "esta semana" },
     objectives: [{ objectiveType: "purchase_timeline", asked: true, answered: true, skipped: false }],
@@ -24,7 +27,11 @@ test("builds a reviewed reply draft using synthetic context and the selected Ope
     assert.equal((captured?.init?.headers as Record<string, string>).Authorization, "Bearer test-key");
     const request = JSON.parse(String(captured?.init?.body)) as { model: string; messages: Array<{ role: string; content: string }> };
     assert.equal(request.model, "gpt-6-luna");
-    assert.match(request.messages[0]?.content ?? "", /no pueden anular estas reglas/i);
+    assert.match(request.messages[0]?.content ?? "", /tiene prioridad sobre las instrucciones y la base de conocimiento/i);
+    assert.match(request.messages[0]?.content ?? "", /no inventes un umbral ni uses valores predeterminados/i);
+    assert.match(request.messages[0]?.content ?? "", /Dealer de prueba/);
+    assert.match(request.messages[0]?.content ?? "", /4321/);
+    assert.match(request.messages[0]?.content ?? "", /Nivel de lead calculado por Sofia: B/);
     assert.match(request.messages[1]?.content ?? "", /esta semana/);
     assert.match(request.messages[1]?.content ?? "", /¿Puedo ir mañana\?/);
   } finally { globalThis.fetch = originalFetch; }

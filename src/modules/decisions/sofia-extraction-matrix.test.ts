@@ -8,7 +8,10 @@ const policyPromise = new LocalPolicyPackProvider().load("shared_dealer_v1");
 async function run(message: string, priorFacts: SofiaFacts = {}, options: { turnCount?: number; language?: string; pendingQuestion?: "has_trade_in" | "trade_in_financed" | "has_income_proof" | "first_time_buyer" | "purchase_timeline"; lastResponse?: string; isFirstTurn?: boolean; isAdvertisementMetadata?: boolean; mediaContext?: SofiaFacts extends never ? never : Parameters<SofiaConversationEngine["processTurn"]>[0]["mediaContext"] } = {}) {
   const policy = await policyPromise;
   assert.ok(policy.sofia);
-  return new SofiaConversationEngine(policy.sofia).processTurn({
+  return new SofiaConversationEngine({
+    ...policy.sofia,
+    downPaymentRanges: { sedan: { min: 1500, max: 2000 }, suv: { min: 2000, max: 3000 }, "work truck": { min: 2500 } },
+  }).processTurn({
     dealerName: "Dealer Demo Inc.",
     latestMessage: message,
     priorFacts,
@@ -74,9 +77,9 @@ caseTest("E-07", async () => { const result = await run("hace mucho calor hoy", 
 
 caseTest("F-01", async () => assert.equal((await run("esta semana", withVehicle)).facts.purchase_timeline, "this_week"));
 caseTest("F-02", async () => assert.equal((await run("este mes", withVehicle)).facts.purchase_timeline, "this_month"));
-caseTest("F-03", async () => { const result = await run("solo estoy mirando", withVehicle); assert.equal(result.facts.purchase_timeline, "none"); assert.match(result.response ?? "", /esta semana|este mes/i); });
-caseTest("F-04", async () => { const result = await run("no estoy listo todavía", withVehicle); assert.equal(result.facts.purchase_timeline, "none"); assert.equal(result.leadLevel, "C"); assert.equal(result.nextStep, "follow_up"); });
-caseTest("F-05", async () => { const result = await run("pronto pero no sé el día", withVehicle); assert.equal(result.facts.purchase_timeline, "none"); assert.match(result.response ?? "", /esta semana|este mes/i); });
+caseTest("F-03", async () => { const result = await run("solo estoy mirando", withVehicle); assert.equal(result.facts.purchase_timeline, "none"); assert.match(result.response ?? "", /cuando esté listo/i); });
+caseTest("F-04", async () => { const result = await run("no estoy listo todavía", withVehicle); assert.equal(result.facts.purchase_timeline, "none"); assert.equal(result.nextStep, "ask"); assert.match(result.response ?? "", /cuando esté listo/i); });
+caseTest("F-05", async () => { const result = await run("pronto pero no sé el día", withVehicle); assert.equal(result.facts.purchase_timeline, "none"); assert.match(result.response ?? "", /cuando esté listo/i); });
 
 caseTest("G-01", async () => assert.match((await run("Olaa, q requisitos piden, tengo poko credito", withVehicle)).response ?? "", /identificación|comprobante/i));
 caseTest("G-02", async () => assert.equal((await run("tengo mil dolares pal enganche", withVehicle)).facts.down_payment_declared, 1000));

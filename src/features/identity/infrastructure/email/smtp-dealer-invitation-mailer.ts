@@ -46,7 +46,7 @@ export function createSmtpDealerInvitationMailer(
     secure: environment.SMTP_SECURE?.trim().toLowerCase() === "true",
     ...(username && password ? { auth: { user: username, pass: password } } : {}),
   });
-  const fromName = environment.SMTP_FROM_NAME?.trim() || "BDC OS";
+  const fromName = environment.SMTP_FROM_NAME?.trim() || "HGS CRM";
 
   return {
     async send(input) {
@@ -56,9 +56,9 @@ export function createSmtpDealerInvitationMailer(
       await transporter.sendMail({
         from: { name: fromName, address: fromEmail },
         to: input.to,
-        subject: `Invitación para acceder a ${input.dealerName} en BDC OS`,
-        text: `Hola ${input.displayName},\n\n${input.dealerName} te invitó a BDC OS. Define tu contraseña personal desde este enlace: ${input.invitationUrl}\n\nEl enlace vence en ${input.expiresInHours} horas y solo se puede usar una vez. Si no esperabas esta invitación, ignora este correo.`,
-        html: `<!doctype html><html lang="es"><meta charset="utf-8"><body style="margin:0;background:#f5f5f3;color:#191919;font:16px Arial,sans-serif"><main style="max-width:520px;margin:40px auto;padding:32px;background:#fff;border:1px solid #e4e3df;border-radius:14px"><p style="font-size:12px;font-weight:bold;letter-spacing:2px">BDC OS</p><h1 style="font-size:25px">Activa tu acceso</h1><p>Hola ${displayName},</p><p><strong>${dealerName}</strong> te invitó a usar BDC OS. Crea una contraseña personal para completar la configuración de tu cuenta.</p><p style="margin:28px 0"><a href="${safeUrl}" style="display:inline-block;padding:13px 18px;background:#171717;color:#fff;text-decoration:none;border-radius:7px;font-weight:bold">Definir contraseña</a></p><p style="font-size:13px;color:#6c6c66">Este enlace es de un solo uso y vence en ${input.expiresInHours} horas. Si no esperabas esta invitación, puedes ignorar este correo.</p></main></body></html>`,
+        subject: `Invitación para acceder a ${input.dealerName} en HGS CRM`,
+        text: `Hola ${input.displayName},\n\n${input.dealerName} te invitó a HGS CRM. Define tu contraseña personal desde este enlace: ${input.invitationUrl}\n\nEl enlace vence en ${input.expiresInHours} horas y solo se puede usar una vez. Si no esperabas esta invitación, ignora este correo.`,
+        html: `<!doctype html><html lang="es"><meta charset="utf-8"><body style="margin:0;background:#f5f5f3;color:#191919;font:16px Arial,sans-serif"><main style="max-width:520px;margin:40px auto;padding:32px;background:#fff;border:1px solid #e4e3df;border-radius:14px"><p style="font-size:12px;font-weight:bold;letter-spacing:2px">HGS CRM</p><h1 style="font-size:25px">Activa tu acceso</h1><p>Hola ${displayName},</p><p><strong>${dealerName}</strong> te invitó a usar HGS CRM. Crea una contraseña personal para completar la configuración de tu cuenta.</p><p style="margin:28px 0"><a href="${safeUrl}" style="display:inline-block;padding:13px 18px;background:#171717;color:#fff;text-decoration:none;border-radius:7px;font-weight:bold">Definir contraseña</a></p><p style="font-size:13px;color:#6c6c66">Este enlace es de un solo uso y vence en ${input.expiresInHours} horas. Si no esperabas esta invitación, puedes ignorar este correo.</p></main></body></html>`,
       });
     },
   };

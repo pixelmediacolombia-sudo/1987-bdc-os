@@ -405,7 +405,7 @@ async function executeContactTagNode(
     await client.query(
       `INSERT INTO public.admin_audit_events
          (actor_user_id,actor_email,actor_name,target_tenant_id,dealer_name,category,action,outcome,summary,reference_id,entity_id)
-       VALUES (NULL,'automation@system.local','Automatización BDC OS',$1::uuid,$2,'contacts',$3,'success',$4,$5,$6)`,
+       VALUES (NULL,'automation@system.local','Automatización HGS CRM',$1::uuid,$2,'contacts',$3,'success',$4,$5,$6)`,
       [tenantId, dealer.rows[0]?.dealer_name ?? null, node.config.action === "add" ? "contact.tag_added_by_automation" : "contact.tag_removed_by_automation", `La automatización ${node.config.action === "add" ? "añadió" : "quitó"} la etiqueta ${tag}.`, `automation:${runId}:${node.id}`, event.entity.id],
     );
   }
@@ -446,7 +446,7 @@ async function executeContactFieldNode(
     await client.query(
       `INSERT INTO public.admin_audit_events
          (actor_user_id,actor_email,actor_name,target_tenant_id,dealer_name,category,action,outcome,summary,reference_id,entity_id)
-       VALUES (NULL,'automation@system.local','Automatización BDC OS',$1::uuid,$2,'contacts','contact.field_updated_by_automation','success',$3,$4,$5)`,
+       VALUES (NULL,'automation@system.local','Automatización HGS CRM',$1::uuid,$2,'contacts','contact.field_updated_by_automation','success',$3,$4,$5)`,
       [tenantId, dealer.rows[0]?.dealer_name ?? null, `La automatización actualizó el campo ${node.config.field} del contacto.`, `automation:${runId}:${node.id}`, event.entity.id],
     );
   }
@@ -487,7 +487,7 @@ async function executeOpportunityStageNode(
     await client.query(
       `INSERT INTO public.admin_audit_events
          (actor_user_id,actor_email,actor_name,target_tenant_id,dealer_name,category,action,outcome,summary,reference_id,entity_id)
-       VALUES (NULL,'automation@system.local','Automatización BDC OS',$1::uuid,$2,'opportunities',
+       VALUES (NULL,'automation@system.local','Automatización HGS CRM',$1::uuid,$2,'opportunities',
                'opportunity.stage_changed_by_automation','success',$3,$4,$5)`,
       [tenantId, dealer.rows[0]?.dealer_name ?? null, `La automatización cambió ${opportunity.title} a ${node.config.stage}.`, `automation:${runId}:${node.id}`, event.entity.id],
     );
@@ -526,7 +526,7 @@ async function executeAppointmentStatusNode(
     await client.query(
       `INSERT INTO public.admin_audit_events
          (actor_user_id,actor_email,actor_name,target_tenant_id,dealer_name,category,action,outcome,summary,reference_id,entity_id)
-       VALUES (NULL,'automation@system.local','Automatización BDC OS',$1::uuid,$2,'appointments','appointment.status_updated_by_automation','success',$3,$4,$5)`,
+       VALUES (NULL,'automation@system.local','Automatización HGS CRM',$1::uuid,$2,'appointments','appointment.status_updated_by_automation','success',$3,$4,$5)`,
       [tenantId, dealer.rows[0]?.dealer_name ?? null, `La automatización cambió la cita ${current.title} a ${node.config.status}.`, `automation:${runId}:${node.id}`, event.entity.id],
     );
   }
@@ -571,7 +571,7 @@ async function executeConversationAssignmentNode(
     await client.query(
       `INSERT INTO public.admin_audit_events
          (actor_user_id,actor_email,actor_name,target_tenant_id,dealer_name,category,action,outcome,summary,reference_id,entity_id)
-       VALUES (NULL,'automation@system.local','Automatización BDC OS',$1::uuid,$2,'contacts','conversation.assigned_by_automation','success',$3,$4,$5)`,
+       VALUES (NULL,'automation@system.local','Automatización HGS CRM',$1::uuid,$2,'contacts','conversation.assigned_by_automation','success',$3,$4,$5)`,
       [tenantId, dealer.rows[0]?.dealer_name ?? null, node.config.assignedUserId ? "La automatización asignó la conversación a un asesor." : "La automatización quitó la asignación de la conversación.", `automation:${runId}:${node.id}`, event.entity.id],
     );
   }
@@ -595,7 +595,7 @@ async function executeConversationReadStatusNode(
     await client.query("SELECT set_config('app.automation_origin','system',true)");
     await client.query("UPDATE public.conversations SET read_at=CASE WHEN $3::boolean THEN COALESCE(read_at,now()) ELSE NULL END WHERE tenant_id=$1::uuid AND id=$2::uuid AND (read_at IS NOT NULL) IS DISTINCT FROM $3::boolean", [tenantId, event.entity.id, node.config.isRead]);
     const dealer = await client.query<{ dealer_name: string }>("SELECT dealer_name FROM public.tenants WHERE dealer_id=$1::uuid", [tenantId]);
-    await client.query("INSERT INTO public.admin_audit_events (actor_user_id,actor_email,actor_name,target_tenant_id,dealer_name,category,action,outcome,summary,reference_id,entity_id) VALUES (NULL,'automation@system.local','Automatización BDC OS',$1::uuid,$2,'contacts','conversation.read_status_updated_by_automation','success',$3,$4,$5)", [tenantId, dealer.rows[0]?.dealer_name ?? null, node.config.isRead ? "La automatización marcó la conversación como leída." : "La automatización marcó la conversación como no leída.", "automation:" + runId + ":" + node.id, event.entity.id]);
+    await client.query("INSERT INTO public.admin_audit_events (actor_user_id,actor_email,actor_name,target_tenant_id,dealer_name,category,action,outcome,summary,reference_id,entity_id) VALUES (NULL,'automation@system.local','Automatización HGS CRM',$1::uuid,$2,'contacts','conversation.read_status_updated_by_automation','success',$3,$4,$5)", [tenantId, dealer.rows[0]?.dealer_name ?? null, node.config.isRead ? "La automatización marcó la conversación como leída." : "La automatización marcó la conversación como no leída.", "automation:" + runId + ":" + node.id, event.entity.id]);
   }
   return { nextNodeId: findAutomationNextNode(definition, node.id, "next"), finished: false, output: { conversationId: event.entity.id, previousIsRead: current.is_read, isRead: node.config.isRead, changed } };
 }
@@ -640,7 +640,7 @@ async function executeCreateTaskNode(
   if (created) {
     const dealer = await client.query<{ dealer_name: string }>("SELECT dealer_name FROM public.tenants WHERE dealer_id=$1::uuid",[tenantId]);
     await client.query(
-      "INSERT INTO public.admin_audit_events (actor_user_id,actor_email,actor_name,target_tenant_id,dealer_name,category,action,outcome,summary,reference_id,entity_id) VALUES (NULL,'automation@system.local','Automatización BDC OS',$1::uuid,$2,'tasks','task.created_by_automation','success',$3,$4,$5)",
+      "INSERT INTO public.admin_audit_events (actor_user_id,actor_email,actor_name,target_tenant_id,dealer_name,category,action,outcome,summary,reference_id,entity_id) VALUES (NULL,'automation@system.local','Automatización HGS CRM',$1::uuid,$2,'tasks','task.created_by_automation','success',$3,$4,$5)",
       [tenantId,dealer.rows[0]?.dealer_name ?? null,"La automatización creó la tarea " + node.config.title.trim() + ".",referenceId,task.id],
     );
   }
@@ -681,7 +681,7 @@ async function executeOpportunityAssignmentNode(
     await client.query(
       `INSERT INTO public.admin_audit_events
          (actor_user_id,actor_email,actor_name,target_tenant_id,dealer_name,category,action,outcome,summary,reference_id,entity_id)
-       VALUES (NULL,'automation@system.local','Automatización BDC OS',$1::uuid,$2,'opportunities','opportunity.assigned_by_automation','success',$3,$4,$5)`,
+       VALUES (NULL,'automation@system.local','Automatización HGS CRM',$1::uuid,$2,'opportunities','opportunity.assigned_by_automation','success',$3,$4,$5)`,
       [tenantId, dealer.rows[0]?.dealer_name ?? null, node.config.assignedUserId ? `La automatización asignó la oportunidad ${current.title} a un asesor.` : `La automatización quitó la asignación de la oportunidad ${current.title}.`, `automation:${runId}:${node.id}`, event.entity.id],
     );
   }

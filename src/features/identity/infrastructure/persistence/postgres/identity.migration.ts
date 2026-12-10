@@ -64,9 +64,9 @@ CREATE INDEX IF NOT EXISTS dealer_invitations_pending_email_idx
   WHERE accepted_at IS NULL AND revoked_at IS NULL;
 
 COMMENT ON TABLE public.app_users IS
-  'Human login accounts for BDC OS. Dealers/companies remain tenants.';
+  'Human login accounts for HGS CRM. Dealers/companies remain tenants.';
 COMMENT ON TABLE public.user_tenant_memberships IS
-  'Associates regular BDC OS users with one or more dealer tenants.';
+  'Associates regular HGS CRM users with one or more dealer tenants.';
 COMMENT ON TABLE public.app_sessions IS
   'Opaque, revocable web sessions. Only a SHA-256 digest of the browser token is stored.';
 COMMENT ON TABLE public.dealer_invitations IS

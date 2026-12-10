@@ -1,10 +1,15 @@
 import express, { type Request, type Response } from "express";
 import type { Pool } from "pg";
 import { dealerUser, isMember, UUID, withTenant } from "@/features/contacts/presentation/http/contacts.route-helpers";
+import type { PolicyPackProviderPort } from "@/modules/memory/application/ports/policy-pack.provider.port";
+import { sofiaPolicyFromPolicyPack, type SofiaLeadLevel, type SofiaPolicy } from "@/modules/decisions/domain/sofia-conversation";
 
 export type ConversationAgentDraftInput = {
   instructions: string;
   knowledgeBase: string;
+  dealerName: string;
+  sofiaPolicy: SofiaPolicy;
+  sofiaLeadLevel?: SofiaLeadLevel;
   transcript: Array<{ direction: string; senderType: string; content: string; createdAt: string }>;
   activeFacts: Record<string, string>;
   objectives: Array<{ objectiveType: string; asked: boolean; answered: boolean; skipped: boolean }>;
@@ -18,7 +23,13 @@ const MAX_KNOWLEDGE = 6000;
 const agentDraftAttempts = new Map<string, number[]>();
 
 export class ConversationAgentsController {
-  constructor(private readonly pool: Pool, private readonly enabled: boolean, private readonly allowedModels: string[], private readonly draftGenerator?: DraftGenerator) {}
+  constructor(
+    private readonly pool: Pool,
+    private readonly enabled: boolean,
+    private readonly allowedModels: string[],
+    private readonly draftGenerator?: DraftGenerator,
+    private readonly policyPackProvider?: PolicyPackProviderPort,
+  ) {}
 
   async getModels(request: Request, response: Response): Promise<void> {
     const access = await this.authorize(request, response, this.queryDealerId(request));
@@ -106,6 +117,13 @@ export class ConversationAgentsController {
           `SELECT contact_id::text AS "contactId" FROM public.conversations WHERE tenant_id=$1::uuid AND id=$2::uuid AND state='open'`, [dealerId, conversationId],
         )).rows[0];
         if (!conversation) return { kind: "conversationMissing" as const };
+        const tenant = (await client.query<{ dealerName: string | null; policyVersion: string }>(
+          `SELECT dealer_name AS "dealerName",policy_version AS "policyVersion" FROM public.tenants WHERE dealer_id=$1::uuid`, [dealerId],
+        )).rows[0];
+        if (!tenant) return { kind: "tenantMissing" as const };
+        const sofiaState = (await client.query<{ leadLevel: SofiaLeadLevel }>(
+          `SELECT lead_level AS "leadLevel" FROM public.sofia_conversation_state WHERE tenant_id=$1::uuid AND contact_id=$2::uuid LIMIT 1`, [dealerId, conversation.contactId],
+        )).rows[0];
         const transcript = (await client.query<{ direction: string; senderType: string; content: string; createdAt: Date | string }>(
           `SELECT direction,sender_type AS "senderType",left(content,2000) AS content,created_at AS "createdAt" FROM public.messages WHERE tenant_id=$1::uuid AND conversation_id=$2::uuid ORDER BY created_at DESC,id DESC LIMIT 12`, [dealerId, conversationId],
         )).rows.reverse();
@@ -115,14 +133,32 @@ export class ConversationAgentsController {
         const objectives = (await client.query<{ objectiveType: string; asked: boolean; answered: boolean; skipped: boolean }>(
           `SELECT objective_type AS "objectiveType",asked,answered,skipped FROM public.objectives WHERE tenant_id=$1::uuid AND contact_id=$2::uuid ORDER BY objective_type`, [dealerId, conversation.contactId],
         )).rows;
-        return { kind: "ready" as const, model: agent.model, input: { instructions: agent.instructions, knowledgeBase: agent.knowledgeBase, transcript: transcript.map((message) => ({ ...message, createdAt: new Date(message.createdAt).toISOString() })), activeFacts: Object.fromEntries(facts.map((fact) => [fact.key, fact.value])), objectives } };
+        return {
+          kind: "ready" as const,
+          model: agent.model,
+          policyVersion: tenant.policyVersion,
+          dealerName: tenant.dealerName ?? "",
+          sofiaLeadLevel: sofiaState?.leadLevel,
+          input: {
+            instructions: agent.instructions,
+            knowledgeBase: agent.knowledgeBase,
+            dealerName: tenant.dealerName ?? "",
+            sofiaLeadLevel: sofiaState?.leadLevel,
+            transcript: transcript.map((message) => ({ ...message, createdAt: new Date(message.createdAt).toISOString() })),
+            activeFacts: Object.fromEntries(facts.map((fact) => [fact.key, fact.value])),
+            objectives,
+          },
+        };
       });
       if (context.kind === "agentMissing") { response.status(404).json({ error: "No encontramos ese asistente." }); return; }
       if (context.kind === "agentDisabled") { response.status(409).json({ error: "Activa el asistente antes de generar un borrador." }); return; }
       if (context.kind === "modelInvalid") { response.status(422).json({ error: "El modelo guardado ya no está permitido." }); return; }
       if (context.kind === "conversationMissing") { response.status(404).json({ error: "No encontramos una conversación abierta en este dealer." }); return; }
+      if (context.kind === "tenantMissing") { response.status(404).json({ error: "No encontramos la configuración de este dealer." }); return; }
+      if (!this.policyPackProvider) { response.status(503).json({ error: "La configuración de Sofia no está disponible para este dealer." }); return; }
       if (!reserveDraftAttempt(`${dealerId}:${access.userId}`)) { response.status(429).json({ error: "Alcanzaste el límite local de borradores. Espera un minuto e inténtalo de nuevo." }); return; }
-      const draft = (await this.draftGenerator(context.model, context.input)).trim();
+      const policyPack = await this.policyPackProvider.load(context.policyVersion, dealerId);
+      const draft = (await this.draftGenerator(context.model, { ...context.input, sofiaPolicy: sofiaPolicyFromPolicyPack(policyPack) })).trim();
       if (!draft || draft.length > 2000) { response.status(502).json({ error: "OpenAI devolvió un borrador vacío o demasiado largo." }); return; }
       response.json({ draft, model: context.model });
     } catch (error) {

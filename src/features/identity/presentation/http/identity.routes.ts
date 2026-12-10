@@ -4,6 +4,7 @@ import { createSessionRoutes } from "./routes/session.routes";
 import { createAdminOverviewRoutes } from "./routes/admin-overview.routes";
 import { createAdminDealerRoutes } from "./routes/admin-dealer.routes";
 import { createAdminDealerMutationRoutes } from "./routes/admin-dealer-mutations.routes";
+import { createAdminDealerPolicyRoutes } from "./routes/admin-dealer-policy.routes";
 import { createInvitationRoutes } from "./routes/invitation.routes";
 import { createContactsRouter } from "@/features/contacts/presentation/http/contacts.routes";
 import { createOpportunitiesRouter } from "@/features/opportunities/presentation/http/opportunities.routes";
@@ -22,6 +23,7 @@ export function createIdentityRouter(pool: Pool, options: IdentityRouteOptions):
   router.use(createAdminOverviewRoutes(pool, options));
   router.use(createAdminDealerRoutes(pool, options));
   router.use(createAdminDealerMutationRoutes(pool, options));
+  router.use(createAdminDealerPolicyRoutes(pool));
   router.use(createInvitationRoutes(pool, options));
   router.use(createContactsRouter(pool, options.conversationReplySender));
   router.use(createContactReportsRouter(pool));
@@ -30,7 +32,7 @@ export function createIdentityRouter(pool: Pool, options: IdentityRouteOptions):
   router.use(createTasksRouter(pool));
   router.use(createNotificationsRouter(pool));
   router.use(createCrmInboundWebhookSettingsRouter(pool, options.crmLocalInboundWebhookEnabled ?? false));
-  router.use(createConversationAgentsRouter(pool, options.conversationAgentsEnabled ?? false, options.conversationAgentModels ?? [], options.conversationAgentDraftGenerator));
+  router.use(createConversationAgentsRouter(pool, options.conversationAgentsEnabled ?? false, options.conversationAgentModels ?? [], options.conversationAgentDraftGenerator, options.conversationAgentPolicyProvider));
   router.use(createAutomationWorkflowsRouter(
     pool,
     options.automationAiClassificationEnabled ?? false,

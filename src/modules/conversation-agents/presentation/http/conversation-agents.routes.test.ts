@@ -22,7 +22,8 @@ function harness(options: { member?: boolean; agentEnabled?: boolean; dealerId?:
     connect: async () => ({
       query: async (sql: string) => {
         if (/user_tenant_memberships/.test(sql)) return { rows: [], rowCount: member ? 1 : 0 };
-        if (/FROM public\.tenants/.test(sql)) return { rows: [], rowCount: 1 };
+        if (/FROM public\.tenants/.test(sql)) return { rows: [{ dealerName: "Dealer de prueba", policyVersion: "shared_dealer_v1" }], rowCount: 1 };
+        if (/FROM public\.sofia_conversation_state/.test(sql)) return { rows: [{ leadLevel: "B" }], rowCount: 1 };
         if (/SELECT instructions,knowledge_base/.test(sql)) return { rows: [{ instructions: "Responde con amabilidad.", knowledgeBase: "Horario comercial: 9 a 5.", model: "gpt-6-luna", enabled: options.agentEnabled ?? true }], rowCount: 1 };
         if (/FROM public\.conversations/.test(sql)) return { rows: [{ contactId: CONTACT_ID }], rowCount: 1 };
         if (/FROM public\.messages/.test(sql)) return { rows: [{ direction: "inbound", senderType: "client", content: "¿Puedo ir mañana?", createdAt: new Date("2026-12-03T12:00:00.000Z") }], rowCount: 1 };
@@ -33,15 +34,25 @@ function harness(options: { member?: boolean; agentEnabled?: boolean; dealerId?:
       release: () => undefined,
     }),
   } as unknown as Pool;
-  const provider = async (model: string, input: { transcript: Array<{ content: string }> }) => {
+  const provider = async (model: string, input: { dealerName: string; sofiaPolicy: { downPaymentRanges: Record<string, { min?: number }> }; sofiaLeadLevel?: string; transcript: Array<{ content: string }> }) => {
     generateCalls += 1;
     assert.equal(model, "gpt-6-luna");
+    assert.equal(input.dealerName, "Dealer de prueba");
+    assert.deepEqual(input.sofiaPolicy.downPaymentRanges, { suv: { min: 4321 } });
+    assert.equal(input.sofiaLeadLevel, "B");
     assert.equal(input.transcript[0]?.content, "¿Puedo ir mañana?");
     return "Claro, ¿qué horario te funciona?";
   };
+  const policyProvider = {
+    load: async (version: string, tenantId?: string) => {
+      assert.equal(version, "shared_dealer_v1");
+      assert.equal(tenantId, dealerId);
+      return { version, downPayment: { min: null, max: null, currency: "USD" }, quietHours: { enabled: false, start: null, end: null }, humanHandoff: { enabled: true, triggers: [] }, sofia: { downPaymentRanges: { suv: { min: 4321 } } } };
+    },
+  };
   const app = express();
   app.use(express.json());
-  app.use("/auth", createConversationAgentsRouter(pool, true, ["gpt-6-luna"], provider));
+  app.use("/auth", createConversationAgentsRouter(pool, true, ["gpt-6-luna"], provider, policyProvider));
   const server = app.listen(0, "127.0.0.1");
   return { server, calls: () => generateCalls };
 }

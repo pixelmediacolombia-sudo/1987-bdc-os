@@ -27,7 +27,7 @@ export class ConversationHydrator {
       this.repository.loadActiveFacts(normalizedTenantId, contactConversation.contact.id),
       this.repository.loadObjectives(normalizedTenantId, contactConversation.contact.id),
     ]);
-    const policies = await this.policyPackProvider.load(tenant.policyVersion);
+    const policies = await this.policyPackProvider.load(tenant.policyVersion, normalizedTenantId);
 
     return {
       tenant: { ...tenant, financialPolicy: tenant.financialPolicy ?? {}, policies },

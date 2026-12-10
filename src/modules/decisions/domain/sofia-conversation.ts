@@ -31,7 +31,7 @@ export type SofiaFacts = {
   handoff_completed?: boolean;
 };
 
-export type SofiaDownPaymentRange = { min: number; max?: number };
+export type SofiaDownPaymentRange = { min?: number; max?: number };
 
 export type SofiaPolicy = {
   downPaymentRanges: Record<string, SofiaDownPaymentRange>;
@@ -81,15 +81,7 @@ export type SofiaTurnResult = {
 };
 
 export const DEFAULT_SOFIA_POLICY: SofiaPolicy = {
-  downPaymentRanges: {
-    sedan: { min: 1_500, max: 2_000 },
-    suv: { min: 2_000, max: 3_000 },
-    "work truck": { min: 3_500 },
-    van: { min: 3_500 },
-    sport: { min: 3_500 },
-    luxury: { min: 3_500 },
-    default: { min: 1_500 },
-  },
+  downPaymentRanges: {},
 };
 
 export function sofiaPolicyFromPolicyPack(policy: { sofia?: SofiaPolicy }): SofiaPolicy {
@@ -107,14 +99,14 @@ export class SofiaConversationEngine {
     if (this.policy.knowledge) {
       return processDealerTurn(input, this.policy, this.policy.knowledge);
     }
-    const extractedFacts = extractFacts(input.latestMessage, input.priorFacts);
+    const extractedFacts = extractFacts(input.latestMessage, input.priorFacts, false, undefined, this.policy);
     const facts = mergeFacts(input.priorFacts, factsFromMedia(input.mediaContext), extractedFacts);
     const contactChannel = normalizeContactChannel(input.contactChannel);
     if (contactChannel) facts.contact_channel = contactChannel;
     applyPushDecision(facts, input.latestMessage);
     const contactCaptured = hasContactPath(facts);
-    const hardRuleFailure = hasHardRuleFailure(facts);
-    const hardRulesVerified = hasVerifiedHardRules(facts);
+    const hardRuleFailure = false;
+    const hardRulesVerified = true;
     const leadLevel = classifyLead(facts, this.policy);
     const reaction = reactionFor(input, extractedFacts, facts);
 
@@ -131,7 +123,10 @@ export class SofiaConversationEngine {
 
     if (hardRuleFailure) return makeResult(facts, "C", [reaction ?? "Gracias por compartirlo.", "Con eso el gerente puede revisar contigo la mejor opción de seguimiento."], "follow_up", contactCaptured, true);
     if (isStrongPurchaseSignal(facts)) return makeResult(facts, leadLevel, [reaction ?? "Perfecto.", "Ya le paso tu información al gerente para que te ayude con los números exactos."], "handoff", contactCaptured, false);
-    const pushTarget = nextPushTarget(facts.down_payment_declared);
+    const configuredMinimum = dealerMinimum(facts, this.policy);
+    const pushTarget = facts.down_payment_declared !== undefined && configuredMinimum !== undefined && facts.down_payment_declared < configuredMinimum
+      ? configuredMinimum
+      : undefined;
     if (pushTarget !== undefined && facts.push_accepted === undefined) {
       facts.down_payment_push_target = pushTarget;
       return makeResult(facts, "B", [reaction ?? "Gracias por compartir tu enganche.", `Para una ${facts.vehicle_category ?? "opción como esa"}, llegar a $${pushTarget.toLocaleString("en-US")} puede ayudar con una mejor aprobación y un pago mensual más cómodo. ¿Te sería posible llegar a ese monto?`], "ask", contactCaptured, false);
@@ -159,6 +154,7 @@ function processDealerTurn(input: SofiaTurnInput, policy: SofiaPolicy, knowledge
     input.priorFacts,
     true,
     input.pendingQuestion ?? dealerPendingQuestion(input.priorFacts.negotiation_step),
+    policy,
   );
   const noTimelineDetected = extractedFacts.purchase_timeline === "none";
   if (!extractedFacts.contact_name && isDealerStandaloneName(input.latestMessage, input.priorFacts)) {
@@ -192,7 +188,7 @@ function processDealerTurn(input: SofiaTurnInput, policy: SofiaPolicy, knowledge
   }
   applyPushDecision(facts, cleanMessage);
   const contactCaptured = hasDealerContactPath(facts);
-  const hardRuleFailure = hasHardRuleFailure(facts);
+  const hardRuleFailure = false;
   const leadLevel = classifyLead(facts, policy);
   const directAnswer = dealerAnswer(input.latestMessage, facts, policy, knowledge, language);
   const acknowledgement = dealerAcknowledgement(extractedFacts, facts, language, input.priorFacts);
@@ -204,13 +200,7 @@ function processDealerTurn(input: SofiaTurnInput, policy: SofiaPolicy, knowledge
     ], "ask", contactCaptured, hardRuleFailure);
   }
 
-  if (facts.purchase_timeline === "none" && noTimelineDetected && /no estoy listo|not ready/i.test(cleanMessage)) {
-    return makeResult(facts, "C", [knowledge.notQualifiedClose[language]], "follow_up", contactCaptured, false);
-  }
-  if (facts.purchase_timeline === "none" && noTimelineDetected && input.priorFacts.purchase_timeline === "none") {
-    return makeResult(facts, "C", [knowledge.notQualifiedClose[language]], "follow_up", contactCaptured, false);
-  }
-  if (facts.purchase_timeline === "none" && noTimelineDetected) {
+  if (facts.purchase_timeline === "none" && noTimelineDetected && input.priorFacts.purchase_timeline !== "none") {
     return makeResult(
       facts,
       leadLevel,
@@ -252,10 +242,6 @@ function processDealerTurn(input: SofiaTurnInput, policy: SofiaPolicy, knowledge
 
   if (hardRuleFailure) {
     return makeResult(facts, "C", [acknowledgement ?? dealerThanks(language), dealerSafeExit(knowledge, language)], "follow_up", contactCaptured, true);
-  }
-
-  if (input.priorFacts.purchase_timeline === "none" && /^(?:no|nop|todav[ií]a no|no estoy listo|not yet|not right now)\b/.test(stripAdMetadata(input.latestMessage).trim().toLowerCase())) {
-    return makeResult(facts, "C", [knowledge.notQualifiedClose[language]], "follow_up", contactCaptured, false);
   }
 
   const staircase = dealerNegotiationStaircase(facts, input.priorFacts, policy, knowledge, language, extractedFacts, directAnswer);
@@ -324,8 +310,7 @@ function dealerNextQuestion(
   if (facts.has_trade_in === true && !facts.trade_in_description) return language === "en" ? "What year and model is it?" : "¿De qué año y modelo es?";
   if (facts.first_time_buyer === undefined) return language === "en" ? "Have you financed a vehicle before, or would this be your first time?" : "¿Ha financiado alguna vez o sería su primera vez?";
   if (facts.purchase_timeline === undefined) return language === "en" ? "How soon are you looking to get into a vehicle?" : "¿En cuánto tiempo piensa tener el vehículo?";
-  if (facts.purchase_timeline === "none") return dealerNoTimelineQuestion(policy, language);
-  if (facts.has_income_proof === undefined && facts.has_income_proof_document !== true) return language === "en" ? "Do you have pay stubs, bank statements, or an employer letter?" : "¿Cuenta con talones de pago, estados de cuenta o una carta del empleador?";
+  if (facts.has_income_proof === undefined && facts.has_income_proof_document !== true) return language === "en" ? "Do you have any income documents the advisor could review with you?" : "¿Tiene algún comprobante de ingresos que el asesor pueda revisar con usted?";
   const normalizedChannel = normalizeContactChannel(channel ?? facts.contact_channel);
   if ((normalizedChannel === "messenger" || normalizedChannel === "facebook" || normalizedChannel === "fb") && !facts.contact_value) {
     return language === "en" ? "May I have the best phone number for you?" : "¿Me comparte el mejor número de teléfono?";
@@ -485,8 +470,7 @@ function dealerQuestionAfterName(
   if (facts.has_trade_in === true && !facts.trade_in_description) return language === "en" ? "What year and model is it?" : "¿De qué año y modelo es?";
   if (facts.first_time_buyer === undefined) return language === "en" ? "Have you financed a vehicle before, or would this be your first time?" : "¿Ha financiado alguna vez o sería su primera vez?";
   if (facts.purchase_timeline === undefined) return language === "en" ? "How soon are you looking to get into a vehicle?" : "¿En cuánto tiempo piensa tener el vehículo?";
-  if (facts.purchase_timeline === "none") return dealerNoTimelineQuestion(policy, language);
-  if (facts.has_income_proof === undefined && facts.has_income_proof_document !== true) return language === "en" ? "Do you have pay stubs, bank statements, or an employer letter?" : "¿Cuenta con talones de pago, estados de cuenta o una carta del empleador?";
+  if (facts.has_income_proof === undefined && facts.has_income_proof_document !== true) return language === "en" ? "Do you have any income documents the advisor could review with you?" : "¿Tiene algún comprobante de ingresos que el asesor pueda revisar con usted?";
   const normalizedChannel = normalizeContactChannel(channel ?? facts.contact_channel);
   if ((normalizedChannel === "messenger" || normalizedChannel === "facebook" || normalizedChannel === "fb") && !facts.contact_value) return language === "en" ? "May I have the best phone number for you?" : "¿Me comparte el mejor número de teléfono?";
   return undefined;
@@ -615,20 +599,22 @@ function dealerTradeInQuestion(facts: SofiaFacts, policy: SofiaPolicy, language:
 
 function dealerBelowFloor(facts: SofiaFacts, policy: SofiaPolicy): boolean {
   const amount = facts.down_payment_accepted ?? facts.down_payment_declared;
-  return amount !== undefined && amount < dealerMinimum(facts, policy);
+  const minimum = dealerMinimum(facts, policy);
+  return amount !== undefined && minimum !== undefined && amount < minimum;
 }
 
-function dealerMinimum(facts: SofiaFacts, policy: SofiaPolicy): number {
+function dealerMinimum(facts: SofiaFacts, policy: SofiaPolicy): number | undefined {
   const range = rangeFor(facts.vehicle_category, policy);
   return range.min;
 }
 
-function dealerMinimumForCategory(category: string, policy: SofiaPolicy): number {
+function dealerMinimumForCategory(category: string, policy: SofiaPolicy): number | undefined {
   return rangeFor(category, policy).min;
 }
 
 function dealerBelowFloorMessage(facts: SofiaFacts, policy: SofiaPolicy, language: "es" | "en"): string {
-  const minimum = dealerMinimum(facts, policy).toLocaleString("en-US");
+  const minimum = dealerMinimum(facts, policy)?.toLocaleString("en-US");
+  if (minimum === undefined) return language === "en" ? "The advisor can review the down-payment options for this vehicle." : "El asesor puede revisar las opciones de enganche para este vehículo.";
   const category = displayDealerCategory(facts.vehicle_category ?? "vehicle", language);
   return language === "en"
     ? `For ${category}, we normally work around $${minimum} down. The final down payment depends on financing, but do not worry, we will help you - do you think you could reach that amount?`
@@ -640,7 +626,7 @@ function dealerNameQuestion(language: "es" | "en"): string {
 }
 
 function dealerNoTimelineQuestion(policy: SofiaPolicy, language: "es" | "en"): string {
-  return policy.knowledge?.noTimeline[language] ?? (language === "en" ? "Would this week or this month work for you?" : "¿Le interesaría venir esta semana o este mes?");
+  return policy.knowledge?.noTimeline[language] ?? (language === "en" ? "Would you like an advisor to share options for you to review when you are ready?" : "¿Quiere que un asesor le comparta opciones para revisarlas cuando esté listo?");
 }
 
 function dealerSafeExit(knowledge: SofiaKnowledge, language: "es" | "en"): string {
@@ -679,13 +665,10 @@ function dedupeMessages(messages: string[]): string[] {
 
 function classifyDealerLead(facts: SofiaFacts, policy: SofiaPolicy): SofiaLeadLevel {
   if (!hasDealerContactPath(facts)) return "C";
-  if (hasHardRuleFailure(facts) || facts.purchase_timeline === "none") return "C";
   const minimum = dealerMinimum(facts, policy);
   const amount = facts.down_payment_accepted ?? facts.down_payment_declared;
-  const reachesFloor = amount !== undefined && amount >= minimum;
-  const timelineSupportsA = facts.purchase_timeline === "this_week" || facts.purchase_timeline === "this_month";
-  const hasIncomeProof = facts.has_income_proof === true || facts.has_income_proof_document === true;
-  if (reachesFloor && hasIncomeProof && timelineSupportsA) return "A";
+  const reachesFloor = amount !== undefined && minimum !== undefined && amount >= minimum;
+  if (reachesFloor) return "A";
   if (facts.has_trade_in === true || facts.has_co_signer === true || facts.first_time_buyer === false || reachesFloor) return "B";
   return "C";
 }
@@ -699,8 +682,8 @@ function applyDealerCategoryFromModel(facts: SofiaFacts, knowledge: SofiaKnowled
 
 function displayDealerCategory(category: string, language: "es" | "en"): string {
   const normalized = category.trim().toLowerCase();
-  if (language === "en") return normalized === "work truck" ? "a truck" : normalized === "suv" ? "an SUV" : normalized === "sedan" ? "a sedan" : normalized === "van" ? "a minivan" : category;
-  return normalized === "work truck" ? "una troca" : normalized === "suv" ? "una SUV" : normalized === "sedan" ? "un sedán" : normalized === "van" ? "una minivan" : category;
+  if (language === "en") return normalized === "work truck" ? "a truck" : normalized === "suv" ? "an SUV" : normalized === "sedan" ? "a sedan" : normalized === "van" ? "a minivan" : `a ${category}`;
+  return normalized === "work truck" ? "una troca" : normalized === "suv" ? "una SUV" : normalized === "sedan" ? "un sedán" : normalized === "van" ? "una minivan" : `un ${category}`;
 }
 
 function dealerLanguage(language: string | undefined): "es" | "en" {
@@ -718,25 +701,16 @@ function makeResult(
   return { facts, leadLevel, ...(messages.length > 0 ? { response: messages.join("\n") } : {}), nextStep, contactCaptured, hardRuleFailure };
 }
 
-function hasHardRuleFailure(facts: SofiaFacts): boolean {
-  return (facts.employment_months !== undefined && facts.employment_months < 6) || facts.has_income_proof === false;
-}
-
-function hasVerifiedHardRules(facts: SofiaFacts): boolean {
-  return facts.employment_months !== undefined && facts.employment_months >= 6 && (facts.has_income_proof === true || facts.has_income_proof_document === true);
-}
-
 export function classifyLead(facts: SofiaFacts, policy: SofiaPolicy = DEFAULT_SOFIA_POLICY): SofiaLeadLevel {
   if (policy.knowledge) return classifyDealerLead(facts, policy);
   if (!hasContactPath(facts)) return "C";
-  if (hasHardRuleFailure(facts)) return "C";
   const range = rangeFor(facts.vehicle_category, policy);
   const acceptedDown = facts.down_payment_accepted ?? facts.down_payment_declared;
   const declaredDown = facts.down_payment_declared;
-  const inRange = acceptedDown !== undefined && acceptedDown >= range.min;
-  const pushRequired = nextPushTarget(declaredDown) !== undefined;
+  const inRange = acceptedDown !== undefined && range.min !== undefined && acceptedDown >= range.min;
+  const pushRequired = declaredDown !== undefined && range.min !== undefined && declaredDown < range.min;
   const pushSatisfied = !pushRequired || facts.push_accepted === true;
-  if (hasVerifiedHardRules(facts) && (inRange || facts.has_trade_in === true) && pushSatisfied) return "A";
+  if ((inRange || facts.has_trade_in === true) && pushSatisfied) return "A";
   if (declaredDown !== undefined || facts.has_trade_in === true) return "B";
   return "C";
 }
@@ -746,8 +720,8 @@ export function mergeFacts(...sources: SofiaFacts[]): SofiaFacts {
 }
 
 function rangeFor(category: string | undefined, policy: SofiaPolicy): SofiaDownPaymentRange {
-  const normalized = category?.trim().toLowerCase() ?? "";
-  return policy.downPaymentRanges[normalized] ?? policy.downPaymentRanges.default ?? { min: 1_500 };
+  const normalized = category ? normalizeVehicleCategoryKey(category) : "";
+  return policy.downPaymentRanges[normalized] ?? {};
 }
 
 function nextQuestion(dealerName: string, facts: SofiaFacts, policy: SofiaPolicy): string | undefined {
@@ -758,8 +732,7 @@ function nextQuestion(dealerName: string, facts: SofiaFacts, policy: SofiaPolicy
   if (facts.has_trade_in === true && !facts.trade_in_description) return "¿De qué año, marca y modelo es?";
   if (!hasContactPath(facts)) return "¿Me compartes tu número para que el gerente pueda ayudarte?";
   if (facts.first_time_buyer === undefined) return "¿Ya has financiado un carro antes en Estados Unidos?";
-  if (facts.employment_months === undefined) return "¿Cuánto tiempo llevas trabajando en tu empleo actual?";
-  if (facts.has_income_proof === undefined) return "¿Cuentas con estados de cuenta o comprobantes de pago?";
+  if (facts.has_income_proof === undefined) return "¿Tiene algún comprobante de ingresos que el asesor pueda revisar con usted?";
   return undefined;
 }
 
@@ -784,21 +757,16 @@ function hasDealerContactPath(facts: SofiaFacts): boolean {
   return channel === "whatsapp" || channel === "whatsapp_business";
 }
 
-function nextPushTarget(value: number | undefined): number | undefined {
-  if (value === undefined) return undefined;
-  if (value <= 1_000) return 1_500;
-  if (value === 1_500) return 2_000;
-  if (value === 2_000) return 2_500;
-  return undefined;
-}
-
 function tradeInQuestion(facts: SofiaFacts, policy: SofiaPolicy): string {
   const range = rangeFor(facts.vehicle_category, policy);
   const downPayment = facts.down_payment_accepted ?? facts.down_payment_declared;
-  const reachesCategory = downPayment !== undefined && (range.max === undefined ? downPayment >= range.min : downPayment >= range.max);
+  const target = range.max ?? range.min;
+  const reachesCategory = downPayment !== undefined && target !== undefined && downPayment >= target;
   return reachesCategory
     ? "¿Traes algún carro para dar de cambio?"
-    : "¿Tienes algún carro que puedas dar de parte de pago? Eso te ayudaría bastante con el enganche.";
+    : target === undefined
+      ? "¿Tienes algún carro que puedas dar de parte de pago?"
+      : "¿Tienes algún carro que puedas dar de parte de pago? Eso te ayudaría bastante con el enganche.";
 }
 
 function factsFromMedia(media: SofiaTurnInput["mediaContext"], dealerMode = false): SofiaFacts {
@@ -863,7 +831,7 @@ function applyPushDecision(facts: SofiaFacts, message: string): void {
   }
 }
 
-function extractFacts(message: string, priorFacts: SofiaFacts, dealerMode = false, pendingQuestion?: SofiaTurnInput["pendingQuestion"]): SofiaFacts {
+function extractFacts(message: string, priorFacts: SofiaFacts, dealerMode = false, pendingQuestion?: SofiaTurnInput["pendingQuestion"], policy?: SofiaPolicy): SofiaFacts {
   const userMessage = stripAdMetadata(message);
   const normalized = normalizeClientText(userMessage);
   const facts: SofiaFacts = {};
@@ -887,11 +855,13 @@ function extractFacts(message: string, priorFacts: SofiaFacts, dealerMode = fals
   const value = numericValue ?? shorthandValue ?? wordValue;
   const ambiguousAmount = /\bentre\b[\s\S]*\b(?:y|o)\b[\s\S]*\b(?:mil|\d)\b/i.test(normalizedWithoutPhone);
   if (value !== undefined && Number.isFinite(value) && value >= 100 && value <= 50_000 && !ambiguousAmount) facts.down_payment_declared = value;
-  if (!priorFacts.vehicle_category && !isGenericVehicleFinancingCall(normalized)) {
-    if (/\b(?:suv|suvcita|camioneta\s+(?:grande|familiar))\b/.test(normalized)) facts.vehicle_category = "suv";
-    else if (/\b(?:sedan|carro|carrito|cochecito|auto)\b/.test(normalized)) facts.vehicle_category = "sedan";
-    else if (/\b(?:troca|troka|trocka|trokita|troque|camioneta\s+de\s+trabajo|camion|truck|pickup)\b/.test(normalized)) facts.vehicle_category = "work truck";
-    else if (/\b(?:van|vanesita|minivan)\b/.test(normalized)) facts.vehicle_category = "van";
+  if (!priorFacts.vehicle_category) {
+    const customCategory = policy ? configuredVehicleCategory(normalizedWithoutPhone, policy) : undefined;
+    if (customCategory) facts.vehicle_category = customCategory;
+    else if (!isGenericVehicleFinancingCall(normalized) && /\b(?:suv|suvcita|camioneta\s+(?:grande|familiar))\b/.test(normalized)) facts.vehicle_category = "suv";
+    else if (!isGenericVehicleFinancingCall(normalized) && /\b(?:sedan|carro|carrito|cochecito|auto)\b/.test(normalized)) facts.vehicle_category = "sedan";
+    else if (!isGenericVehicleFinancingCall(normalized) && /\b(?:troca|troka|trocka|trokita|troque|camioneta\s+de\s+trabajo|camion|truck|pickup)\b/.test(normalized)) facts.vehicle_category = "work truck";
+    else if (!isGenericVehicleFinancingCall(normalized) && /\b(?:van|vanesita|minivan)\b/.test(normalized)) facts.vehicle_category = "van";
     if (/\bno s[eé] si\b[\s\S]*\b(?:carro|auto|suv|troca)\b/.test(normalized)) delete facts.vehicle_category;
   }
   const explicitVehicleYear = normalizedWithoutPhone.match(/\b(?:19|20)\d{2}\b/)?.[0];
@@ -943,6 +913,20 @@ function extractFacts(message: string, priorFacts: SofiaFacts, dealerMode = fals
     facts.contact_value = phone[0].replace(/\D/g, "");
   }
   return facts;
+}
+
+function configuredVehicleCategory(message: string, policy: SofiaPolicy): string | undefined {
+  const normalizedMessage = normalizeVehicleCategoryKey(message);
+  const known = new Set(["default", "sedan", "suv", "work truck", "van", "sport", "luxury"]);
+  return Object.keys(policy.downPaymentRanges)
+    .map((category) => normalizeVehicleCategoryKey(category))
+    .filter((category) => category && !known.has(category))
+    .sort((a, b) => b.length - a.length)
+    .find((category) => normalizedMessage.includes(category));
+}
+
+function normalizeVehicleCategoryKey(value: string): string {
+  return value.normalize("NFD").replace(/\p{Diacritic}/gu, "").trim().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim().replace(/\s+/g, " ");
 }
 
 function stripAdMetadata(message: string): string {
