@@ -5,11 +5,13 @@ import express from "express";
 import { Pool } from "pg";
 import test from "node:test";
 import { createIdentityRouter } from "@/features/identity/presentation/http/identity.routes";
+import { ensureIdentityTables } from "@/features/identity/infrastructure/persistence/postgres/identity.migration";
 import { ensureTenantRowLevelSecurity } from "@/features/identity/infrastructure/persistence/postgres/tenant-rls.migration";
 import { ensureAdminAuditTable } from "@/features/identity/infrastructure/persistence/postgres/admin-audit.migration";
 import { ensureConversationWorkflowColumns } from "@/features/contacts/infrastructure/persistence/postgres/conversation-workflow.migration";
 import { ensureWebhookTables } from "@/modules/webhooks/infrastructure/persistence/postgres/webhooks.migration";
 import { ensureOpportunitiesTable } from "@/features/opportunities/infrastructure/persistence/postgres/opportunities.migration";
+import { withTenant } from "@/features/identity/infrastructure/persistence/postgres/tenant-transaction";
 
 const localE2E = process.env.OPPORTUNITIES_E2E === "1" && Boolean(process.env.DATABASE_URL);
 
@@ -22,14 +24,14 @@ test("local Docker opportunities persist changes and isolate two dealer sessions
     ...(process.env.RUNTIME_DATABASE_URL ? {} : { options: "-c role=bdc" }),
   });
   const migrationPool = new Pool({ connectionString: process.env.DATABASE_MIGRATION_URL ?? process.env.DATABASE_URL, ssl });
-  try { await ensureWebhookTables(migrationPool); await ensureAdminAuditTable(migrationPool); await ensureConversationWorkflowColumns(migrationPool); await ensureOpportunitiesTable(migrationPool); await ensureTenantRowLevelSecurity(migrationPool); } finally { await migrationPool.end(); }
+  try { await ensureIdentityTables(migrationPool); await ensureWebhookTables(migrationPool); await ensureAdminAuditTable(migrationPool); await ensureConversationWorkflowColumns(migrationPool); await ensureOpportunitiesTable(migrationPool); await ensureTenantRowLevelSecurity(migrationPool); } finally { await migrationPool.end(); }
   const client = await pool.connect();
   const tenantIds = [randomUUID(), randomUUID()];
   const emails = tenantIds.map((_, index) => `fe04-opportunity-${index + 1}-${randomUUID()}@example.test`);
   const contactIds = tenantIds.map(() => randomUUID());
   const tokens = tenantIds.map(() => randomBytes(32).toString("base64url"));
   const hashes = tokens.map((token) => createHash("sha256").update(token).digest("hex"));
-  const auditRefs = ["create-a", "create-b", "stage-a", "assign-a", "config-a", "followup-a", "archive-a", "restore-a"].map((label) => `fe04-${label}-${randomUUID()}`);
+  const auditRefs = ["create-a", "create-b", "stage-a", "assign-a", "config-a", "followup-a", "archive-a", "restore-a", "profile-a"].map((label) => `fe04-${label}-${randomUUID()}`);
   let userIds: string[] = [];
   let server: ReturnType<express.Application["listen"]> | undefined;
   const app = express();
@@ -40,7 +42,8 @@ test("local Docker opportunities persist changes and isolate two dealer sessions
   try {
   const requiredGrants: Array<[string, string]> = [
     ["app_users", "SELECT"], ["app_sessions", "SELECT"], ["app_sessions", "INSERT"], ["app_sessions", "DELETE"],
-    ["tenants", "SELECT"], ["tenants", "INSERT"], ["tenants", "DELETE"],
+    ["tenants", "SELECT"], ["tenants", "INSERT"], ["tenants", "UPDATE"], ["tenants", "DELETE"],
+    ["dealer_profile_settings", "SELECT"], ["dealer_profile_settings", "INSERT"], ["dealer_profile_settings", "UPDATE"],
     ["user_tenant_memberships", "SELECT"], ["user_tenant_memberships", "INSERT"], ["user_tenant_memberships", "DELETE"],
     ["contacts", "SELECT"], ["contacts", "INSERT"], ["conversations", "SELECT"], ["messages", "SELECT"],
     ["opportunities", "SELECT"], ["opportunities", "INSERT"], ["opportunities", "UPDATE"], ["opportunities", "DELETE"],
@@ -94,8 +97,37 @@ test("local Docker opportunities persist changes and isolate two dealer sessions
       assert.deepEqual(membership.dealers.map(({ id }) => id), [tenantIds[index]]);
     }
 
+    const profileAUrl = `/auth/dealer/profile?dealerId=${tenantIds[0]}`;
+    const profileBUrl = `/auth/dealer/profile?dealerId=${tenantIds[1]}`;
+    const initialProfileAResponse = await request(port, tokens[0]!, profileAUrl);
+    assert.equal(initialProfileAResponse.status, 200);
+    const initialProfileA = await initialProfileAResponse.json() as { profile: { currency: string; language: string; timezone: string } };
+    assert.deepEqual([initialProfileA.profile.currency, initialProfileA.profile.language, initialProfileA.profile.timezone], ["USD", "es", "America/Bogota"]);
+    const profileUpdate = {
+      email: "ventas@dealer.example", phone: "+1 555 0199", address: "123 Main Street", countryCode: "United States",
+      website: "https://dealer.example", timezone: "America/New_York", currency: "CAD", language: "en",
+    };
+    const saveProfileResponse = await request(port, tokens[0]!, profileAUrl, {
+      method: "PUT", headers: { "x-correlation-id": auditRefs[8]! }, body: JSON.stringify(profileUpdate),
+    });
+    assert.equal(saveProfileResponse.status, 200, JSON.stringify(await saveProfileResponse.clone().json()));
+    const savedProfile = await saveProfileResponse.json() as { profile: typeof profileUpdate & { dealerId: string } };
+    assert.equal(savedProfile.profile.dealerId, tenantIds[0]);
+    assert.deepEqual(Object.fromEntries(Object.keys(profileUpdate).map((key) => [key, savedProfile.profile[key as keyof typeof profileUpdate]])), profileUpdate);
+    const reloadedProfileResponse = await request(port, tokens[0]!, profileAUrl);
+    assert.equal(reloadedProfileResponse.status, 200);
+    const reloadedProfile = await reloadedProfileResponse.json() as { profile: typeof profileUpdate };
+    assert.deepEqual(Object.fromEntries(Object.keys(profileUpdate).map((key) => [key, reloadedProfile.profile[key as keyof typeof profileUpdate]])), profileUpdate);
+    const untouchedProfileResponse = await request(port, tokens[1]!, profileBUrl);
+    assert.equal(untouchedProfileResponse.status, 200);
+    const untouchedProfile = await untouchedProfileResponse.json() as { profile: { currency: string; language: string; timezone: string; email: string } };
+    assert.deepEqual([untouchedProfile.profile.currency, untouchedProfile.profile.language, untouchedProfile.profile.timezone, untouchedProfile.profile.email], ["USD", "es", "America/Bogota", ""]);
+    assert.equal((await request(port, tokens[1]!, profileAUrl)).status, 403, "a dealer cannot read another dealer's profile settings");
+    assert.equal((await request(port, tokens[1]!, profileAUrl, { method: "PUT", body: JSON.stringify(profileUpdate) })).status, 403, "a dealer cannot update another dealer's profile settings");
     const seededConversationId = randomUUID();
-    await client.query("INSERT INTO public.conversations (id, tenant_id, contact_id, provider_conversation_id, channel, state, assigned_user_id, last_activity) VALUES ($1, $2, $3, $4, 'messenger', 'open', $5, now())", [seededConversationId, tenantIds[0], contactIds[0], `crm06-report:${seededConversationId}`, userIds[0]]);
+    await withTenant(apiPool, tenantIds[0]!, async (tenantClient) => {
+      await tenantClient.query("INSERT INTO public.conversations (id, tenant_id, contact_id, provider_conversation_id, channel, state, assigned_user_id, last_activity) VALUES ($1, $2, $3, $4, 'messenger', 'open', $5, now())", [seededConversationId, tenantIds[0], contactIds[0], `crm06-report:${seededConversationId}`, userIds[0]]);
+    });
     const reportDate = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Bogota" }).format(new Date());
     const reportStart = new Date(`${reportDate}T12:00:00.000Z`);
     reportStart.setUTCDate(reportStart.getUTCDate() - 2);
@@ -207,14 +239,14 @@ test("local Docker opportunities persist changes and isolate two dealer sessions
 
     const dashboardResponse = await request(port, tokens[0]!, `/auth/dashboard?dealerId=${tenantIds[0]}`);
     assert.equal(dashboardResponse.status, 200);
-    const dashboard = await dashboardResponse.json() as { metrics: { activeOpportunities: number; pipelineValueCents: string }; activities: Array<{ summary: string }> };
+    const dashboard = await dashboardResponse.json() as { metrics: { activeOpportunities: number; pipelineByCurrency: Array<{ currency: string; amountCents: string }> }; activities: Array<{ summary: string }> };
     assert.equal(dashboard.metrics.activeOpportunities, 1);
-    assert.equal(dashboard.metrics.pipelineValueCents, "4250000");
+    assert.equal(dashboard.metrics.pipelineByCurrency.find(({ currency }) => currency.trim() === "CAD")?.amountCents, "4250000");
     assert.ok(dashboard.activities.some(({ summary }) => summary.includes("FE04 E2E Synthetic Opportunity 1")));
     const secondDashboardResponse = await request(port, tokens[1]!, `/auth/dashboard?dealerId=${tenantIds[1]}`);
-    const secondDashboard = await secondDashboardResponse.json() as { metrics: { activeOpportunities: number; pipelineValueCents: string }; activities: Array<{ summary: string }> };
+    const secondDashboard = await secondDashboardResponse.json() as { metrics: { activeOpportunities: number; pipelineByCurrency: Array<{ currency: string; amountCents: string }> }; activities: Array<{ summary: string }> };
     assert.equal(secondDashboard.metrics.activeOpportunities, 1);
-    assert.equal(secondDashboard.metrics.pipelineValueCents, "9900000");
+    assert.equal(secondDashboard.metrics.pipelineByCurrency.find(({ currency }) => currency.trim() === "USD")?.amountCents, "9900000");
     assert.ok(!secondDashboard.activities.some(({ summary }) => summary.includes("FE04 E2E Synthetic Opportunity 1")));
 
     const crossTenantHistory = await request(port, tokens[1]!, `/auth/opportunities/${createdIds[0]}/activity?dealerId=${tenantIds[1]}`);

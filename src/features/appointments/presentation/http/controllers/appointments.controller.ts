@@ -16,8 +16,9 @@ async function dealerUser(pool: Pool, request: Request, response: Response): Pro
   return user;
 }
 const COLUMNS = `a.id::text AS id,a.tenant_id::text AS "dealerId",a.contact_id::text AS "contactId",a.opportunity_id::text AS "opportunityId",a.assigned_user_id::text AS "assignedUserId",u.display_name AS "assignedUserName",a.title,a.starts_at AS "startsAt",a.ends_at AS "endsAt",a.status,a.location,a.notes,a.reminder_minutes AS "reminderMinutes",a.reminder_at AS "reminderAt",a.created_at AS "createdAt",a.updated_at AS "updatedAt"`;
-async function timezoneFor(_client: PoolClient, _dealerId: string): Promise<string> {
-  return "America/New_York";
+async function timezoneFor(client: PoolClient, dealerId: string): Promise<string> {
+  const result = await client.query<{ timezone: string }>("SELECT timezone FROM public.tenants WHERE dealer_id=$1::uuid", [dealerId]);
+  return result.rows[0]?.timezone ?? "America/New_York";
 }
 async function ensureHours(client: PoolClient, dealerId: string): Promise<void> {
   for (const hour of DEFAULT_APPOINTMENT_AVAILABILITY) await client.query("INSERT INTO public.appointment_availability (tenant_id,weekday,is_available,opens_at,closes_at) VALUES ($1::uuid,$2,$3,$4::time,$5::time) ON CONFLICT (tenant_id,weekday) DO NOTHING", [dealerId, hour.weekday, hour.isAvailable, hour.opensAt, hour.closesAt]);

@@ -42,6 +42,38 @@ CREATE INDEX IF NOT EXISTS app_sessions_user_expiry_idx
   ON public.app_sessions (user_id, expires_at DESC)
   WHERE revoked_at IS NULL;
 
+CREATE TABLE IF NOT EXISTS public.dealer_api_access_tokens (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES public.app_users(id) ON DELETE CASCADE,
+  tenant_id UUID NOT NULL REFERENCES public.tenants(dealer_id) ON DELETE CASCADE,
+  name TEXT NOT NULL CHECK (char_length(name) BETWEEN 1 AND 80),
+  token_hash TEXT NOT NULL UNIQUE,
+  token_prefix TEXT NOT NULL,
+  scopes TEXT[] NOT NULL CHECK (scopes <@ ARRAY[
+    'contacts:read','contacts:write','conversations:read','conversations:manage','messages:send',
+    'opportunities:read','opportunities:write','tasks:read','tasks:write','appointments:read','appointments:write',
+    'calendar:availability:write','reports:read','notifications:read','notifications:write','webhooks:read','webhooks:manage',
+    'automations:read','automations:draft:write','automations:simulate','automations:publish','automations:retry',
+    'agents:read','agents:write','agents:draft:generate','settings:profile:read','settings:profile:write',
+    'meta:connection:read','meta:capi:read'
+  ]::TEXT[] AND cardinality(scopes) > 0),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  last_used_at TIMESTAMPTZ,
+  usage_window_started_at TIMESTAMPTZ NOT NULL DEFAULT date_trunc('minute', now()),
+  usage_count INTEGER NOT NULL DEFAULT 0 CHECK (usage_count >= 0),
+  revoked_at TIMESTAMPTZ
+);
+
+ALTER TABLE public.dealer_api_access_tokens ADD COLUMN IF NOT EXISTS usage_window_started_at TIMESTAMPTZ NOT NULL DEFAULT date_trunc('minute', now());
+ALTER TABLE public.dealer_api_access_tokens ADD COLUMN IF NOT EXISTS usage_count INTEGER NOT NULL DEFAULT 0 CHECK (usage_count >= 0);
+
+CREATE INDEX IF NOT EXISTS dealer_api_access_tokens_owner_idx
+  ON public.dealer_api_access_tokens (user_id, tenant_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS dealer_api_access_tokens_active_hash_idx
+  ON public.dealer_api_access_tokens (token_hash, expires_at)
+  WHERE revoked_at IS NULL;
+
 ALTER TABLE public.tenants ALTER COLUMN ghl_location_id DROP NOT NULL;
 DROP TRIGGER IF EXISTS tenants_sync_location_route ON public.tenants;
 DROP FUNCTION IF EXISTS public.sync_tenant_location_route();
@@ -110,6 +142,8 @@ COMMENT ON TABLE public.user_tenant_memberships IS
   'Associates regular HGS CRM users with one or more dealer tenants.';
 COMMENT ON TABLE public.app_sessions IS
   'Opaque, revocable web sessions. Only a SHA-256 digest of the browser token is stored.';
+COMMENT ON TABLE public.dealer_api_access_tokens IS
+  'Per-advisor, single-dealer HGS CRM API tokens. Only token SHA-256 digests are stored; delegation is limited to supported read scopes and contacts:write.';
 COMMENT ON TABLE public.dealer_invitations IS
   'Single-use, expiring dealer invitations. Only a SHA-256 digest of the invitation token is stored.';
 `;

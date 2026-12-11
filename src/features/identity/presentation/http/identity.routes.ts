@@ -18,11 +18,13 @@ import { createConversationAgentsRouter } from "@/modules/conversation-agents/pr
 import { createContactReportsRouter } from "@/features/reports/presentation/http/contact-reports.routes";
 import { createDealerProfileRouter } from "./dealer-profile.routes";
 import { createAdminMetaSimulatorRoutes } from "./routes/admin-meta-simulator.routes";
+import { createApiAccessTokenManagementRouter } from "./routes/api-access-tokens.routes";
 import type { IdentityRouteOptions } from "./routes/route-helpers";
 
 export function createIdentityRouter(pool: Pool, options: IdentityRouteOptions): express.Router {
   const router = express.Router();
   router.use(createSessionRoutes(pool, options));
+  router.use(createApiAccessTokenManagementRouter(pool));
   router.use(createAdminOverviewRoutes(pool, options));
   router.use(createAdminMetaSimulatorRoutes(pool, options));
   router.use(createAdminDealerRoutes(pool, options));

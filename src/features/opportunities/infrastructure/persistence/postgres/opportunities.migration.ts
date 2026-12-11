@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS public.opportunities (
   contact_name TEXT NOT NULL CHECK (length(trim(contact_name)) BETWEEN 1 AND 120),
   contact_phone TEXT,
   amount_cents BIGINT NOT NULL DEFAULT 0 CHECK (amount_cents >= 0),
+  currency_code CHAR(3) NOT NULL DEFAULT 'COP' CHECK (currency_code ~ '^[A-Z]{3}$'),
   stage TEXT NOT NULL DEFAULT 'new',
   assigned_user_id UUID REFERENCES public.app_users(id) ON DELETE SET NULL,
   expected_close_date DATE,
@@ -21,6 +22,7 @@ CREATE TABLE IF NOT EXISTS public.opportunities (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 ALTER TABLE public.opportunities ADD COLUMN IF NOT EXISTS next_action TEXT;
+ALTER TABLE public.opportunities ADD COLUMN IF NOT EXISTS currency_code CHAR(3) NOT NULL DEFAULT 'COP';
 ALTER TABLE public.opportunities ADD COLUMN IF NOT EXISTS next_action_at DATE;
 ALTER TABLE public.opportunities ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;
 ALTER TABLE public.opportunities DROP CONSTRAINT IF EXISTS opportunities_stage_check;

@@ -16,7 +16,7 @@ const enabled = process.env.META_OAUTH_LOCAL_E2E === "1" && Boolean(process.env.
 
 test("Meta OAuth connects, reconnects, and rejects unsafe or incomplete dealer grants using localhost only", { skip: !enabled }, async (context) => {
   const ssl = ["1", "true", "yes"].includes((process.env.PGSSL ?? "").toLowerCase()) ? { rejectUnauthorized: false } : undefined;
-  const fixture = new Pool({ connectionString: process.env.DATABASE_URL, ssl });
+  const fixture = new Pool({ connectionString: process.env.DATABASE_MIGRATION_URL ?? process.env.DATABASE_URL, ssl });
   const apiPool = new Pool({ connectionString: process.env.RUNTIME_DATABASE_URL ?? process.env.DATABASE_URL, ssl, ...(process.env.RUNTIME_DATABASE_URL ? {} : { options: "-c role=bdc" }) });
   const migrationPool = new Pool({ connectionString: process.env.DATABASE_MIGRATION_URL ?? process.env.DATABASE_URL, ssl });
   await ensureMetaMessagingTables(migrationPool);

@@ -3,6 +3,7 @@ import type { Pool } from "pg";
 import type { AppConfig } from "@/infrastructure/config/env.config";
 import type { IoredisClient } from "@/modules/control/infrastructure/redis/ioredis-client";
 import { createHttpApp } from "@/presentation/http/create-http-app";
+import { createScopedReadApiRouter } from "@/features/identity/presentation/http/routes/api-access-tokens.routes";
 import { Aes256GcmTokenCryptor } from "@/modules/security/infrastructure/aes256-gcm-token.cryptor";
 import { HmacOAuthStateService } from "@/features/meta/infrastructure/hmac-oauth-state.service";
 import { PostgresWebhookRepository } from "@/modules/webhooks/infrastructure/persistence/postgres/postgres-webhook.repository";
@@ -265,6 +266,7 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
       conversationAgentPolicyProvider: policyPackProvider,
       conversationAgentDraftGenerator: conversationAgentAdapter?.generate.bind(conversationAgentAdapter),
     }),
+    apiRouter: createScopedReadApiRouter(pool),
     crmInboundWebhook: { pool, enabled: config.crmLocalInboundWebhookEnabled },
     metaWebhook: { controller: metaWebhookController, appSecret: config.metaAppSecret },
     metaOAuth: metaOAuthController,
