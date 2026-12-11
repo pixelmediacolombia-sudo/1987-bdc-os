@@ -97,12 +97,13 @@ export class MetaOAuthController {
         ...(whatsappPhoneNumberId ? { whatsappAccessToken: userToken.accessToken } : {}),
         grantedScopes: assets.grantedScopes,
       });
-      if (page) {
+      {
         const updateClient = await this.pool.connect();
         try {
           await updateClient.query("BEGIN");
           await updateClient.query("SELECT set_config('app.tenant_id', $1, true)", [tenantId]);
-          await updateClient.query("UPDATE public.tenants SET facebook_page_id = $2 WHERE dealer_id = $1", [tenantId, page.id]);
+          if (page) await updateClient.query("UPDATE public.tenants SET facebook_page_id = $2 WHERE dealer_id = $1", [tenantId, page.id]);
+          await updateClient.query("DELETE FROM public.dealer_meta_connection_modes WHERE tenant_id=$1::uuid", [tenantId]);
           await updateClient.query("COMMIT");
         } catch (error) {
           await updateClient.query("ROLLBACK").catch(() => undefined);

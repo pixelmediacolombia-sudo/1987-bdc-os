@@ -21,6 +21,7 @@ export type AppConfig = {
   metaOAuthRedirectUri?: string;
   metaOAuthAuthorizationBaseUrl: string;
   metaOAuthScopes: string[];
+  metaLocalSimulatorEnabled: boolean;
   metaWebhookVerifyToken?: string;
   metaGraphApiBaseUrl: string;
   metaGraphApiVersion: string;
@@ -73,6 +74,8 @@ function booleanEnv(name: string, fallback: boolean): boolean {
 
 export function loadAppConfig(): AppConfig {
   const nodeEnv = process.env.NODE_ENV ?? "development";
+  const metaLocalSimulatorEnabled = booleanEnv("META_LOCAL_SIMULATOR_ENABLED", false);
+  if (metaLocalSimulatorEnabled && nodeEnv !== "development") throw new Error("META_LOCAL_SIMULATOR_ENABLED is available only in local development");
   const migrationDatabaseUrl = process.env.DATABASE_MIGRATION_URL?.trim() || undefined;
   if (nodeEnv === "production" && !migrationDatabaseUrl) {
     throw new Error("DATABASE_MIGRATION_URL is required in production for schema initialization");
@@ -158,6 +161,7 @@ export function loadAppConfig(): AppConfig {
     metaOAuthAuthorizationBaseUrl: process.env.META_OAUTH_AUTHORIZATION_BASE_URL?.trim() || "https://www.facebook.com",
     metaOAuthScopes: (process.env.META_OAUTH_SCOPES ?? "pages_show_list,pages_manage_metadata,pages_read_engagement,pages_messaging,instagram_basic,instagram_manage_messages,business_management,whatsapp_business_management,whatsapp_business_messaging")
       .split(/[\s,]+/).filter(Boolean),
+    metaLocalSimulatorEnabled,
     metaWebhookVerifyToken: process.env.META_WEBHOOK_VERIFY_TOKEN?.trim() || undefined,
     metaGraphApiBaseUrl: process.env.META_GRAPH_API_BASE_URL?.trim() || "https://graph.facebook.com",
     metaGraphApiVersion: process.env.META_GRAPH_API_VERSION?.trim() || "v27.0",

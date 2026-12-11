@@ -63,6 +63,47 @@ CREATE INDEX IF NOT EXISTS dealer_invitations_pending_email_idx
   ON public.dealer_invitations (lower(email), tenant_id, expires_at DESC)
   WHERE accepted_at IS NULL AND revoked_at IS NULL;
 
+CREATE TABLE IF NOT EXISTS public.dealer_profile_settings (
+  tenant_id UUID PRIMARY KEY REFERENCES public.tenants(dealer_id) ON DELETE CASCADE,
+  contact_email TEXT NOT NULL DEFAULT '',
+  contact_phone TEXT NOT NULL DEFAULT '',
+  business_address TEXT NOT NULL DEFAULT '',
+  country_region TEXT NOT NULL DEFAULT '',
+  website TEXT NOT NULL DEFAULT '',
+  currency_code CHAR(3) NOT NULL DEFAULT 'USD' CHECK (currency_code ~ '^[A-Z]{3}$'),
+  language_code TEXT NOT NULL DEFAULT 'es' CHECK (language_code IN ('es', 'en')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.platform_meta_simulator_settings (
+  id BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (id = TRUE),
+  app_id TEXT NOT NULL DEFAULT 'local-meta-app',
+  callback_url TEXT NOT NULL DEFAULT 'http://localhost:3000/oauth/meta/callback',
+  scopes TEXT[] NOT NULL DEFAULT ARRAY['pages_show_list','pages_messaging','instagram_basic','instagram_manage_messages','whatsapp_business_messaging']::TEXT[],
+  updated_by UUID REFERENCES public.app_users(id),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+INSERT INTO public.platform_meta_simulator_settings (id) VALUES (TRUE) ON CONFLICT (id) DO NOTHING;
+UPDATE public.platform_meta_simulator_settings SET callback_url='http://localhost:3000/oauth/meta/callback'
+ WHERE id=TRUE AND callback_url='http://localhost:3000/backend/auth/meta/callback';
+COMMENT ON TABLE public.platform_meta_simulator_settings IS
+  'Synthetic Meta OAuth simulator settings only. Never used for real Meta connections and contains no secrets.';
+
+-- Existing opportunity amounts were entered and displayed as COP. Keep the
+-- historical default explicit; newly created dealers use USD above.
+INSERT INTO public.dealer_profile_settings (tenant_id, currency_code, language_code)
+SELECT dealer_id, 'COP', 'es' FROM public.tenants
+ON CONFLICT (tenant_id) DO NOTHING;
+
+ALTER TABLE public.dealer_profile_settings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.dealer_profile_settings FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS dealer_profile_settings_tenant_scope ON public.dealer_profile_settings;
+CREATE POLICY dealer_profile_settings_tenant_scope ON public.dealer_profile_settings
+  FOR ALL TO PUBLIC
+  USING (tenant_id = (NULLIF(current_setting('app.tenant_id', true), '')::uuid))
+  WITH CHECK (tenant_id = (NULLIF(current_setting('app.tenant_id', true), '')::uuid));
+
 COMMENT ON TABLE public.app_users IS
   'Human login accounts for HGS CRM. Dealers/companies remain tenants.';
 COMMENT ON TABLE public.user_tenant_memberships IS

@@ -4,18 +4,19 @@ import type { Request, Response } from "express";
 import type { Pool, PoolClient } from "pg";
 import { applyDealerPolicyOverrides, normalizeDealerPolicyOverrides, normalizeVehicleCategoryKey, DealerPolicyValidationError, type DealerPolicyOverrides } from "@/modules/control/domain/dealer-policy-overrides";
 import type { PolicyPack } from "@/modules/memory/domain/hydrated-context";
-import { appendAudit, auditReference, requireAdmin, type IdentityUser } from "../route-helpers";
+import { activeSession, appendAudit, auditReference, requireAdmin, type IdentityUser } from "../route-helpers";
+import { isTenantMember } from "@/features/identity/application/tenant-membership.service";
 
 const DEALER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const BASELINE_VERSION = "shared_dealer_v1";
 
 export class AdminDealerPolicyController {
-  constructor(private readonly pool: Pool, private readonly policiesDirectory = path.resolve(process.cwd(), "policies")) {}
+  constructor(private readonly pool: Pool, private readonly policiesDirectory = path.resolve(process.cwd(), "policies"), private readonly allowDealerMembers = false) {}
 
   async get(request: Request, response: Response): Promise<void> {
     const dealerId = this.dealerId(request, response);
     if (!dealerId) return;
-    const admin = await this.admin(request, response);
+    const admin = await this.admin(request, response, dealerId);
     if (!admin) return;
     const client = await this.pool.connect();
     try {
@@ -48,7 +49,7 @@ export class AdminDealerPolicyController {
   async preview(request: Request, response: Response): Promise<void> {
     const dealerId = this.dealerId(request, response);
     if (!dealerId) return;
-    const admin = await this.admin(request, response);
+    const admin = await this.admin(request, response, dealerId);
     if (!admin) return;
     let overrides: DealerPolicyOverrides;
     let proposed: PolicyPack;
@@ -80,7 +81,7 @@ export class AdminDealerPolicyController {
   async save(request: Request, response: Response): Promise<void> {
     const dealerId = this.dealerId(request, response);
     if (!dealerId) return;
-    const admin = await this.admin(request, response);
+    const admin = await this.admin(request, response, dealerId);
     if (!admin) return;
     const previewId = typeof request.body?.previewId === "string" ? request.body.previewId : "";
     if (!DEALER_ID.test(previewId)) { response.status(400).json({ error: "Genera una vista previa vigente antes de guardar." }); return; }
@@ -128,9 +129,19 @@ export class AdminDealerPolicyController {
     response.status(400).json({ error: "El identificador del dealer no es válido." });
     return undefined;
   }
-  private async admin(request: Request, response: Response): Promise<IdentityUser | undefined> {
-    try { return await requireAdmin(this.pool, request, response); }
-    catch { response.status(500).json({ error: "No pudimos verificar la sesión." }); return undefined; }
+  private async admin(request: Request, response: Response, dealerId: string): Promise<IdentityUser | undefined> {
+    if (!this.allowDealerMembers) {
+      try { return await requireAdmin(this.pool, request, response); }
+      catch { response.status(500).json({ error: "No pudimos verificar la sesión." }); return undefined; }
+    }
+    try {
+      const user = await activeSession(this.pool, request);
+      if (!user) { response.status(401).json({ error: "Inicia sesión para continuar." }); return undefined; }
+      if (user.account_type !== "user" || !await isTenantMember(this.pool, user.id, dealerId)) {
+        response.status(403).json({ error: "Solo puedes administrar las políticas de un dealer al que perteneces." }); return undefined;
+      }
+      return user;
+    } catch { response.status(500).json({ error: "No pudimos verificar tu acceso a este dealer." }); return undefined; }
   }
   private async baseline(): Promise<PolicyPack> {
     const policy = JSON.parse(await readFile(path.join(this.policiesDirectory, "shared_dealer_v1.json"), "utf8")) as PolicyPack;

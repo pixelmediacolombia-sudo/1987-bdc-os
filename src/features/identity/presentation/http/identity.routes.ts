@@ -5,6 +5,7 @@ import { createAdminOverviewRoutes } from "./routes/admin-overview.routes";
 import { createAdminDealerRoutes } from "./routes/admin-dealer.routes";
 import { createAdminDealerMutationRoutes } from "./routes/admin-dealer-mutations.routes";
 import { createAdminDealerPolicyRoutes } from "./routes/admin-dealer-policy.routes";
+import { createDealerPolicyRoutes } from "./routes/dealer-policy.routes";
 import { createInvitationRoutes } from "./routes/invitation.routes";
 import { createContactsRouter } from "@/features/contacts/presentation/http/contacts.routes";
 import { createOpportunitiesRouter } from "@/features/opportunities/presentation/http/opportunities.routes";
@@ -15,15 +16,20 @@ import { createAutomationWorkflowsRouter } from "@/modules/automations/presentat
 import { createCrmInboundWebhookSettingsRouter } from "@/modules/webhooks/presentation/http/crm-inbound-webhook.routes";
 import { createConversationAgentsRouter } from "@/modules/conversation-agents/presentation/http/conversation-agents.routes";
 import { createContactReportsRouter } from "@/features/reports/presentation/http/contact-reports.routes";
+import { createDealerProfileRouter } from "./dealer-profile.routes";
+import { createAdminMetaSimulatorRoutes } from "./routes/admin-meta-simulator.routes";
 import type { IdentityRouteOptions } from "./routes/route-helpers";
 
 export function createIdentityRouter(pool: Pool, options: IdentityRouteOptions): express.Router {
   const router = express.Router();
   router.use(createSessionRoutes(pool, options));
   router.use(createAdminOverviewRoutes(pool, options));
+  router.use(createAdminMetaSimulatorRoutes(pool, options));
   router.use(createAdminDealerRoutes(pool, options));
   router.use(createAdminDealerMutationRoutes(pool, options));
   router.use(createAdminDealerPolicyRoutes(pool));
+  router.use(createDealerPolicyRoutes(pool));
+  router.use(createDealerProfileRouter(pool, options.metaOAuthConfigured ?? false));
   router.use(createInvitationRoutes(pool, options));
   router.use(createContactsRouter(pool, options.conversationReplySender));
   router.use(createContactReportsRouter(pool));

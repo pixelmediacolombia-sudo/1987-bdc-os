@@ -43,7 +43,7 @@ test("admin dealer configuration exposes safe state and never returns stored cre
   assert.match(body, /"name":"Country Club DMV"/);
   assert.match(body, /"hasCredential":true/);
   assert.match(body, /"lastEventStatus":"sent"/);
-  assert.match(body, /"metaMessaging":\{"oauthConfigured":true,"status":"healthy","pageId":"page-1"/);
+  assert.match(body, /"metaMessaging":\{"oauthConfigured":true,"simulatorEnabled":false,"connectionState":"active","status":"healthy","pageId":"page-1"/);
   assert.ok(calls.some((sql) => sql.includes("set_config('app.tenant_id'")));
   assert.equal(calls.some((sql) => sql.includes("FROM public.integrations")), false);
 });
@@ -91,4 +91,60 @@ test("dealer configuration returns not found for a dealer that does not exist", 
   assert.ok(address && typeof address !== "string");
   const response = await fetch(`http://127.0.0.1:${address.port}/auth/admin/dealers/11111111-1111-4111-8111-111111111111/configuration`, { headers: { cookie: `bdc_os_session=${token}` } });
   assert.equal(response.status, 404);
+});
+
+
+test("admin can persist simulated or disabled Meta state and only stores non-secret mode", async (context) => {
+  const token = "configuration-meta-state-admin";
+  const tokenHash = createHash("sha256").update(token).digest("hex");
+  const dealerId = "11111111-1111-4111-8111-111111111111";
+  const calls: Array<{ sql: string; values: unknown[] }> = [];
+  const client = {
+    query: async (sql: string, values: unknown[] = []) => {
+      calls.push({ sql, values });
+      if (sql.includes("FROM public.tenants")) return { rows: [{ dealer_name: "Local dealer" }] };
+      return { rows: [] };
+    }, release: () => undefined,
+  } as unknown as PoolClient;
+  const pool = {
+    query: async (sql: string, values: unknown[] = []) => sql.includes("FROM public.app_sessions")
+      ? { rows: values[0] === tokenHash ? [{ id: "admin-id", email: "admin@example.com", display_name: "Admin", account_type: "admin" }] : [] }
+      : { rows: [] },
+    connect: async () => client,
+  } as unknown as Pool;
+  const app = express();
+  app.use("/auth", createIdentityRouter(pool, { production: false, metaSimulatorEnabled: true }));
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  context.after(() => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const response = await fetch("http://127.0.0.1:" + address.port + "/auth/admin/dealers/" + dealerId + "/meta/state", {
+    method: "PUT", headers: { cookie: "bdc_os_session=" + token, "content-type": "application/json" }, body: JSON.stringify({ state: "simulated" }),
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { state: "simulated", connectionState: "simulated" });
+  assert.ok(calls.some(({ sql, values }) => sql.includes("INSERT INTO public.dealer_meta_connection_modes") && values[0] === dealerId && values[1] === "simulated"));
+  assert.ok(calls.some(({ sql }) => sql.includes("DELETE FROM public.meta_messaging_connections")));
+  assert.ok(calls.some(({ sql }) => sql.includes("INSERT INTO public.admin_audit_events")));
+  assert.equal(JSON.stringify(calls).includes("access_token"), false);
+});
+
+test("dealer users cannot administer the Meta connection state", async (context) => {
+  const token = "configuration-meta-state-user";
+  const tokenHash = createHash("sha256").update(token).digest("hex");
+  const pool = { query: async (sql: string, values: unknown[] = []) => sql.includes("FROM public.app_sessions")
+    ? { rows: values[0] === tokenHash ? [{ id: "dealer-user", email: "dealer@example.com", display_name: "Dealer", account_type: "user" }] : [] }
+    : { rows: [] } } as unknown as Pool;
+  const app = express();
+  app.use("/auth", createIdentityRouter(pool, { production: false, metaSimulatorEnabled: true }));
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  context.after(() => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const response = await fetch("http://127.0.0.1:" + address.port + "/auth/admin/dealers/11111111-1111-4111-8111-111111111111/meta/state", {
+    method: "PUT", headers: { cookie: "bdc_os_session=" + token, "content-type": "application/json" }, body: JSON.stringify({ state: "disabled" }),
+  });
+  assert.equal(response.status, 403);
 });

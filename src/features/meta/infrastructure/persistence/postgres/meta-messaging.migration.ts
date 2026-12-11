@@ -17,6 +17,21 @@ CREATE TABLE IF NOT EXISTS public.meta_messaging_connections (
   CHECK (facebook_page_id IS NOT NULL OR whatsapp_phone_number_id IS NOT NULL)
 );
 
+CREATE TABLE IF NOT EXISTS public.dealer_meta_connection_modes (
+  tenant_id UUID PRIMARY KEY REFERENCES public.tenants(dealer_id) ON DELETE CASCADE,
+  state TEXT NOT NULL CHECK (state IN ('simulated', 'disabled')),
+  updated_by UUID REFERENCES public.app_users(id),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE public.dealer_meta_connection_modes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.dealer_meta_connection_modes FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS dealer_meta_connection_modes_tenant_scope ON public.dealer_meta_connection_modes;
+CREATE POLICY dealer_meta_connection_modes_tenant_scope ON public.dealer_meta_connection_modes
+  FOR ALL TO PUBLIC
+  USING (tenant_id = (NULLIF(current_setting('app.tenant_id', true), '')::uuid))
+  WITH CHECK (tenant_id = (NULLIF(current_setting('app.tenant_id', true), '')::uuid));
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.dealer_meta_connection_modes TO __RUNTIME_ROLE__;
+
 CREATE UNIQUE INDEX IF NOT EXISTS meta_messaging_page_id_uq
   ON public.meta_messaging_connections (facebook_page_id)
   WHERE facebook_page_id IS NOT NULL;
@@ -68,6 +83,18 @@ CREATE TRIGGER meta_messaging_connections_sync_routes
 AFTER INSERT OR UPDATE OF facebook_page_id, instagram_business_id, whatsapp_phone_number_id
 ON public.meta_messaging_connections
 FOR EACH ROW EXECUTE FUNCTION public.sync_meta_messaging_routes();
+
+CREATE OR REPLACE FUNCTION public.clear_meta_messaging_routes()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $function$
+BEGIN
+  DELETE FROM public.meta_messaging_routes WHERE tenant_id = OLD.tenant_id;
+  RETURN OLD;
+END;
+$function$;
+DROP TRIGGER IF EXISTS meta_messaging_connections_clear_routes ON public.meta_messaging_connections;
+CREATE TRIGGER meta_messaging_connections_clear_routes
+AFTER DELETE ON public.meta_messaging_connections
+FOR EACH ROW EXECUTE FUNCTION public.clear_meta_messaging_routes();
 
 CREATE OR REPLACE FUNCTION public.resolve_meta_tenant_id(p_account_id TEXT)
 RETURNS UUID LANGUAGE SQL STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $function$

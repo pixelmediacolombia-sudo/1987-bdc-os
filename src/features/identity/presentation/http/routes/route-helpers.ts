@@ -16,6 +16,7 @@ export type IdentityRouteOptions = {
   metaCapiEventName?: string;
   metaOAuthStart?: (tenantId: string) => string;
   metaOAuthConfigured?: boolean;
+  metaSimulatorEnabled?: boolean;
   redisPing?: () => Promise<string>;
   redisDeadLetterCount?: () => Promise<number>;
   webhookPendingOldest?: () => Promise<number | null>;

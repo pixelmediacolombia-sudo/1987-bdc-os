@@ -1,0 +1,107 @@
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import express from "express";
+import { Pool } from "pg";
+import test from "node:test";
+import { createIdentityRouter } from "@/features/identity/presentation/http/identity.routes";
+import { ensureDealerPolicyOverrides } from "@/modules/control/infrastructure/persistence/postgres/dealer-policy-overrides.migration";
+
+const enabled = process.env.DEALER_POLICY_LOCAL_E2E === "1" && Boolean(process.env.DATABASE_URL && process.env.DATABASE_MIGRATION_URL);
+
+test("dealer users can version their own policy but cannot read or change another dealer", { skip: !enabled }, async (context) => {
+  const ssl = ["1", "true", "yes"].includes((process.env.PGSSL ?? "").toLowerCase()) ? { rejectUnauthorized: false } : undefined;
+  const fixturePool = new Pool({ connectionString: process.env.DATABASE_MIGRATION_URL, ssl });
+  const apiPool = new Pool({ connectionString: process.env.RUNTIME_DATABASE_URL ?? process.env.DATABASE_URL, ssl });
+  await ensureDealerPolicyOverrides(fixturePool);
+  const tenantA = randomUUID(); const tenantB = randomUUID(); const userId = randomUUID();
+  const token = randomUUID(); const tokenHash = createHash("sha256").update(token).digest("hex");
+  const adminToken = randomUUID(); const adminTokenHash = createHash("sha256").update(adminToken).digest("hex");
+  const adminResult = await fixturePool.query<{ id: string }>("SELECT id::text FROM public.app_users WHERE account_type='admin' AND status='active' LIMIT 1");
+  assert.ok(adminResult.rows[0], "The local E2E requires a seeded active administrator");
+  const adminId = adminResult.rows[0].id;
+  const correlationId = "dealer-policy-e2e-" + randomUUID();
+  const email = "dealer-policy-" + userId + "@local.invalid";
+  let server: import("node:http").Server | undefined;
+  try {
+    await fixturePool.query(
+      "INSERT INTO public.tenants (dealer_id,dealer_name,status) VALUES ($1,'Policy self-service A','active'),($2,'Policy self-service B','active')",
+      [tenantA, tenantB],
+    );
+    await fixturePool.query("INSERT INTO public.app_users (id,email,display_name,account_type) VALUES ($1,$2,'Policy self-service user','user')", [userId, email]);
+    await fixturePool.query("INSERT INTO public.user_tenant_memberships (user_id,tenant_id) VALUES ($1,$2)", [userId, tenantA]);
+    await fixturePool.query("INSERT INTO public.app_sessions (user_id,token_hash,expires_at) VALUES ($1,$2,now()+interval '10 minutes'),($3,$4,now()+interval '10 minutes')", [userId, tokenHash, adminId, adminTokenHash]);
+    const app = express();
+    app.use("/auth", express.json({ limit: "16kb" }), createIdentityRouter(apiPool, { production: false }));
+    server = app.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address(); assert.ok(address && typeof address !== "string");
+    const base = "http://127.0.0.1:" + address.port + "/auth";
+    const headers = { cookie: "bdc_os_session=" + token, "content-type": "application/json", "x-correlation-id": correlationId };
+
+    let response = await fetch(base + "/dealer/policies/" + tenantA, { headers });
+    assert.equal(response.status, 200);
+    const initial = await response.json() as { currentVersion: number; history: unknown[] };
+    assert.equal(initial.currentVersion, 0);
+    assert.deepEqual(initial.history, []);
+
+    const adminHeaders = { ...headers, cookie: "bdc_os_session=" + adminToken };
+    response = await fetch(base + "/admin/dealers/" + tenantA + "/policy/preview", {
+      method: "POST", headers: adminHeaders, body: JSON.stringify({ overrides: { vehicleDownPayments: { sedan: { min: 1800, target: 2400 } } } }),
+    });
+    assert.equal(response.status, 200, "Admin policy preview response: " + await response.clone().text());
+    const adminPreview = await response.json() as { previewId: string; expectedVersion: number };
+    assert.equal(adminPreview.expectedVersion, 0);
+    response = await fetch(base + "/admin/dealers/" + tenantA + "/policy", {
+      method: "PUT", headers: adminHeaders, body: JSON.stringify({ previewId: adminPreview.previewId }),
+    });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json() as { version: number }).version, 1);
+
+    response = await fetch(base + "/dealer/policies/" + tenantA, { headers });
+    assert.equal(response.status, 200);
+    const adminSaved = await response.json() as { currentVersion: number; currentOverrides: { vehicleDownPayments: { sedan: { min: number; target: number } } }; history: Array<{ version: number; created_by_name: string }> };
+    assert.equal(adminSaved.currentVersion, 1);
+    assert.deepEqual(adminSaved.currentOverrides.vehicleDownPayments.sedan, { min: 1800, target: 2400 });
+    assert.equal(adminSaved.history[0]?.created_by_name, (await fixturePool.query<{ display_name: string }>("SELECT display_name FROM public.app_users WHERE id=$1", [adminId])).rows[0]?.display_name);
+
+    response = await fetch(base + "/dealer/policies/" + tenantB, { headers });
+    assert.equal(response.status, 403);
+    response = await fetch(base + "/admin/dealers/" + tenantA + "/policy", { headers });
+    assert.equal(response.status, 403);
+
+    response = await fetch(base + "/dealer/policies/" + tenantA + "/preview", {
+      method: "POST", headers, body: JSON.stringify({ overrides: { vehicleDownPayments: { sedan: { min: 2500, target: 3000 } } } }),
+    });
+    assert.equal(response.status, 200);
+    const preview = await response.json() as { previewId: string; expectedVersion: number; proposed: { vehicleDownPayments: { sedan: { min: number; target: number } } } };
+    assert.equal(preview.expectedVersion, 1);
+    assert.equal(preview.proposed.vehicleDownPayments.sedan.min, 2500);
+    assert.equal(preview.proposed.vehicleDownPayments.sedan.target, 3000);
+
+    response = await fetch(base + "/dealer/policies/" + tenantA, {
+      method: "PUT", headers, body: JSON.stringify({ previewId: preview.previewId }),
+    });
+    assert.equal(response.status, 200);
+    const saved = await response.json() as { version: number };
+    assert.equal(saved.version, 2);
+
+    response = await fetch(base + "/dealer/policies/" + tenantA, { headers });
+    assert.equal(response.status, 200);
+    const restored = await response.json() as { currentVersion: number; currentOverrides: { vehicleDownPayments: { sedan: { min: number; target: number } } }; history: Array<{ version: number; created_by_name: string }> };
+    assert.equal(restored.currentVersion, 2);
+    assert.deepEqual(restored.currentOverrides.vehicleDownPayments.sedan, { min: 2500, target: 3000 });
+    assert.equal(restored.history[0]?.version, 2);
+    assert.equal(restored.history[0]?.created_by_name, "Policy self-service user");
+    assert.equal(restored.history[1]?.version, 1);
+    assert.equal(restored.history[1]?.created_by_name, (await fixturePool.query<{ display_name: string }>("SELECT display_name FROM public.app_users WHERE id=$1", [adminId])).rows[0]?.display_name);
+    context.diagnostic("Admin policy version 1 was visible to the dealer user and persisted; dealer version 2 followed; correlation=" + correlationId);
+  } finally {
+    if (server) await new Promise<void>((resolve, reject) => server!.close((error) => error ? reject(error) : resolve()));
+    await fixturePool.query("DELETE FROM public.app_sessions WHERE token_hash = ANY($1::text[])", [[tokenHash, adminTokenHash]]).catch(() => undefined);
+    await fixturePool.query("DELETE FROM public.tenants WHERE dealer_id = ANY($1::uuid[])", [[tenantA, tenantB]]).catch(() => undefined);
+    await fixturePool.query("DELETE FROM public.app_users WHERE id=$1", [userId]).catch(() => undefined);
+    await apiPool.end();
+    await fixturePool.end();
+  }
+});

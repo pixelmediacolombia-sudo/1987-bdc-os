@@ -239,6 +239,7 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
       metaCapiEventName: config.metaCapiEventName,
       metaOAuthStart: metaOAuthClient ? (tenantId) => metaOAuthController.authorizationUrl(tenantId) : undefined,
       metaOAuthConfigured: Boolean(metaOAuthClient),
+      metaSimulatorEnabled: config.metaLocalSimulatorEnabled,
       redisPing: () => redis.ping(),
       redisDeadLetterCount: () => redis.zcard("queue:webhook:dead-letter"),
       webhookPendingOldest: async () => {

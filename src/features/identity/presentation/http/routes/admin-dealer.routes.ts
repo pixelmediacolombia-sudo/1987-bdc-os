@@ -11,6 +11,7 @@ export function createAdminDealerRoutes(pool: Pool, options: IdentityRouteOption
   router.get("/admin/dealers/:dealerId/meta/connect", controller.getAdminDealersByDealerIdMetaConnect.bind(controller));
 
   router.get("/admin/dealers/:dealerId/configuration", controller.getAdminDealersByDealerIdConfiguration.bind(controller));
+  router.put("/admin/dealers/:dealerId/meta/state", express.json(), controller.setAdminDealersByDealerIdMetaState.bind(controller));
 
   return router;
 }
