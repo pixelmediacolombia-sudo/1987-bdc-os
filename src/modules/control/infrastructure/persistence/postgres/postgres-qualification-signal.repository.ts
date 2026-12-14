@@ -242,10 +242,10 @@ export class PostgresQualificationSignalRepository implements QualificationCompl
       if (success === "sent") {
         await client.query(
           `UPDATE public.${table}
-              SET status = 'sent', fbtrace_id = COALESCE($4, fbtrace_id),
+              SET status = 'sent', fbtrace_id = COALESCE($3, fbtrace_id),
                   claim_token = NULL, claimed_at = NULL, updated_at = now()
             WHERE dealer_id = $1 AND event_id = $2`,
-          [dealerId, eventId, null, fbtraceId ?? null],
+          [dealerId, eventId, fbtraceId ?? null],
         );
       } else if (failure) {
         const increment = failure.rateLimited ? 0 : 1;
