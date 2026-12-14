@@ -22,7 +22,7 @@ test("Meta OAuth connects, reconnects, and rejects unsafe or incomplete dealer g
   await ensureMetaMessagingTables(migrationPool);
   await migrationPool.end();
 
-  const tenantIds = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  const tenantIds = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
   const encryptionKey = "OAuth local integration test encryption key 2026";
   const cryptor = new Aes256GcmTokenCryptor(encryptionKey);
   const connections = new PostgresMetaMessagingConnectionRepository(apiPool, cryptor);
@@ -36,7 +36,8 @@ test("Meta OAuth connects, reconnects, and rejects unsafe or incomplete dealer g
        VALUES ($1,'OAuth local A','America/Bogota','oauth-e2e','active',false,false,false,'page-a-selected'),
               ($2,'OAuth local B','America/Bogota','oauth-e2e','active',false,false,false,NULL),
               ($3,'OAuth local C','America/Bogota','oauth-e2e','active',false,false,false,NULL),
-              ($4,'OAuth local D','America/Bogota','oauth-e2e','active',false,false,false,NULL)`, tenantIds,
+              ($4,'OAuth local D','America/Bogota','oauth-e2e','active',false,false,false,NULL),
+              ($5,'OAuth local WhatsApp','America/Bogota','oauth-e2e','active',false,false,false,NULL)`, tenantIds,
     );
     await connections.save({ tenantId: tenantIds[0]!, facebookPageId: "page-a-selected", pageAccessToken: "stale-local-token", grantedScopes: ["pages_messaging"] });
 
@@ -64,11 +65,13 @@ test("Meta OAuth connects, reconnects, and rejects unsafe or incomplete dealer g
               { id: "page-d-one", name: "Local page one", access_token: "page-token-d-one" },
               { id: "page-d-two", name: "Local page two", access_token: "page-token-d-two" },
             ] };
+          } else if (accessToken === "long-code-wa") {
+            payload = { data: [{ id: "page-wa", name: "WhatsApp local page", access_token: "page-token-wa" }] };
           } else {
             payload = { data: [{ id: "page-b", name: "Basic local page", access_token: "page-token-b", instagram_business_account: { id: "ig-b" } }] };
           }
         } else if (url.pathname === "/v27.0/me/businesses") {
-          payload = accessToken === "long-code-a" ? { data: [{ id: "business-a" }] } : { data: [] };
+          payload = ["long-code-a", "long-code-wa"].includes(accessToken) ? { data: [{ id: "business-a" }] } : { data: [] };
         } else if (url.pathname === "/v27.0/business-a/owned_whatsapp_business_accounts") {
           payload = { data: [{ id: "waba-a" }] };
         } else if (url.pathname === "/v27.0/waba-a/phone_numbers") {
@@ -76,7 +79,9 @@ test("Meta OAuth connects, reconnects, and rejects unsafe or incomplete dealer g
         } else if (url.pathname === "/v27.0/me/permissions") {
           payload = accessToken === "long-code-a"
             ? { data: [{ permission: "pages_messaging", status: "granted" }, { permission: "instagram_manage_messages", status: "granted" }, { permission: "whatsapp_business_messaging", status: "declined" }] }
-            : accessToken === "long-code-b"
+            : accessToken === "long-code-wa"
+              ? { data: [{ permission: "pages_messaging", status: "granted" }, { permission: "whatsapp_business_messaging", status: "granted" }] }
+              : accessToken === "long-code-b"
               ? { data: [{ permission: "pages_messaging", status: "granted" }, { permission: "instagram_manage_messages", status: "declined" }] }
               : accessToken === "long-code-multiple"
                 ? { data: [{ permission: "pages_messaging", status: "granted" }] }
@@ -144,6 +149,13 @@ test("Meta OAuth connects, reconnects, and rejects unsafe or incomplete dealer g
     const connectionB = await connections.getForTenant(tenantIds[1]!);
     assert.deepEqual([connectionB?.pageId, connectionB?.pageAccessToken, connectionB?.instagramBusinessId, connectionB?.grantedScopes], ["page-b", "page-token-b", undefined, ["pages_messaging"]], "ungranted Instagram permission is not enabled");
     assert.notEqual(connectionB?.pageAccessToken, connectionA?.pageAccessToken, "dealer OAuth credentials remain isolated");
+
+    const connectedWhatsApp = await callback("code-wa", stateFor(tenantIds[4]!));
+    assert.equal(connectedWhatsApp.status, 303);
+    const connectionWhatsApp = await connections.getForTenant(tenantIds[4]!);
+    assert.equal(connectionWhatsApp?.pageId, "page-wa");
+    assert.equal(connectionWhatsApp?.whatsappPhoneNumberId, "phone-a", "the granted synthetic WhatsApp test number is stored only for its dealer");
+    assert.equal(connectionA?.whatsappPhoneNumberId, undefined, "a declined WhatsApp permission never exposes the number to another dealer");
 
     const missingScope = await callback("code-missing", stateFor(tenantIds[2]!));
     assert.equal(missingScope.status, 303, "a grant with no supported messaging permission returns to the app");

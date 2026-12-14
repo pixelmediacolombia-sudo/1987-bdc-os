@@ -5,21 +5,29 @@ import express from "express";
 import { Pool } from "pg";
 import test from "node:test";
 import { createIdentityRouter } from "@/features/identity/presentation/http/identity.routes";
+import { ensureIdentityTables } from "@/features/identity/infrastructure/persistence/postgres/identity.migration";
 import { ensureDealerPolicyOverrides } from "@/modules/control/infrastructure/persistence/postgres/dealer-policy-overrides.migration";
 
 const enabled = process.env.DEALER_POLICY_LOCAL_E2E === "1" && Boolean(process.env.DATABASE_URL && process.env.DATABASE_MIGRATION_URL);
 
-test("dealer users can version their own policy but cannot read or change another dealer", { skip: !enabled }, async (context) => {
+test("dealer users can edit their profile and policy without crossing dealer boundaries", { skip: !enabled }, async (context) => {
   const ssl = ["1", "true", "yes"].includes((process.env.PGSSL ?? "").toLowerCase()) ? { rejectUnauthorized: false } : undefined;
   const fixturePool = new Pool({ connectionString: process.env.DATABASE_MIGRATION_URL, ssl });
   const apiPool = new Pool({ connectionString: process.env.RUNTIME_DATABASE_URL ?? process.env.DATABASE_URL, ssl });
+  await ensureIdentityTables(fixturePool);
   await ensureDealerPolicyOverrides(fixturePool);
   const tenantA = randomUUID(); const tenantB = randomUUID(); const userId = randomUUID();
   const token = randomUUID(); const tokenHash = createHash("sha256").update(token).digest("hex");
   const adminToken = randomUUID(); const adminTokenHash = createHash("sha256").update(adminToken).digest("hex");
   const adminResult = await fixturePool.query<{ id: string }>("SELECT id::text FROM public.app_users WHERE account_type='admin' AND status='active' LIMIT 1");
-  assert.ok(adminResult.rows[0], "The local E2E requires a seeded active administrator");
-  const adminId = adminResult.rows[0].id;
+  const syntheticAdminId = adminResult.rows[0] ? undefined : randomUUID();
+  if (syntheticAdminId) {
+    await fixturePool.query(
+      "INSERT INTO public.app_users (id,email,display_name,account_type,status) VALUES ($1,$2,'Policy synthetic admin','admin','active')",
+      [syntheticAdminId, `policy-admin-${syntheticAdminId}@local.invalid`],
+    );
+  }
+  const adminId = adminResult.rows[0]?.id ?? syntheticAdminId!;
   const correlationId = "dealer-policy-e2e-" + randomUUID();
   const email = "dealer-policy-" + userId + "@local.invalid";
   let server: import("node:http").Server | undefined;
@@ -38,6 +46,22 @@ test("dealer users can version their own policy but cannot read or change anothe
     const address = server.address(); assert.ok(address && typeof address !== "string");
     const base = "http://127.0.0.1:" + address.port + "/auth";
     const headers = { cookie: "bdc_os_session=" + token, "content-type": "application/json", "x-correlation-id": correlationId };
+
+    const profileBody = { email: "dealer@local.invalid", phone: "+1 555 0100", address: "Synthetic street", countryCode: "CO",
+      website: "https://dealer.example.test", timezone: "America/Bogota", currency: "CAD", language: "en" };
+    let profileResponse = await fetch(base + "/dealer/profile?dealerId=" + tenantB, { headers });
+    assert.equal(profileResponse.status, 403, "a user cannot read another dealer's profile");
+    profileResponse = await fetch(base + "/dealer/profile?dealerId=" + tenantB, { method: "PUT", headers, body: JSON.stringify(profileBody) });
+    assert.equal(profileResponse.status, 403, "a user cannot update another dealer's profile");
+    profileResponse = await fetch(base + "/dealer/profile?dealerId=" + tenantA, { method: "PUT", headers, body: JSON.stringify(profileBody) });
+    assert.equal(profileResponse.status, 200, await profileResponse.clone().text());
+    profileResponse = await fetch(base + "/dealer/profile?dealerId=" + tenantA, { headers });
+    assert.equal(profileResponse.status, 200);
+    const savedProfile = (await profileResponse.json() as { profile: { email: string; currency: string; language: string; timezone: string } }).profile;
+    assert.deepEqual([savedProfile.email, savedProfile.currency, savedProfile.language, savedProfile.timezone],
+      [profileBody.email, profileBody.currency, profileBody.language, profileBody.timezone]);
+    const profileAudit = await fixturePool.query("SELECT 1 FROM public.admin_audit_events WHERE actor_user_id=$1::uuid AND target_tenant_id=$2::uuid AND action='dealer.profile_updated'", [userId, tenantA]);
+    assert.equal(profileAudit.rowCount, 1, "the profile update is audited for the authorized dealer");
 
     let response = await fetch(base + "/dealer/policies/" + tenantA, { headers });
     assert.equal(response.status, 200);
@@ -101,6 +125,7 @@ test("dealer users can version their own policy but cannot read or change anothe
     await fixturePool.query("DELETE FROM public.app_sessions WHERE token_hash = ANY($1::text[])", [[tokenHash, adminTokenHash]]).catch(() => undefined);
     await fixturePool.query("DELETE FROM public.tenants WHERE dealer_id = ANY($1::uuid[])", [[tenantA, tenantB]]).catch(() => undefined);
     await fixturePool.query("DELETE FROM public.app_users WHERE id=$1", [userId]).catch(() => undefined);
+    if (syntheticAdminId) await fixturePool.query("DELETE FROM public.app_users WHERE id=$1", [syntheticAdminId]).catch(() => undefined);
     await apiPool.end();
     await fixturePool.end();
   }

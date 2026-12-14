@@ -130,7 +130,9 @@ test("local API tokens enforce every available scope and dealer isolation", { sk
     const contacts = await json(crossDealer) as { contacts: Array<{ displayName: string }> };
     assert.deepEqual(contacts.contacts.map((item) => item.displayName), ["API Scope Contact 1"], "query parameters cannot switch the token's dealer");
     assert.equal((await fetch(`${base}/api/v1/conversations`, { headers: { authorization: `Bearer ${secret}`, cookie: `bdc_os_session=${sessionToken}` } })).status, 200);
-    assert.equal((await fetch(`${base}/api/v1/contacts`, { headers: { cookie: `bdc_os_session=${sessionToken}` } })).status, 401, "web sessions are not API bearer credentials");
+    const noBearer = await fetch(`${base}/api/v1/contacts`, { headers: { cookie: `bdc_os_session=${sessionToken}` } });
+    assert.equal(noBearer.status, 401, "web sessions are not API bearer credentials");
+    const noBearerReference = noBearer.headers.get("x-correlation-id");
 
     const noScopes = await fetch(`${base}/auth/api-tokens`, { method: "POST", headers: { cookie: `bdc_os_session=${sessionToken}`, "content-type": "application/json" }, body: JSON.stringify({ name: "No scopes", dealerId: tenantIds[0], scopes: [], expiresInDays: 30 }) });
     assert.equal(noScopes.status, 400);
@@ -138,7 +140,10 @@ test("local API tokens enforce every available scope and dealer isolation", { sk
     assert.equal(wrongScope.status, 201, "the shared synthetic advisor is a member of both test dealers");
     const secondSecret = (await json(wrongScope) as any).secret as string;
     assert.equal((await fetch(`${base}/api/v1/contacts`, { headers: { authorization: `Bearer ${secret}` } })).status, 200);
-    assert.equal((await fetch(`${base}/api/v1/conversations`, { headers: { authorization: `Bearer ${secondSecret}` } })).status, 403, "a token without conversations:read is denied");
+    const noScope = await fetch(`${base}/api/v1/conversations`, { headers: { authorization: `Bearer ${secondSecret}`, "x-correlation-id": secondSecret } });
+    assert.equal(noScope.status, 403, "a token without conversations:read is denied");
+    const noScopeReference = noScope.headers.get("x-correlation-id");
+    assert.notEqual(noScopeReference, secondSecret, "client-supplied token text cannot become an audit reference");
 
     const createdContactResponse = await fetch(`${base}/api/v1/contacts`, { method: "POST", headers: { ...authorization, "content-type": "application/json" }, body: JSON.stringify({ displayName: "Synthetic API created", phone: "+1 555 712999", email: "api-created@example.test", preferredLanguage: "en" }) });
     assert.equal(createdContactResponse.status, 201, await createdContactResponse.clone().text());
@@ -197,6 +202,7 @@ test("local API tokens enforce every available scope and dealer isolation", { sk
     }
     const overQuota = await fetch(`${base}/api/v1/contacts`, { headers: { authorization: `Bearer ${limitedSecret}` } });
     assert.equal(overQuota.status, 429, "the next request is blocked until the next minute window");
+    const overQuotaReference = overQuota.headers.get("x-correlation-id");
 
     const revoked = await fetch(`${base}/auth/api-tokens/${created.token.id}?dealerId=${tenantIds[0]}`, { method: "DELETE", headers: { cookie: `bdc_os_session=${sessionToken}` } });
     assert.equal(revoked.status, 204);
@@ -204,7 +210,26 @@ test("local API tokens enforce every available scope and dealer isolation", { sk
     assert.equal(deletedToken.rowCount, 0, "revocation permanently deletes the token record");
     const revokeAudit = await fixturePool.query("SELECT 1 FROM public.admin_audit_events WHERE actor_user_id=$1::uuid AND action='dealer.api_token_revoked' AND entity_id=$2", [userId, created.token.id]);
     assert.equal(revokeAudit.rowCount, 1, "permanent deletion keeps its immutable audit event");
-    assert.equal((await fetch(`${base}/api/v1/contacts`, { headers: authorization })).status, 401, "revocation takes effect immediately");
+    const revokedUse = await fetch(`${base}/api/v1/contacts`, { headers: authorization });
+    assert.equal(revokedUse.status, 401, "revocation takes effect immediately");
+    const revokedReference = revokedUse.headers.get("x-correlation-id");
+    const rejectionReferences = [noBearerReference, noScopeReference, overQuotaReference, revokedReference];
+    assert.equal(rejectionReferences.every((reference) => typeof reference === "string" && /^[0-9a-f-]{36}$/.test(reference)), true);
+    const rejectedAudit = await fixturePool.query<{ reference_id: string; actor_user_id: string | null; target_tenant_id: string | null; entity_id: string | null; outcome: string; summary: string }>(
+      `SELECT reference_id, actor_user_id::text, target_tenant_id::text, entity_id, outcome, summary
+       FROM public.admin_audit_events WHERE reference_id = ANY($1::text[])`, [rejectionReferences]);
+    assert.equal(rejectedAudit.rowCount, 4, "all selected bearer denials are recorded once");
+    const rejectedByReference = new Map(rejectedAudit.rows.map((row) => [row.reference_id, row]));
+    assert.equal(rejectedByReference.get(noBearerReference!)?.actor_user_id, null);
+    assert.equal(rejectedByReference.get(noScopeReference!)?.actor_user_id, userId);
+    assert.equal(rejectedByReference.get(noScopeReference!)?.target_tenant_id, tenantIds[1]);
+    assert.equal(rejectedByReference.get(overQuotaReference!)?.summary.includes("cuota"), true);
+    assert.equal(rejectedByReference.get(revokedReference!)?.actor_user_id, null);
+    assert.equal(rejectedAudit.rows.every((row) => row.outcome === "failure"), true);
+    const rejectionText = JSON.stringify(rejectedAudit.rows);
+    for (const value of [secret, secondSecret, limitedSecret, sessionToken, sha(secret), sha(secondSecret)]) {
+      assert.equal(rejectionText.includes(value), false, "rejected-request audit never stores credentials or hashes");
+    }
     const expired = await fixturePool.query("UPDATE public.dealer_api_access_tokens SET expires_at=now()-interval '1 second' WHERE token_hash=$1", [sha(secondSecret)]);
     assert.equal(expired.rowCount, 1);
     assert.equal((await fetch(`${base}/api/v1/contacts`, { headers: { authorization: `Bearer ${secondSecret}` } })).status, 401, "expired tokens are rejected");

@@ -31,10 +31,36 @@ async function sessionUser(pool: Pool, request: Request, response: Response): Pr
 
 type ResolvedApiToken = { id: string; user_id: string; tenant_id: string; scopes: string[]; email: string; display_name: string };
 
+type ApiTokenRejectionReason = "missing_bearer" | "invalid_token" | "rate_limited" | "missing_scope" | "membership_removed" | "dealer_inactive";
+const rejectionSummaries: Record<ApiTokenRejectionReason, string> = {
+  missing_bearer: "Solicitud API rechazada: falta un bearer válido.",
+  invalid_token: "Solicitud API rechazada: token inválido, vencido o revocado.",
+  rate_limited: "Solicitud API rechazada: cuota del token excedida.",
+  missing_scope: "Solicitud API rechazada: alcance insuficiente.",
+  membership_removed: "Solicitud API rechazada: membresía del asesor ausente.",
+  dealer_inactive: "Solicitud API rechazada: dealer inactivo.",
+};
+
+async function denyBearer(pool: Pool, request: Request, response: Response, status: number, error: string, reason: ApiTokenRejectionReason, token?: ResolvedApiToken): Promise<void> {
+  const referenceId = node_crypto_1.randomUUID();
+  response.setHeader("X-Correlation-Id", referenceId);
+  response.setHeader("Cache-Control", "no-store");
+  try {
+    await pool.query(`INSERT INTO public.admin_audit_events
+      (actor_user_id, actor_email, actor_name, target_tenant_id, entity_id, category, action, outcome, summary, reference_id)
+      VALUES ($1, $2, $3, $4, $5, 'security', 'dealer.api_token_request_rejected', 'failure', $6, $7)`,
+    [token?.user_id ?? null, token?.email ?? "api-client@hgs.invalid", token?.display_name ?? "Cliente API no identificado",
+      token?.tenant_id ?? null, token?.id ?? null, rejectionSummaries[reason], referenceId]);
+  } catch {
+    console.error("Could not record rejected API token request");
+  }
+  response.status(status).json({ error });
+}
+
 async function bearerToken(pool: Pool, request: Request, response: Response, requiredScope: string): Promise<ResolvedApiToken | undefined> {
   const match = request.get("authorization")?.match(/^Bearer\s+(hgs_[A-Za-z0-9_-]{40,})$/i);
   if (!match) {
-    response.status(401).json({ error: "Se requiere un token Bearer válido." });
+    await denyBearer(pool, request, response, 401, "Se requiere un token Bearer válido.", "missing_bearer");
     return;
   }
   const result = await pool.query(`UPDATE public.dealer_api_access_tokens t
@@ -48,25 +74,27 @@ async function bearerToken(pool: Pool, request: Request, response: Response, req
       RETURNING t.id::text, t.user_id::text, t.tenant_id::text, t.scopes, u.email, u.display_name`, [(0, route_helpers_1.tokenDigest)(match[1])]);
   const token = result.rows[0];
   if (!token) {
-    const valid = await pool.query("SELECT 1 FROM public.dealer_api_access_tokens t JOIN public.app_users u ON u.id=t.user_id WHERE t.token_hash=$1 AND u.status='active' AND t.revoked_at IS NULL AND t.expires_at>now()", [(0, route_helpers_1.tokenDigest)(match[1])]);
-    if (valid.rowCount) {
-      response.status(429).json({ error: "El token alcanzó el límite de 120 solicitudes por minuto." });
+    const valid = await pool.query<ResolvedApiToken>(`SELECT t.id::text, t.user_id::text, t.tenant_id::text, t.scopes, u.email, u.display_name
+      FROM public.dealer_api_access_tokens t JOIN public.app_users u ON u.id=t.user_id
+      WHERE t.token_hash=$1 AND u.status='active' AND t.revoked_at IS NULL AND t.expires_at>now()`, [(0, route_helpers_1.tokenDigest)(match[1])]);
+    if (valid.rows[0]) {
+      await denyBearer(pool, request, response, 429, "El token alcanzó el límite de 120 solicitudes por minuto.", "rate_limited", valid.rows[0]);
       return;
     }
-    response.status(401).json({ error: "El token no es válido, está vencido o fue revocado." });
+    await denyBearer(pool, request, response, 401, "El token no es válido, está vencido o fue revocado.", "invalid_token");
     return;
   }
   if (!token.scopes.includes(requiredScope)) {
-    response.status(403).json({ error: "El token no tiene el alcance requerido." });
+    await denyBearer(pool, request, response, 403, "El token no tiene el alcance requerido.", "missing_scope", token);
     return;
   }
   if (!await (0, tenant_membership_service_1.isTenantMember)(pool, token.user_id, token.tenant_id)) {
-    response.status(403).json({ error: "La cuenta ya no pertenece al dealer autorizado." });
+    await denyBearer(pool, request, response, 403, "La cuenta ya no pertenece al dealer autorizado.", "membership_removed", token);
     return;
   }
   const tenant = await (0, tenant_transaction_1.withTenant)(pool, token.tenant_id, (client) => client.query("SELECT status = 'active' AS active FROM public.tenants WHERE dealer_id = $1::uuid", [token.tenant_id]));
   if (!tenant.rows[0]?.active) {
-    response.status(403).json({ error: "El dealer no está activo." });
+    await denyBearer(pool, request, response, 403, "El dealer no está activo.", "dealer_inactive", token);
     return;
   }
   return token;
