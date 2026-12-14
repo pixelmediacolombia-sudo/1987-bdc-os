@@ -106,10 +106,10 @@ test(
 
       assert.equal(spanishResponses.length, 8);
       assert.match(spanishResponses[0] ?? "", /requisitos|documentos|identificación|comprobante/i);
-      assert.match(spanishResponses[0] ?? "", /2,?500/);
+      assert.doesNotMatch(spanishResponses[0] ?? "", /2,?500/, "no down-payment minimum is configured for this dealer");
       assert.match(spanishResponses[2] ?? "", /mil|1,?000|2,?500|llegar/i);
       assert.match(spanishResponses[4] ?? "", /mensualidad|números exactos/i);
-      assert.match(spanishResponses[5] ?? "", /semana|mes/i);
+      assert.match(spanishResponses[5] ?? "", /revisando opciones|cuando esté listo/i);
       assert.doesNotMatch(spanishResponses[7] ?? "", /teléfono|número/i);
       assertNoRepeatedResponseLines(spanishResponses);
 
@@ -176,7 +176,8 @@ test(
         ],
       });
       assert.equal(coSignerResponses.length, 7);
-      assert.match(coSignerResponses[0] ?? "", /2,?500|poco crédito|enganche/i);
+      assert.match(coSignerResponses[0] ?? "", /crédito sea limitado|crédito.*limitado|requisitos exactos/i);
+      assert.doesNotMatch(coSignerResponses[0] ?? "", /2,?500/, "no down-payment minimum is configured for this dealer");
       assert.match(coSignerResponses[2] ?? "", /parte de pago|carro/i);
       assert.match(coSignerResponses[6] ?? "", /asesor|información|gerente/i);
       assertNoRepeatedResponseLines(coSignerResponses);
@@ -198,7 +199,8 @@ test(
       });
       assert.equal(typoResponses.length, 6);
       assert.match(typoResponses[0] ?? "", /identificación|comprobante|requisitos/i);
-      assert.match(typoResponses[2] ?? "", /2,?000|llegar|parte de pago/i);
+      assert.match(typoResponses[2] ?? "", /1,?000.*enganche/i);
+      assert.doesNotMatch(typoResponses[2] ?? "", /2,?500/, "no down-payment minimum is configured for this dealer");
       assert.match(typoResponses[3] ?? "", /mensualidad|números exactos|primera vez/i);
       assertNoRepeatedResponseLines(typoResponses);
 
@@ -295,9 +297,8 @@ test(
           ORDER BY contact.provider_contact_id`,
         [TENANT_ID],
       );
-      assert.equal(qualificationRows.rowCount, 3);
-      assert.ok(qualificationRows.rows.every((row) => row.event_name === "LeadSubmitted" && row.status === "pending" && row.ctwa_clid));
-      assert.ok(qualificationRows.rows.every((row) => (row.payload_sent.data as Array<{ user_data: { ctwa_clid?: string } }>)[0]?.user_data.ctwa_clid));
+      assert.ok(stateRows.rows.every((row) => row.lead_level !== "A"), "a dealer without a minimum cannot qualify a lead as A");
+      assert.equal(qualificationRows.rowCount, 0, "no qualification event is queued without an A lead");
       console.log(`LOCAL_WHATSAPP_SIMULATION ${JSON.stringify({ ids: { tenantId: TENANT_ID, contacts: [CONTACT_ONE_ID, CONTACT_TWO_ID, CONTACT_THREE_ID, CONTACT_FOUR_ID, CONTACT_FIVE_ID, CONTACT_SIX_ID, CONTACT_SEVEN_ID, CONTACT_EIGHT_ID] }, conversations: [spanishResponses.length, englishResponses.length, unknownModelResponses.length, coSignerResponses.length, typoResponses.length, terseResponses.length, selfEmployedResponses.length, familyTradeInResponses.length], outboundCaptured: outbound.length, stateLevels: stateRows.rows.map((row) => row.lead_level) })}`);
     } finally {
       try {

@@ -98,8 +98,9 @@ test("LOCAL DB E2E: 10 conversaciones Dealer Demo cubren respuestas y persistenc
     assert.match(locationAnswer, /asesor|confirmar|información/i);
     assert.doesNotMatch(locationAnswer, /8606 Wise Ave|Baltimore/i);
     assert.ok(outcomes.some((outcome) => /ITIN|identificación|comprobante/i.test(outcome.lastResponse ?? "")));
-    assert.ok(outcomes.some((outcome) => /2,?500|llegar/i.test(outcome.lastResponse ?? "")));
-    assert.ok(outcomes.some((outcome) => outcome.leadLevel === "A"));
+    assert.ok(transcripts.every((conversation) => conversation.turns.every((turn) => !/2,?500/.test(turn.response))), "no down-payment minimum is configured for this dealer");
+    assert.ok(outcomes.every((outcome) => outcome.leadLevel !== "A"), "a dealer without a minimum cannot qualify a lead as A");
+    assert.ok(outcomes.every((outcome) => outcome.leadLevel === "C"), "these short fixtures do not capture a dealer contact path");
     assert.equal(new Set(outbound.map((message) => message.content)).size > 1, true);
     console.log(`LOCAL_DB_10_TRANSCRIPTS ${JSON.stringify(transcripts)}`);
     console.log(`LOCAL_DB_10_CONVERSATIONS ${JSON.stringify({ policyVersion: policyRow.rows[0]?.policy_version, conversations: outcomes.map(({ id, responses, leadLevel }) => ({ id, responses, leadLevel })), outbound: outbound.length })}`);
