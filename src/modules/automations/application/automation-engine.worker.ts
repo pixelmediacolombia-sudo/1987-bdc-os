@@ -16,6 +16,7 @@ type RunRow = {
 type IntentClassifier = (input: { question: string; messages: Array<{ direction: "inbound" | "outbound"; content: string }> }) => Promise<{ matched: boolean; confidence: number }>;
 
 const BATCH_SIZE = 25;
+const TENANT_CONCURRENCY = 3;
 const LEASE_SECONDS = 120;
 const MAX_ATTEMPTS = 5;
 
@@ -48,18 +49,29 @@ export class AutomationEngineWorker {
 
   private async pollTenantQueues(): Promise<void> {
     const tenants = await this.pool.query<{ tenant_id: string }>("SELECT tenant_id::text AS tenant_id FROM public.list_automation_tenant_ids() AS tenants(tenant_id)");
-    for (const { tenant_id: tenantId } of tenants.rows) {
-      if (this.stopped) return;
-      const claimedEvents = await this.withTenant(tenantId, async (client) => (await client.query<EventRow>(
-        "SELECT * FROM public.claim_automation_events($1::uuid,$2::integer,$3::integer)", [tenantId, BATCH_SIZE, LEASE_SECONDS],
-      )).rows);
-      for (const event of claimedEvents) await this.dispatchEvent(event);
+    const remaining = [...tenants.rows];
+    const workers = Array.from({ length: Math.min(TENANT_CONCURRENCY, remaining.length) }, async () => {
+      while (!this.stopped) {
+        const next = remaining.shift();
+        if (!next) return;
+        await this.processTenantQueue(next.tenant_id);
+      }
+    });
+    const settled = await Promise.allSettled(workers);
+    const rejected = settled.find((result): result is PromiseRejectedResult => result.status === "rejected");
+    if (rejected) throw rejected.reason;
+  }
 
-      const claimedRuns = await this.withTenant(tenantId, async (client) => (await client.query<RunRow>(
-        "SELECT * FROM public.claim_automation_runs($1::uuid,$2::integer,$3::integer)", [tenantId, BATCH_SIZE, LEASE_SECONDS],
-      )).rows);
-      for (const run of claimedRuns) await this.executeRun(run);
-    }
+  private async processTenantQueue(tenantId: string): Promise<void> {
+    const claimedEvents = await this.withTenant(tenantId, async (client) => (await client.query<EventRow>(
+      "SELECT * FROM public.claim_automation_events($1::uuid,$2::integer,$3::integer)", [tenantId, BATCH_SIZE, LEASE_SECONDS],
+    )).rows);
+    for (const event of claimedEvents) await this.dispatchEvent(event);
+
+    const claimedRuns = await this.withTenant(tenantId, async (client) => (await client.query<RunRow>(
+      "SELECT * FROM public.claim_automation_runs($1::uuid,$2::integer,$3::integer)", [tenantId, BATCH_SIZE, LEASE_SECONDS],
+    )).rows);
+    for (const run of claimedRuns) await this.executeRun(run);
   }
 
   private async dispatchEvent(row: EventRow): Promise<void> {

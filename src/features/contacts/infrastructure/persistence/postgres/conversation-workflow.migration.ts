@@ -24,6 +24,8 @@ CREATE INDEX IF NOT EXISTS conversations_assignee_idx
 CREATE INDEX IF NOT EXISTS conversations_unread_idx
   ON public.conversations (tenant_id, last_activity DESC)
   WHERE read_at IS NULL;
+CREATE INDEX IF NOT EXISTS conversations_tenant_contact_idx
+  ON public.conversations (tenant_id, contact_id);
 `;
 
 export async function ensureConversationWorkflowColumns(pool: Pool): Promise<void> {

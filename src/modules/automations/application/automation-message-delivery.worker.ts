@@ -62,7 +62,7 @@ export class AutomationMessageDeliveryWorker {
   }
 
   private async pollTenantQueues(): Promise<void> {
-    const tenants = await this.pool.query<{ tenant_id: string }>("SELECT tenant_id::text AS tenant_id FROM public.list_automation_tenant_ids() AS tenants(tenant_id)");
+    const tenants = await this.pool.query<{ tenant_id: string }>("SELECT tenant_id::text AS tenant_id FROM public.list_automation_message_tenant_ids() AS tenants(tenant_id)");
     for (const { tenant_id: tenantId } of tenants.rows) {
       if (this.stopped) return;
       const deliveries = await withTenant(this.pool, tenantId, async (client) => (await client.query<DeliveryRow>(

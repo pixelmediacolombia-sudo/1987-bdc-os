@@ -25,6 +25,7 @@ ALTER TABLE public.automation_event_outbox DROP CONSTRAINT IF EXISTS automation_
 ALTER TABLE public.automation_event_outbox ADD CONSTRAINT automation_event_outbox_origin_check CHECK (origin IN ('crm','meta_webhook','generic_webhook','scheduler','system'));
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.automation_event_outbox TO bdc;
 CREATE INDEX IF NOT EXISTS automation_event_outbox_pending_idx ON public.automation_event_outbox (available_at, created_at, id) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS automation_event_outbox_open_tenant_idx ON public.automation_event_outbox (tenant_id) WHERE status IN ('pending','processing');
 CREATE INDEX IF NOT EXISTS automation_event_outbox_tenant_created_idx ON public.automation_event_outbox (tenant_id, created_at DESC, id DESC);
 
 CREATE OR REPLACE FUNCTION public.enqueue_automation_event(p_tenant_id UUID,p_event_type TEXT,p_entity_type TEXT,p_entity_id UUID,p_payload JSONB)

@@ -46,34 +46,10 @@ export type Invitation = { id: string; tenant_id: string; email: string; display
 export type AdminDealerDirectoryEntry = { id: string; name: string | null; status: string; user_count: number; pending_invitation_count: number };
 
 export async function loadAdminDealerDirectory(pool: Pool): Promise<AdminDealerDirectoryEntry[]> {
-  const routes = await pool.query<{ dealer_id: string }>(
-    "SELECT dealer_id::text AS dealer_id FROM public.list_tenant_route_ids() ORDER BY dealer_id",
+  const result = await pool.query<AdminDealerDirectoryEntry>(
+    "SELECT id, name, status, user_count, pending_invitation_count FROM public.list_admin_dealer_directory()",
   );
-  if (routes.rows.length === 0) return [];
-  const client = await pool.connect();
-  const dealers: AdminDealerDirectoryEntry[] = [];
-  try {
-    for (const { dealer_id: dealerId } of routes.rows) {
-      await client.query("BEGIN");
-      try {
-        await client.query("SELECT set_config('app.tenant_id', $1, true)", [dealerId]);
-        const result = await client.query<AdminDealerDirectoryEntry>(
-          `SELECT t.dealer_id::text AS id, t.dealer_name AS name, t.status,
-                  (SELECT COUNT(*)::int FROM public.user_tenant_memberships AS m WHERE m.tenant_id = t.dealer_id) AS user_count,
-                  (SELECT COUNT(*)::int FROM public.dealer_invitations AS i
-                    WHERE i.tenant_id = t.dealer_id AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > now()) AS pending_invitation_count
-             FROM public.tenants AS t WHERE t.dealer_id = $1`,
-          [dealerId],
-        );
-        await client.query("COMMIT");
-        if (result.rows[0]) dealers.push(result.rows[0]);
-      } catch (error) {
-        await client.query("ROLLBACK").catch(() => undefined);
-        throw error;
-      }
-    }
-    return dealers;
-  } finally { client.release(); }
+  return result.rows;
 }
 export const INVITATION_TTL_HOURS = 72;
 

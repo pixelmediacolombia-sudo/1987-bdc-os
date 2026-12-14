@@ -27,6 +27,8 @@ ALTER TABLE public.automation_webhook_deliveries ADD CONSTRAINT automation_webho
   CHECK (status IN ('pending','processing','sent','failed','suppressed'));
 CREATE INDEX IF NOT EXISTS automation_webhook_deliveries_pending_idx
   ON public.automation_webhook_deliveries(available_at,created_at,id) WHERE status='pending';
+CREATE INDEX IF NOT EXISTS automation_webhook_deliveries_open_tenant_idx
+  ON public.automation_webhook_deliveries(tenant_id) WHERE status IN ('pending','processing');
 CREATE INDEX IF NOT EXISTS automation_webhook_deliveries_tenant_created_idx
   ON public.automation_webhook_deliveries(tenant_id,created_at DESC,id DESC);
 GRANT SELECT,INSERT,UPDATE,DELETE ON public.automation_webhook_deliveries TO bdc;

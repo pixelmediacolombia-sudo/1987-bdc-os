@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS public.automation_runs (
 CREATE UNIQUE INDEX IF NOT EXISTS automation_runs_replay_request_uq ON public.automation_runs (tenant_id,replay_request_key) WHERE replay_request_key IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS automation_runs_tenant_id_uq ON public.automation_runs (tenant_id,id);
 CREATE INDEX IF NOT EXISTS automation_runs_queue_idx ON public.automation_runs (tenant_id,available_at,created_at,id) WHERE status IN ('queued','waiting');
+CREATE INDEX IF NOT EXISTS automation_runs_open_tenant_idx ON public.automation_runs (tenant_id) WHERE status IN ('queued','running','waiting');
 CREATE INDEX IF NOT EXISTS automation_runs_tenant_created_idx ON public.automation_runs (tenant_id,created_at DESC,id DESC);
 GRANT SELECT,INSERT,UPDATE,DELETE ON public.automation_runs TO bdc;
 
@@ -59,6 +60,7 @@ ALTER TABLE public.automation_message_deliveries ADD COLUMN IF NOT EXISTS provid
 ALTER TABLE public.automation_message_deliveries ADD COLUMN IF NOT EXISTS provider_status_at TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS automation_message_deliveries_queue_idx ON public.automation_message_deliveries (tenant_id,available_at,created_at,id) WHERE status='pending';
 CREATE INDEX IF NOT EXISTS automation_message_deliveries_processing_idx ON public.automation_message_deliveries (tenant_id,locked_at) WHERE status='processing';
+CREATE INDEX IF NOT EXISTS automation_message_deliveries_open_tenant_idx ON public.automation_message_deliveries (tenant_id) WHERE status IN ('pending','processing');
 CREATE INDEX IF NOT EXISTS automation_message_deliveries_rate_idx ON public.automation_message_deliveries (tenant_id,updated_at) WHERE status='sent';
 GRANT SELECT,INSERT,UPDATE,DELETE ON public.automation_message_deliveries TO bdc;
 ALTER TABLE public.automation_message_deliveries ENABLE ROW LEVEL SECURITY;
@@ -96,10 +98,16 @@ CREATE OR REPLACE FUNCTION public.list_automation_tenant_ids()
 RETURNS SETOF UUID LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public AS $$
   SELECT tenant_id FROM public.automation_event_outbox WHERE status IN ('pending','processing')
   UNION SELECT tenant_id FROM public.automation_runs WHERE status IN ('queued','running','waiting')
-  UNION SELECT tenant_id FROM public.automation_message_deliveries WHERE status IN ('pending','processing')
 $$;
 REVOKE ALL ON FUNCTION public.list_automation_tenant_ids() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.list_automation_tenant_ids() TO __RUNTIME_ROLE__;
+
+CREATE OR REPLACE FUNCTION public.list_automation_message_tenant_ids()
+RETURNS SETOF UUID LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public AS $$
+  SELECT DISTINCT tenant_id FROM public.automation_message_deliveries WHERE status IN ('pending','processing')
+$$;
+REVOKE ALL ON FUNCTION public.list_automation_message_tenant_ids() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.list_automation_message_tenant_ids() TO __RUNTIME_ROLE__;
 
 CREATE OR REPLACE FUNCTION public.claim_automation_events(p_tenant_id UUID,p_limit INTEGER,p_lease_seconds INTEGER)
 RETURNS SETOF public.automation_event_outbox LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$

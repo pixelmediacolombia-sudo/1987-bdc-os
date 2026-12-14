@@ -126,9 +126,15 @@ test("local inbound webhook authenticates, upserts idempotently, and writes auto
     assert.deepEqual(receivedEvents.sort((left, right) => left.type.localeCompare(right.type)), [
       { type: "contact.created", origin: "generic_webhook" }, { type: "contact.updated", origin: "generic_webhook" },
     ], JSON.stringify({ eventStates: eventStates.rows, deliveryStates: deliveryStates.rows }));
-    const deliveries = await fixture.query<{ status: string; total: number }>(
+    let deliveries = await fixture.query<{ status: string; total: number }>(
       "SELECT status,count(*)::int AS total FROM public.automation_webhook_deliveries WHERE tenant_id=$1::uuid GROUP BY status", [tenantId],
     );
+    for (let attempt = 0; attempt < 100 && deliveries.rows.some((row) => row.status !== "sent"); attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      deliveries = await fixture.query<{ status: string; total: number }>(
+        "SELECT status,count(*)::int AS total FROM public.automation_webhook_deliveries WHERE tenant_id=$1::uuid GROUP BY status", [tenantId],
+      );
+    }
     assert.deepEqual(deliveries.rows, [{ status: "sent", total: 2 }]);
   } finally {
     await engineWorker?.stop();

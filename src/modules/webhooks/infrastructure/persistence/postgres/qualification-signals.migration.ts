@@ -116,6 +116,29 @@ AS $$
   SELECT route.dealer_id FROM public.tenant_processing_routes AS route;
 $$;
 
+-- Keep tenant RLS in force while avoiding one client/server round trip per
+-- dealer. SECURITY INVOKER means the runtime role retains its RLS policies.
+CREATE OR REPLACE FUNCTION public.list_admin_dealer_directory()
+RETURNS TABLE(id TEXT, name TEXT, status TEXT, user_count INTEGER, pending_invitation_count INTEGER)
+LANGUAGE plpgsql VOLATILE SECURITY INVOKER
+SET search_path = pg_catalog, public
+AS $$
+DECLARE dealer UUID;
+DECLARE previous_tenant TEXT := current_setting('app.tenant_id', true);
+BEGIN
+  FOR dealer IN SELECT route.dealer_id FROM public.list_tenant_route_ids() AS route ORDER BY route.dealer_id LOOP
+    PERFORM set_config('app.tenant_id', dealer::text, true);
+    RETURN QUERY
+      SELECT t.dealer_id::text, t.dealer_name, t.status,
+             (SELECT COUNT(*)::int FROM public.user_tenant_memberships AS m WHERE m.tenant_id=t.dealer_id),
+             (SELECT COUNT(*)::int FROM public.dealer_invitations AS i
+               WHERE i.tenant_id=t.dealer_id AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at>now())
+      FROM public.tenants AS t WHERE t.dealer_id=dealer;
+  END LOOP;
+  PERFORM set_config('app.tenant_id', COALESCE(previous_tenant, ''), true);
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION public.list_qualification_signal_dealers()
 RETURNS TABLE(dealer_id UUID)
 LANGUAGE SQL
@@ -130,6 +153,7 @@ $$;
 -- runtime role must use the functions and must not read the registry table.
 ALTER FUNCTION public.sync_tenant_processing_route() OWNER TO CURRENT_USER;
 ALTER FUNCTION public.list_tenant_route_ids() OWNER TO CURRENT_USER;
+ALTER FUNCTION public.list_admin_dealer_directory() OWNER TO CURRENT_USER;
 ALTER FUNCTION public.list_qualification_signal_dealers() OWNER TO CURRENT_USER;
 
 DO $assert_route_registry_owner$
@@ -143,8 +167,10 @@ $assert_route_registry_owner$;
 
 REVOKE ALL ON FUNCTION public.sync_tenant_processing_route() FROM PUBLIC, __RUNTIME_ROLE__;
 REVOKE ALL ON FUNCTION public.list_tenant_route_ids() FROM PUBLIC, __RUNTIME_ROLE__;
+REVOKE ALL ON FUNCTION public.list_admin_dealer_directory() FROM PUBLIC, __RUNTIME_ROLE__;
 REVOKE ALL ON FUNCTION public.list_qualification_signal_dealers() FROM PUBLIC, __RUNTIME_ROLE__;
 GRANT EXECUTE ON FUNCTION public.list_tenant_route_ids() TO __RUNTIME_ROLE__;
+GRANT EXECUTE ON FUNCTION public.list_admin_dealer_directory() TO __RUNTIME_ROLE__;
 GRANT EXECUTE ON FUNCTION public.list_qualification_signal_dealers() TO __RUNTIME_ROLE__;
 `;
 
