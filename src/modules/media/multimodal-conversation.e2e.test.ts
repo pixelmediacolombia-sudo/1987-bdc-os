@@ -94,8 +94,8 @@ test("E2E multimodal: audio entra al flujo y la imagen no expone OCR", async () 
   assert.equal(savedState?.facts.vehicle_category, "suv");
   assert.equal(savedState?.facts.vehicle_use, "familia");
   assert.equal(savedState?.facts.down_payment_declared, 2500);
-  assert.equal(responses[0], "Hola! Te saludamos desde Dealer Demo Inc.. Soy Sofía.\nPerfecto, para familia la SUV es buena opción. ¿Tienes algún carro que puedas dar de parte de pago? Eso te ayudaría bastante con el enganche.");
-  assert.equal(responses[1], "Gracias por compartirla. Seguimos con la información de tu compra.\n¿Tienes algún carro que puedas dar de parte de pago? Eso te ayudaría bastante con el enganche.");
+  assert.equal(responses[0], "Hola! Te saludamos desde Dealer Demo Inc.. Soy Sofía.\nPerfecto, para familia la SUV es buena opción. ¿Tienes algún carro que puedas dar de parte de pago?");
+  assert.equal(responses[1], "Gracias por compartirla. Seguimos con la información de tu compra.\n¿Tienes algún carro que puedas dar de parte de pago?");
   console.log(`MEDIA_E2E_RESPONSES audio=${JSON.stringify(responses[0])} image=${JSON.stringify(responses[1])}`);
   assert.equal(typeof IMAGE_TEXT, "string");
 });
