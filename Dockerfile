@@ -58,6 +58,7 @@ ENV NODE_ENV=production \
     MEDIA_UNDERSTANDING_ENABLED=false
 
 RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends ffmpeg tesseract-ocr tesseract-ocr-eng tesseract-ocr-spa libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 

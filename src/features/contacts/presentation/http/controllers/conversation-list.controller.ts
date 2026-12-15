@@ -41,23 +41,33 @@ export class ConversationListController {
             WHERE ${filter}`,
           [dealerId, search, channel, unreadOnly],
         );
-        const rows = await client.query<InboxConversationRow>(
-          `SELECT cv.id::text AS id, cv.tenant_id::text AS "dealerId", cv.contact_id::text AS "contactId",
+        const rowProjection = `SELECT cv.id::text AS id, cv.tenant_id::text AS "dealerId", cv.contact_id::text AS "contactId",
                   c.display_name AS "contactName", c.phone, cv.channel, cv.owner, cv.state,
                   cv.last_activity AS "lastActivity", lm.content AS "lastMessage", lm.direction AS "lastDirection",
                   cv.assigned_user_id::text AS "assignedUserId", assignee.display_name AS "assignedUserName",
-                  (cv.read_at IS NOT NULL) AS "isRead"
-             FROM public.conversations AS cv
-             JOIN public.contacts AS c ON c.tenant_id = cv.tenant_id AND c.id = cv.contact_id
+                  (cv.read_at IS NOT NULL) AS "isRead"`;
+        const detailJoins = `JOIN public.contacts AS c ON c.tenant_id = cv.tenant_id AND c.id = cv.contact_id
              LEFT JOIN public.app_users AS assignee ON assignee.id = cv.assigned_user_id AND assignee.status = 'active'
              LEFT JOIN LATERAL (SELECT m.content, m.direction FROM public.messages AS m
                WHERE m.tenant_id = cv.tenant_id AND m.conversation_id = cv.id
-               ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS lm ON true
-            WHERE ${filter}
-            ORDER BY cv.last_activity DESC NULLS LAST, cv.id DESC
-            LIMIT $5 OFFSET $6`,
-          [dealerId, search, channel, unreadOnly, limit, offset],
-        );
+               ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS lm ON true`;
+        const rowOrder = "ORDER BY cv.last_activity DESC NULLS LAST, cv.id DESC";
+        // In the unfiltered inbox, select the page before loading each last
+        // message. Search and channel filters keep the original query so they
+        // continue to match contact and message content before pagination.
+        const defaultPage = !search && !channel && !unreadOnly;
+        const rowSql = defaultPage
+          ? `WITH page AS MATERIALIZED (
+               SELECT cv.id, cv.tenant_id, cv.contact_id, cv.channel, cv.owner, cv.state,
+                      cv.last_activity, cv.assigned_user_id, cv.read_at
+                 FROM public.conversations AS cv WHERE cv.tenant_id = $1::uuid
+                ORDER BY cv.last_activity DESC NULLS LAST, cv.id DESC LIMIT $2 OFFSET $3
+             ) ${rowProjection} FROM page AS cv ${detailJoins} ${rowOrder}`
+          : `${rowProjection} FROM public.conversations AS cv ${detailJoins}
+             WHERE ${filter} ${rowOrder} LIMIT $5 OFFSET $6`;
+        const rows = await client.query<InboxConversationRow>(rowSql, defaultPage
+          ? [dealerId, limit, offset]
+          : [dealerId, search, channel, unreadOnly, limit, offset]);
         return { conversations: rows.rows, total: count.rows[0]?.total ?? 0, limit, offset };
       });
       response.status(200).json(result);
