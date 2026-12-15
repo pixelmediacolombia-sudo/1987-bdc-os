@@ -7,6 +7,11 @@ if redis.call('GET', KEYS[1]) == ARGV[1] then
 end
 return 0
 `;
+const INCREMENT_WITH_EXPIRY_SCRIPT = `
+local count = redis.call('INCR', KEYS[1])
+if count == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
+return count
+`;
 const DRAIN_LIST_SCRIPT = `
 local messages = redis.call('LRANGE', KEYS[1], 0, -1)
 redis.call('DEL', KEYS[1])
@@ -64,6 +69,10 @@ export class IoredisClient implements RedisClientPort {
 
   async get(key: string): Promise<string | null> {
     return this.client.get(key);
+  }
+
+  async incrementWithExpiry(key: string, ttlSeconds: number): Promise<number> {
+    return Number(await this.client.eval(INCREMENT_WITH_EXPIRY_SCRIPT, 1, key, ttlSeconds));
   }
 
   async ttl(key: string): Promise<number> {

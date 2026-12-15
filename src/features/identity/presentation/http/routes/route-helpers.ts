@@ -10,6 +10,11 @@ import type { PolicyPackProviderPort } from "@/modules/memory/application/ports/
 
 export type IdentityRouteOptions = {
   production: boolean;
+  loginAttemptLimiter?: {
+    isLimited(key: string): Promise<boolean>;
+    recordFailure(key: string): Promise<void>;
+    clear(key: string): Promise<void>;
+  };
   publicAppUrl?: string;
   invitationMailer?: DealerInvitationMailer;
   metaCapiDealers?: MetaCapiTenantConfig[];

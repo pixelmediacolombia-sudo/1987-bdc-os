@@ -40,6 +40,7 @@ import { RegisteredOutboundMessageSender } from "@/modules/control/application/r
 import { OutboundDeliveryReconciliationController } from "@/presentation/http/outbound-delivery-reconciliation.controller";
 import { PostgresInternalDiagnosticAudit } from "@/presentation/http/postgres-internal-diagnostic-audit";
 import { createIdentityRouter } from "@/features/identity/presentation/http/identity.routes";
+import { RedisLoginAttemptLimiter } from "@/features/identity/infrastructure/redis-login-attempt-limiter";
 import { createSmtpDealerInvitationMailer } from "@/features/identity/infrastructure/email/smtp-dealer-invitation-mailer";
 import { MetaWebhookController } from "@/features/meta/presentation/http/meta-webhook.controller";
 import { MetaGraphApiClient } from "@/features/meta/infrastructure/meta-graph-api.client";
@@ -234,6 +235,7 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
     } : undefined,
     identityRouter: createIdentityRouter(pool, {
       production: config.nodeEnv === "production",
+      loginAttemptLimiter: new RedisLoginAttemptLimiter(redis),
       publicAppUrl: process.env.BDC_APP_URL,
       invitationMailer: createSmtpDealerInvitationMailer(),
       metaCapiDealers: config.metaCapiDealers,

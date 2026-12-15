@@ -16,12 +16,13 @@ export class SessionController {
       response.status(400).json({ error: "Ingresa un correo y una contraseña válidos." });
       return;
     }
-    if (rateLimited(request, email)) {
-      response.status(429).json({ error: "Demasiados intentos. Espera unos minutos y vuelve a probar." });
-      return;
-    }
-
     try {
+      const failureId = failureKey(request, email);
+      const limiter = this.options.loginAttemptLimiter;
+      if (limiter ? await limiter.isLimited(failureId) : rateLimited(request, email)) {
+        response.status(429).json({ error: "Demasiados intentos. Espera unos minutos y vuelve a probar." });
+        return;
+      }
       const result = await this.pool.query<IdentityUser & { password_hash: string | null; status: string }>(
         `SELECT id::text, email, display_name, account_type, password_hash, status
            FROM public.app_users
@@ -34,12 +35,14 @@ export class SessionController {
         ? await verifyScryptPassword(password, user.password_hash)
         : false;
       if (!user || !passwordMatches) {
-        recordFailure(request, email);
+        if (limiter) await limiter.recordFailure(failureId);
+        else recordFailure(request, email);
         response.status(401).json({ error: "Correo o contraseña incorrectos." });
         return;
       }
 
-      failedAttempts.delete(failureKey(request, email));
+      if (limiter) await limiter.clear(failureId);
+      else failedAttempts.delete(failureId);
       const token = randomBytes(32).toString("base64url");
       await this.pool.query(
         `INSERT INTO public.app_sessions (user_id, token_hash, expires_at)
