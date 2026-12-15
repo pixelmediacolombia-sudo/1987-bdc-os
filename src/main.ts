@@ -3,6 +3,7 @@ import { createPostgresPool } from "@/infrastructure/database/postgres-pool";
 import { IoredisClient } from "@/modules/control/infrastructure/redis/ioredis-client";
 import { initializeDatabase } from "@/infrastructure/startup/database-initializer";
 import { createBackendRuntime } from "@/infrastructure/startup/create-backend-runtime";
+import { safeErrorLabel } from "@/infrastructure/logging/safe-error";
 
 function connectionUsername(databaseUrl: string): string {
   try {
@@ -48,6 +49,6 @@ async function start(): Promise<void> {
 }
 
 start().catch((error: unknown) => {
-  console.error("Backend startup failed", error instanceof Error ? error.message : "unknown error");
+  console.error("Backend startup failed", safeErrorLabel(error));
   process.exitCode = 1;
 });

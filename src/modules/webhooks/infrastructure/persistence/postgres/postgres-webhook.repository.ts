@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { safeErrorLabel } from "@/infrastructure/logging/safe-error";
 import type { Pool, PoolClient } from "pg";
 import type {
   InboundWebhookEvent,
@@ -67,7 +68,7 @@ export class PostgresWebhookRepository implements WebhookRepository {
 
         if (row.status !== "failed" && row.status !== "received") {
           await client.query("COMMIT");
-          console.info(`Webhook event [${event.externalId}] resumed at stage=${row.status}`);
+          console.info(`Webhook event resumed at stage=${row.status}`);
           return {
             duplicate: true,
             tenantId,
@@ -451,7 +452,7 @@ export class PostgresWebhookRepository implements WebhookRepository {
           event.accountId,
           event.signature,
           JSON.stringify(event.payload),
-          error instanceof Error ? error.message.slice(0, 1000) : "unknown error",
+          safeErrorLabel(error),
         ],
       );
       await failureClient.query("COMMIT");

@@ -128,6 +128,7 @@ test("webhook queue applies exponential backoff and moves terminal failures to D
   assert.equal(redis.sets.get("queue:webhook:dead-letter")?.size, 1);
   const deadLetter = [...(redis.sets.get("queue:webhook:dead-letter")?.keys() ?? [])][0] ?? "";
   assert.match(deadLetter, /"attempts":2/);
-  assert.match(deadLetter, /provider unavailable/);
+  assert.match(deadLetter, /"lastError":"unknown"/);
+  assert.doesNotMatch(deadLetter, /provider unavailable/);
   await queue.stop();
 });

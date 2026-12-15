@@ -1,4 +1,5 @@
 import type { Pool } from "pg";
+import { safeErrorLabel } from "@/infrastructure/logging/safe-error";
 import { withTenant } from "@/features/identity/infrastructure/persistence/postgres/tenant-transaction";
 
 const BATCH_SIZE = 50;
@@ -113,5 +114,5 @@ export class AppointmentReminderWorker {
 }
 
 function safeError(error: unknown): string {
-  return error instanceof Error ? error.message.slice(0, 240) : "unknown";
+  return safeErrorLabel(error);
 }

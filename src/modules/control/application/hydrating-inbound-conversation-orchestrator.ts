@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { safeCorrelationId, safeErrorLabel } from "@/infrastructure/logging/safe-error";
 import { ConversationHydrator } from "@/modules/memory/application/conversation-hydrator";
 import type { ConsolidatedInboundConversation, InboundConversationOrchestratorPort } from "@/modules/control/application/ports/inbound-conversation-orchestrator.port";
 import { QualificationFlowService } from "@/modules/control/application/qualification-flow.service";
@@ -39,9 +40,10 @@ export class HydratingInboundConversationOrchestrator implements InboundConversa
   ) {}
 
   async process(input: ConsolidatedInboundConversation): Promise<void> {
+    const contactCorrelation = safeCorrelationId(input.tenantId + ":" + input.contactId);
     const context = await this.hydrator.hydrate(input.tenantId, input.contactId);
     if (context.conversation.state === "paused") {
-      this.logger.info(`Sofia inbound skipped tenant=${input.tenantId} contact=${input.contactId} reason=conversation_paused`);
+      this.logger.info(`Sofia inbound skipped tenant=${input.tenantId} correlation=${contactCorrelation} reason=conversation_paused`);
       return;
     }
 
@@ -62,7 +64,7 @@ export class HydratingInboundConversationOrchestrator implements InboundConversa
     if (sofiaEnabledForTenant && this.sofia) {
       const dealerName = context.tenant.dealerName ?? this.sofia.dealerName;
       if (!dealerName) {
-        this.logger.info(`Sofia inbound skipped dealer=${context.tenant.id} contact=${input.contactId} reason=dealer_not_identified`);
+        this.logger.info(`Sofia inbound skipped dealer=${context.tenant.id} correlation=${contactCorrelation} reason=dealer_not_identified`);
         return;
       }
       const previous = await this.sofia.repository.load(input.tenantId, input.contactId);
@@ -100,9 +102,9 @@ export class HydratingInboundConversationOrchestrator implements InboundConversa
             ruleTurn,
           });
           result = aiResult.ruleResult;
-          this.logger.info(`Sofia conversational shadow tenant=${input.tenantId} contact=${input.contactId} extraction=${aiResult.extractionSucceeded ? "ok" : "fallback"} response_source=${aiResult.responseSource} issues=${aiResult.extractionIssues.length}`);
+          this.logger.info(`Sofia conversational shadow tenant=${input.tenantId} correlation=${contactCorrelation} extraction=${aiResult.extractionSucceeded ? "ok" : "fallback"} response_source=${aiResult.responseSource} issues=${aiResult.extractionIssues.length}`);
         } catch {
-          this.logger.error(`Sofia conversational shadow failed tenant=${input.tenantId} contact=${input.contactId}; deterministic response retained`);
+          this.logger.error(`Sofia conversational shadow failed tenant=${input.tenantId} correlation=${contactCorrelation}; deterministic response retained`);
         }
       }
       const inboundChannel = input.messages.at(-1)?.channel ?? "missing";
@@ -113,7 +115,7 @@ export class HydratingInboundConversationOrchestrator implements InboundConversa
         !previous?.facts.handoff_completed;
       const response = result.response?.trim();
       this.logger.info(
-        `Sofia decision tenant=${input.tenantId} contact=${input.contactId} channel=${inboundChannel} turn=${(previous?.turnCount ?? 0) + 1} lead=${result.leadLevel} next=${result.nextStep} response=${response ? "yes" : "no"} flags=sofia:${sofiaEnabledForTenant ? "on" : "off"},qualification:${qualificationFlowEnabledForTenant ? "on" : "off"}`,
+        `Sofia decision tenant=${input.tenantId} correlation=${contactCorrelation} channel=${inboundChannel} turn=${(previous?.turnCount ?? 0) + 1} lead=${result.leadLevel} next=${result.nextStep} response=${response ? "yes" : "no"} flags=sofia:${sofiaEnabledForTenant ? "on" : "off"},qualification:${qualificationFlowEnabledForTenant ? "on" : "off"}`,
       );
       await this.sofia.repository.save(input.tenantId, input.contactId, {
         turnCount: (previous?.turnCount ?? 0) + 1,
@@ -152,7 +154,7 @@ export class HydratingInboundConversationOrchestrator implements InboundConversa
           : { selectedAction: "HANDOFF" as const, allowedActions: ["HANDOFF" as const] };
         if (handoffDecision.selectedAction === "STOP" || !handoffDecision.allowedActions.includes("HANDOFF")) {
           this.logger.info(
-            `Sofia handoff suppressed tenant=${input.tenantId} contact=${input.contactId} reason=${"reason" in handoffDecision ? handoffDecision.reason : "HANDOFF not allowed"}`,
+            `Sofia handoff suppressed tenant=${input.tenantId} correlation=${contactCorrelation} reason=not_allowed`,
           );
         } else {
           try {
@@ -165,11 +167,10 @@ export class HydratingInboundConversationOrchestrator implements InboundConversa
               hardRuleFailure: result.hardRuleFailure,
               ...(result.response ? { lastResponse: result.response } : {}),
             });
-            this.logger.info(`Sofia internal qualification handoff recorded tenant=${input.tenantId} contact=${input.contactId} stage=Calificado`);
+            this.logger.info(`Sofia internal qualification handoff recorded tenant=${input.tenantId} correlation=${contactCorrelation} stage=Calificado`);
           } catch (error) {
             handoffFailed = true;
-            const detail = error instanceof Error ? error.message : "unknown error";
-            this.logger.error(`Sofia qualification handoff failed tenant=${input.tenantId} contact=${input.contactId}: ${detail}`);
+            this.logger.error(`Sofia qualification handoff failed tenant=${input.tenantId} correlation=${contactCorrelation} code=${safeErrorLabel(error)}`);
           }
         }
       }
@@ -187,28 +188,27 @@ export class HydratingInboundConversationOrchestrator implements InboundConversa
             externalId: input.messages.at(-1)?.externalId,
             channel: outboundChannel,
           });
-          this.logger.info(`Sofia outbound sent tenant=${input.tenantId} contact=${input.contactId} channel=${outboundChannel} correlationId=${correlationId}`);
+          this.logger.info(`Sofia outbound sent tenant=${input.tenantId} correlation=${contactCorrelation} channel=${outboundChannel} messageCorrelation=${safeCorrelationId(correlationId)}`);
         } catch (error) {
           if (error instanceof OutboundMessageDeliveryUncertainError) {
             this.logger.error(
-              `Sofia outbound delivery uncertain tenant=${input.tenantId} contact=${input.contactId} channel=${outboundChannel} correlationId=${correlationId} attemptId=${error.attemptId} providerMessageId=${error.providerMessageId} persisted=${error.persisted}`,
+              `Sofia outbound delivery uncertain tenant=${input.tenantId} correlation=${contactCorrelation} channel=${outboundChannel} persisted=${error.persisted}`,
             );
             return;
           }
           if (error instanceof OutboundMessageRejectedError) {
             this.logger.info(
-              `Sofia outbound suppressed tenant=${input.tenantId} contact=${input.contactId} channel=${outboundChannel} action=${error.action}`,
+              `Sofia outbound suppressed tenant=${input.tenantId} correlation=${contactCorrelation} channel=${outboundChannel} action=${error.action}`,
             );
             return;
           }
-          const detail = error instanceof Error ? error.message : "unknown error";
-          this.logger.error(`Sofia outbound failed tenant=${input.tenantId} contact=${input.contactId} channel=${outboundChannel}: ${detail}`);
+          this.logger.error(`Sofia outbound failed tenant=${input.tenantId} correlation=${contactCorrelation} channel=${outboundChannel} code=${safeErrorLabel(error)}`);
           throw error;
         }
       } else if (response && qualificationFlowEnabledForTenant && this.qualificationFlow && !outboundChannel) {
-        this.logger.error(`Sofia outbound skipped unsupported channel tenant=${input.tenantId} contact=${input.contactId} channel=${input.messages.at(-1)?.channel ?? "missing"}`);
+        this.logger.error(`Sofia outbound skipped unsupported channel tenant=${input.tenantId} correlation=${contactCorrelation}`);
       } else if (response && !qualificationFlowEnabledForTenant) {
-        this.logger.error(`Sofia outbound blocked tenant=${input.tenantId} contact=${input.contactId} channel=${inboundChannel} reason=qualification_flow_disabled`);
+        this.logger.error(`Sofia outbound blocked tenant=${input.tenantId} correlation=${contactCorrelation} channel=${inboundChannel} reason=qualification_flow_disabled`);
       }
     }
 

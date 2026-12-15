@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from "pg";
+import { safeErrorLabel } from "@/infrastructure/logging/safe-error";
 import { calculateAutomationBackoff, evaluateAutomationCondition, evaluateAutomationSwitch, findAutomationNextNode, findAutomationNode, automationRunStartNode } from "@/modules/automations/domain/automation-engine";
 import { parseAutomationEvent, type AutomationEvent } from "@/modules/automations/domain/automation-event";
 import { validateAutomationWorkflowDefinition, type AutomationWorkflowDefinition, type AutomationWorkflowNode } from "@/modules/automations/domain/automation-workflow";
@@ -705,8 +706,7 @@ async function executeOpportunityAssignmentNode(
 }
 
 function safeError(error: unknown): string {
-  const message = error instanceof Error ? error.message : "Error interno de ejecución.";
-  return message.replace(/[\r\n\t]+/g, " ").slice(0, 240);
+  return safeErrorLabel(error);
 }
 
 async function executeMessageDeliveryNode(

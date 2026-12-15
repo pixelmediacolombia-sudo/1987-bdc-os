@@ -1,4 +1,5 @@
 import type { SecretCryptor } from "@/modules/security/application/secret-cryptor.port";
+import { safeErrorLabel } from "@/infrastructure/logging/safe-error";
 import type {
   CapiDeliveryEvent,
   QualificationSignalRepository,
@@ -106,5 +107,5 @@ function isRateLimited(error: unknown): boolean {
 }
 
 function deliveryMessage(error: unknown): string {
-  return error instanceof Error ? error.message : "unknown qualification signal delivery error";
+  return safeErrorLabel(error);
 }

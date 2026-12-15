@@ -2,6 +2,7 @@ import type {
   OutboundDeliveryReconciliationProviderPort,
   ProviderDeliveryLookup,
 } from "@/modules/control/application/ports/outbound-delivery-reconciliation.port";
+import { safeErrorLabel } from "@/infrastructure/logging/safe-error";
 import type { OutboundMessageRegistryPort } from "@/modules/control/application/ports/outbound-message-registry.port";
 
 /** Reconciles provider-accepted messages after a process or database restart. */
@@ -37,7 +38,7 @@ export class OutboundDeliveryReconciliationService {
       } catch (error) {
         lookup = {
           result: "unknown",
-          error: error instanceof Error ? error.message : "provider lookup failed",
+          error: safeErrorLabel(error),
         };
       }
       await this.registry.recordDeliveryReconciliationAttempt({

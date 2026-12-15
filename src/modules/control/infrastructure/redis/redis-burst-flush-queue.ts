@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { safeCorrelationId, safeErrorLabel } from "@/infrastructure/logging/safe-error";
 import type {
   BurstFlushHandler,
   BurstFlushJob,
@@ -41,7 +42,7 @@ export class RedisBurstFlushQueue implements BurstFlushQueuePort {
     if (this.poller) return;
     this.poller = setInterval(() => {
       void this.poll().catch((error: unknown) => {
-        console.error(`Burst flush queue poll failed: ${error instanceof Error ? error.message : "unknown error"}`);
+        console.error("Burst flush queue poll failed", safeErrorLabel(error));
       });
     }, POLL_MS);
     this.poller.unref?.();
@@ -75,7 +76,7 @@ export class RedisBurstFlushQueue implements BurstFlushQueuePort {
             // Keep the job durable and make the next attempt explicit. The
             // burst service may also have persisted a fresh timer token.
             console.error(
-              `Burst flush job failed for tenant ${job.tenantId}, contact ${job.contactId}: ${error instanceof Error ? error.message : "unknown error"}`,
+              `Burst flush job failed for tenant ${job.tenantId}, correlation=${safeCorrelationId(job.tenantId + ":" + job.contactId)} code=${safeErrorLabel(error)}`,
             );
             await this.redis.replaceSortedSetMember(key, member, this.clock() + this.retryDelayMs, member);
           } finally {

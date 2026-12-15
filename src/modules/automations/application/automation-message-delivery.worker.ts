@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from "pg";
+import { safeErrorLabel } from "@/infrastructure/logging/safe-error";
 import { MetaGraphApiError } from "@/features/meta/infrastructure/meta-graph-api.client";
 import { RetryableOutboundMessageError, type OutboundMessageChannel, type OutboundMessageProviderPort } from "@/modules/control/application/ports/outbound-message-sender.port";
 
@@ -165,8 +166,7 @@ export function automationMessageDeliverySuppressionReason(delivery: Pick<Delive
 }
 
 function safeError(error: unknown): string {
-  const message = error instanceof Error ? error.message : "Error interno de entrega.";
-  return message.replace(/[\r\n\t]+/g, " ").slice(0, 240);
+  return safeErrorLabel(error);
 }
 
 async function withTenant<T>(pool: Pool, tenantId: string, operation: (client: PoolClient) => Promise<T>): Promise<T> {

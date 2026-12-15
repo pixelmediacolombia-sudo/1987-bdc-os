@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { safeErrorLabel } from "@/infrastructure/logging/safe-error";
 import type {
   WebhookQueueHandler,
   WebhookQueuePort,
@@ -57,7 +58,7 @@ export class RedisWebhookQueue implements WebhookQueuePort {
     if (this.poller) return;
     this.poller = setInterval(() => {
       void this.poll().catch((error: unknown) => {
-        console.error(`Meta webhook queue poll failed: ${error instanceof Error ? error.message : "unknown error"}`);
+        console.error("Meta webhook queue poll failed", safeErrorLabel(error));
       });
     }, POLL_MS);
     this.poller.unref?.();
@@ -93,7 +94,7 @@ export class RedisWebhookQueue implements WebhookQueuePort {
           await this.redis.zrem(PENDING_KEY, member);
         } catch (error) {
           const attempts = stored.attempts + 1;
-          const failure = error instanceof Error ? error.message.slice(0, 500) : "unknown error";
+          const failure = safeErrorLabel(error);
           console.error(`Meta webhook processing failed id=${stored.id} attempt=${attempts}/${this.maxAttempts}: ${failure}`);
           const replacement = JSON.stringify({ ...stored, attempts });
           if (attempts >= this.maxAttempts) {

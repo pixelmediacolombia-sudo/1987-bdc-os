@@ -9,6 +9,7 @@ import type { InboundWebhookEvent } from "@/modules/webhooks/domain/inbound-webh
 import { enrichInboundMedia } from "@/modules/media/application/enrich-inbound-media";
 import type { MediaUnderstandingPort } from "@/modules/media/application/media-understanding.port";
 import type { InboundMediaResolverPort } from "@/modules/media/infrastructure/inbound-media-resolver.port";
+import { safeCorrelationId, safeErrorLabel } from "@/infrastructure/logging/safe-error";
 
 export type WebhookProcessLogger = {
   info(message: string): void;
@@ -33,8 +34,9 @@ export class ProcessInboundWebhookUseCase {
 
   async execute(parsedEvent: InboundWebhookEvent): Promise<{ duplicate: boolean; tenantId: string; externalId: string }> {
     const event = await enrichInboundMedia(parsedEvent, this.mediaUnderstanding, this.logger, this.inboundMediaResolver);
+    const correlation = safeCorrelationId(event.externalId);
     if (!event.inboundMessage && isInboundEventType(event.eventType)) {
-      this.logger.info(`Meta inbound ignored unsupported or incomplete channel external=${event.externalId} event=${event.eventType}`);
+      this.logger.info(`Meta inbound ignored unsupported or incomplete channel correlation=${correlation} event=${event.eventType}`);
     }
     const result = await this.repository.process(event);
     const controlTag = event.humanInterruption?.controlTag?.trim().toLowerCase();
@@ -96,23 +98,22 @@ export class ProcessInboundWebhookUseCase {
         stage,
       });
       if (!claim) {
-        this.logger.info(`Meta webhook buffer stage already claimed tenant=${tenantId} external=${event.externalId}`);
+        this.logger.info(`Meta webhook buffer stage already claimed tenant=${tenantId} correlation=${safeCorrelationId(event.externalId)}`);
         return;
       }
 
       try {
         if (!event.inboundMessage) {
-          this.logger.info(`Meta webhook received stage completed without inbound message tenant=${tenantId} external=${event.externalId}`);
+          this.logger.info(`Meta webhook received stage completed without inbound message tenant=${tenantId} correlation=${safeCorrelationId(event.externalId)}`);
         } else {
           if (!this.burstBuffer) throw new Error("Burst buffer is unavailable");
           await this.burstBuffer.add(event.inboundMessage, tenantId);
-          this.logger.info(`Meta webhook handed to burst buffer tenant=${tenantId} contact=${event.inboundMessage.contactId} external=${event.externalId}`);
+          this.logger.info(`Meta webhook handed to burst buffer tenant=${tenantId} correlation=${safeCorrelationId(event.externalId)}`);
         }
         await this.repository.completeStage!(claim, "processed");
       } catch (error) {
         await this.repository.releaseStage!(claim).catch(() => undefined);
-        const detail = error instanceof Error ? error.message : "unknown error";
-        this.logger.error(`Meta webhook buffer handoff failed tenant=${tenantId} external=${event.externalId}: ${detail}`);
+        this.logger.error(`Meta webhook buffer handoff failed tenant=${tenantId} correlation=${safeCorrelationId(event.externalId)} code=${safeErrorLabel(error)}`);
         throw error;
       }
       return;

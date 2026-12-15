@@ -46,11 +46,8 @@ export class MetaCapiProvider {
     } catch (error) {
       if (axios.isAxiosError(error)) {
         const status = error.response?.status;
-        const responseMessage = typeof error.response?.data === "object" && error.response?.data !== null
-          ? JSON.stringify(error.response.data)
-          : error.message;
         throw new QualificationDeliveryError(
-          `Meta CAPI request failed: ${responseMessage.replace(input.accessToken, "[REDACTED]")}`,
+          "Meta CAPI request failed",
           status,
         );
       }

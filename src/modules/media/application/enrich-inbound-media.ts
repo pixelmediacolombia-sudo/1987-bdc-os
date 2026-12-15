@@ -2,6 +2,7 @@ import type { MediaUnderstandingPort } from "@/modules/media/application/media-u
 import type { InboundWebhookEvent, InboundMessage } from "@/modules/webhooks/domain/inbound-webhook-event";
 import type { MediaClassification } from "@/modules/media/media";
 import type { InboundMediaResolverPort } from "@/modules/media/infrastructure/inbound-media-resolver.port";
+import { safeCorrelationId, safeErrorLabel } from "@/infrastructure/logging/safe-error";
 
 export type MediaEnrichmentLogger = {
   info(message: string): void;
@@ -38,6 +39,7 @@ export async function enrichInboundMedia(
   let audioTranscriptionFailed = false;
   const imageClassifications: MediaClassification[] = [];
   const imageVehicleCategories: string[] = [];
+  const correlation = safeCorrelationId(event.externalId);
   for (const attachment of inbound.attachments) {
     try {
       const result = await understanding.understand(attachment);
@@ -48,15 +50,14 @@ export async function enrichInboundMedia(
           continue;
         }
         understood.push(text);
-        logger.info(`Meta media understood external=${event.externalId} contact=${inbound.contactId} kind=audio source=${result.source}`);
+        logger.info(`Meta media understood correlation=${correlation} kind=audio source=${result.source}`);
       } else {
         imageClassifications.push(result.classification ?? "unknown");
         if (result.vehicleCategory?.trim()) imageVehicleCategories.push(result.vehicleCategory.trim().toLowerCase());
-        logger.info(`Meta media classified external=${event.externalId} contact=${inbound.contactId} kind=image classification=${result.classification ?? "unknown"} source=${result.source}`);
+        logger.info(`Meta media classified correlation=${correlation} kind=image classification=${result.classification ?? "unknown"} source=${result.source}`);
       }
     } catch (error) {
-      const detail = error instanceof Error ? error.message : "unknown error";
-      logger.error(`Meta media understanding failed external=${event.externalId} contact=${inbound.contactId} kind=${attachment.kind}: ${detail}`);
+      logger.error(`Meta media understanding failed correlation=${correlation} kind=${attachment.kind} code=${safeErrorLabel(error)}`);
       if (attachment.kind === "audio") audioTranscriptionFailed = true;
       else imageClassifications.push("unknown");
     }

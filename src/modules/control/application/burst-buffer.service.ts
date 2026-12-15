@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { safeCorrelationId, safeErrorLabel } from "@/infrastructure/logging/safe-error";
 import type { InboundMessage } from "@/modules/webhooks/domain/inbound-webhook-event";
 import { ContactMutex } from "@/modules/control/application/contact-mutex";
 import type {
@@ -96,8 +97,8 @@ export class BurstBufferService implements BurstBufferPort, BurstBufferCancellat
       : await this.redis.rpush(messageKey, JSON.stringify(storedMessage));
     this.logger.info(
       duplicate
-        ? `Burst buffer deduplicated message for contact ${contactId}; count=${count}`
-        : `Burst buffer accumulated message for contact ${contactId}; count=${count}`,
+        ? `Burst buffer deduplicated message correlation=${safeCorrelationId(normalizedTenantId + ":" + contactId)} count=${count}`
+        : `Burst buffer accumulated message correlation=${safeCorrelationId(normalizedTenantId + ":" + contactId)} count=${count}`,
     );
 
     const existingTimerValue = await this.redis.get(timerKey);
@@ -105,7 +106,7 @@ export class BurstBufferService implements BurstBufferPort, BurstBufferCancellat
       const existingTimer = parseTimer(existingTimerValue);
       if (!existingTimer) throw new Error("Burst buffer timer contains an invalid state");
       if (this.durableQueue) {
-        this.logger.info(`Burst buffer timer already exists for tenant ${normalizedTenantId}, contact ${contactId}; ensuring durable schedule`);
+        this.logger.info(`Burst buffer timer already exists for tenant ${normalizedTenantId}, correlation=${safeCorrelationId(normalizedTenantId + ":" + contactId)}; ensuring durable schedule`);
         await this.scheduleTimer(normalizedTenantId, contactId, existingTimer.token, existingTimer.runAt);
       }
       return;
@@ -117,7 +118,7 @@ export class BurstBufferService implements BurstBufferPort, BurstBufferCancellat
     const timerCreated = await this.redis.set(timerKey, timerValue, "NX", "EX", this.controlTtlSeconds);
     if (timerCreated !== "OK") return;
 
-    this.logger.info(`Burst buffer timer scheduled for tenant ${normalizedTenantId}, contact ${contactId}; delay=${this.bufferSeconds}s controlTtl=${this.controlTtlSeconds}s`);
+    this.logger.info(`Burst buffer timer scheduled for tenant ${normalizedTenantId}, correlation=${safeCorrelationId(normalizedTenantId + ":" + contactId)}; delay=${this.bufferSeconds}s controlTtl=${this.controlTtlSeconds}s`);
     await this.scheduleTimer(normalizedTenantId, contactId, timerToken, runAt);
   }
 
@@ -132,7 +133,7 @@ export class BurstBufferService implements BurstBufferPort, BurstBufferCancellat
     }
 
     await this.redis.del(this.messageKey(normalizedTenantId, normalizedContactId), this.timerKey(normalizedTenantId, normalizedContactId));
-    this.logger.info(`Burst buffer cancelled for tenant ${normalizedTenantId}, contact ${normalizedContactId}`);
+    this.logger.info(`Burst buffer cancelled for tenant ${normalizedTenantId}, correlation=${safeCorrelationId(normalizedTenantId + ":" + normalizedContactId)}`);
   }
 
   async recoverPendingTimers(): Promise<void> {
@@ -144,7 +145,7 @@ export class BurstBufferService implements BurstBufferPort, BurstBufferCancellat
       const state = rawState ? parseTimer(rawState) : undefined;
       if (!state) continue;
       await this.scheduleTimer(parsed.tenantId, parsed.contactId, state.token, state.runAt);
-      this.logger.info(`Burst buffer timer recovered after restart for tenant ${parsed.tenantId}, contact ${parsed.contactId}; remaining=${Math.max(0, state.runAt - this.clock())}ms`);
+      this.logger.info(`Burst buffer timer recovered after restart for tenant ${parsed.tenantId}, correlation=${safeCorrelationId(parsed.tenantId + ":" + parsed.contactId)}; remaining=${Math.max(0, state.runAt - this.clock())}ms`);
     }
   }
 
@@ -163,7 +164,7 @@ export class BurstBufferService implements BurstBufferPort, BurstBufferCancellat
       this.scheduledTimers.get(scope)?.delete(timer);
       void this.flushAfterTimer(tenantId, contactId, timerToken).catch((error: unknown) => {
         this.logger.error(
-          `Burst buffer flush failed for tenant ${tenantId}, contact ${contactId}: ${error instanceof Error ? error.message : "unknown error"}`,
+          `Burst buffer flush failed for tenant ${tenantId}, correlation=${safeCorrelationId(tenantId + ":" + contactId)} code=${safeErrorLabel(error)}`,
         );
       });
     }, delayMs);
@@ -179,7 +180,7 @@ export class BurstBufferService implements BurstBufferPort, BurstBufferCancellat
 
     const acquired = await this.mutex.acquire(tenantId, contactId);
     if (!acquired) {
-      this.logger.info(`Burst buffer mutex busy for tenant ${tenantId}, contact ${contactId}; retrying in ${RETRY_DELAY_MS}ms`);
+      this.logger.info(`Burst buffer mutex busy for tenant ${tenantId}, correlation=${safeCorrelationId(tenantId + ":" + contactId)}; retrying in ${RETRY_DELAY_MS}ms`);
       const retryRunAt = this.clock() + RETRY_DELAY_MS;
       const currentValue = serializeTimer(currentTimer);
       const retryValue = serializeTimer({ token: timerToken, runAt: retryRunAt });
@@ -190,7 +191,7 @@ export class BurstBufferService implements BurstBufferPort, BurstBufferCancellat
       }
       return;
     }
-    this.logger.info(`Burst buffer mutex acquired for tenant ${tenantId}, contact ${contactId}`);
+    this.logger.info(`Burst buffer mutex acquired for tenant ${tenantId}, correlation=${safeCorrelationId(tenantId + ":" + contactId)}`);
 
     try {
       const messageKey = this.messageKey(tenantId, contactId);
@@ -234,7 +235,7 @@ export class BurstBufferService implements BurstBufferPort, BurstBufferCancellat
           await this.scheduleTimer(tenantId, contactId, nextToken, nextRunAt);
         }
       }
-      this.logger.info(`Burst buffer consolidated ${messages.length} messages for tenant ${tenantId}, contact ${contactId}`);
+      this.logger.info(`Burst buffer consolidated ${messages.length} messages for tenant ${tenantId}, correlation=${safeCorrelationId(tenantId + ":" + contactId)}`);
     } finally {
       await this.mutex.release(tenantId, contactId);
     }

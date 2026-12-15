@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
+import { safeErrorLabel } from "@/infrastructure/logging/safe-error";
 import type { SecretCryptor } from "@/modules/security/application/secret-cryptor.port";
 
 type WebhookDeliveryRow = {
@@ -156,8 +157,7 @@ export function automationWebhookRetryDelaySeconds(attempts: number): number {
 }
 
 function safeError(error: unknown): string {
-  const message = error instanceof Error ? error.message : "Error interno de entrega webhook.";
-  return message.replace(/[\r\n\t]+/g, " ").slice(0, 240);
+  return safeErrorLabel(error);
 }
 
 async function withTenant<T>(pool: Pool, tenantId: string, operation: (client: PoolClient) => Promise<T>): Promise<T> {

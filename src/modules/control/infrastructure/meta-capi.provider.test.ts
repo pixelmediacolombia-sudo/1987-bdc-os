@@ -45,7 +45,8 @@ for (const scenario of [
         (error: unknown) => {
           assert.ok(error instanceof QualificationDeliveryError);
           assert.equal(error.status, scenario.status);
-          assert.match(error.message, /synthetic permission or dataset error/);
+          assert.equal(error.message, "Meta CAPI request failed");
+          assert.doesNotMatch(error.message, /synthetic permission or dataset error/);
           assert.doesNotMatch(error.message, /synthetic-secret-token/);
           return true;
         },

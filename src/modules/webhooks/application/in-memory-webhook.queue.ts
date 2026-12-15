@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { safeErrorLabel } from "@/infrastructure/logging/safe-error";
 import type { WebhookQueuePort } from "@/modules/webhooks/application/ports/webhook-queue.port";
 
 /**
@@ -17,7 +18,7 @@ export class InMemoryWebhookQueue implements WebhookQueuePort {
     setImmediate(() => {
       void task()
         .catch((error: unknown) => {
-          console.error("Meta webhook background processing failed", error instanceof Error ? error.message : "unknown error");
+          console.error("Meta webhook background processing failed", safeErrorLabel(error));
         })
         .finally(() => this.inFlight.delete(key));
     });

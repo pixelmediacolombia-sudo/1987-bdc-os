@@ -1,4 +1,5 @@
 import { ContactMutex } from "@/modules/control/application/contact-mutex";
+import { safeCorrelationId } from "@/infrastructure/logging/safe-error";
 import type { BurstBufferCancellationPort } from "@/modules/control/application/ports/burst-buffer.port";
 import type {
   HumanSuppressionInput,
@@ -28,6 +29,6 @@ export class HumanSuppressionService implements HumanSuppressionPort {
 
     await this.burstBuffer.cancel(tenantId, contactId);
     await this.mutex.release(tenantId, contactId);
-    this.logger.info(`Human suppression completed for tenant ${tenantId}, contact ${contactId}; trigger=${input.trigger}`);
+    this.logger.info(`Human suppression completed for tenant ${tenantId}, correlation=${safeCorrelationId(tenantId + ":" + contactId)}; trigger=${input.trigger}`);
   }
 }

@@ -1,4 +1,5 @@
 import type { OutboundMessageRegistryPort } from "@/modules/control/application/ports/outbound-message-registry.port";
+import { safeErrorLabel } from "@/infrastructure/logging/safe-error";
 import type {
   SemanticRepetitionGuard,
   SemanticRepetitionValidationInput,
@@ -61,7 +62,7 @@ export class RegisteredOutboundMessageSender {
           tenantId: input.tenantId,
           attemptId: reservation.attemptId,
           providerMessageId: result.providerMessageId,
-          reason: error instanceof Error ? error.message : "registry association failed",
+          reason: safeErrorLabel(error),
         });
         persisted = true;
       } catch {
