@@ -307,6 +307,53 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
     assert.deepEqual(retryWebhook.rows[0], { status: "sent", attempts: 3, response_status: 200 });
     assert.equal(receivedWebhookEvents.filter((item) => item.eventId === webhookEventId).length, 1, "an at-least-once retry is deduplicated by the local receiver");
 
+    const portProbe = createServer();
+    portProbe.listen(0, "127.0.0.1"); await once(portProbe, "listening");
+    const probeAddress = portProbe.address(); assert.ok(probeAddress && typeof probeAddress !== "string");
+    const outagePort = probeAddress.port;
+    await new Promise<void>((resolve, reject) => portProbe.close((error) => error ? reject(error) : resolve()));
+    const outageUrl = `http://127.0.0.1:${outagePort}/local-webhook`;
+    await fixture.query("UPDATE public.automation_webhook_settings SET receiver_url=$2 WHERE tenant_id=$1::uuid", [tenantIds[0], outageUrl]);
+    try {
+      const outageEventId = await queueWebhookMatrixDelivery(tenantIds[0]!, "contact.created");
+      const outageDispatcher = new AutomationWebhookDeliveryWorker(apiPool, outageUrl, webhookSecret, webhookCryptor, 20);
+      await outageDispatcher.start();
+      try {
+        for (let attempt = 0; attempt < 100; attempt++) {
+          const current = await fixture.query<{ status: string; attempts: number }>("SELECT status,attempts FROM public.automation_webhook_deliveries WHERE tenant_id=$1::uuid AND event_id=$2::uuid", [tenantIds[0], outageEventId]);
+          if (current.rows[0]?.status === "pending" && current.rows[0]?.attempts === 1) break;
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+      } finally { await outageDispatcher.stop(); }
+      const unavailable = await fixture.query<{ status: string; attempts: number; response_status: number | null; last_error: string | null }>("SELECT status,attempts,response_status,last_error FROM public.automation_webhook_deliveries WHERE tenant_id=$1::uuid AND event_id=$2::uuid", [tenantIds[0], outageEventId]);
+      assert.equal(unavailable.rows[0]?.status, "pending");
+      assert.equal(unavailable.rows[0]?.attempts, 1);
+      assert.equal(unavailable.rows[0]?.response_status, null);
+      assert.ok(unavailable.rows[0]?.last_error, "a connection failure is recorded without losing the delivery");
+
+      const restoredReceiver = app.listen(outagePort, "127.0.0.1");
+      try {
+        await once(restoredReceiver, "listening");
+        await fixture.query("UPDATE public.automation_webhook_deliveries SET available_at=now() WHERE tenant_id=$1::uuid AND event_id=$2::uuid", [tenantIds[0], outageEventId]);
+        const recoveryDispatcher = new AutomationWebhookDeliveryWorker(apiPool, outageUrl, webhookSecret, webhookCryptor, 20);
+        await recoveryDispatcher.start();
+        try {
+          for (let attempt = 0; attempt < 100; attempt++) {
+            const current = await fixture.query<{ status: string; attempts: number }>("SELECT status,attempts FROM public.automation_webhook_deliveries WHERE tenant_id=$1::uuid AND event_id=$2::uuid", [tenantIds[0], outageEventId]);
+            if (current.rows[0]?.status === "sent" && current.rows[0]?.attempts === 2) break;
+            await new Promise((resolve) => setTimeout(resolve, 20));
+          }
+        } finally { await recoveryDispatcher.stop(); }
+      } finally {
+        await new Promise<void>((resolve, reject) => restoredReceiver.close((error) => error ? reject(error) : resolve()));
+      }
+      const recovered = await fixture.query<{ status: string; attempts: number; response_status: number | null }>("SELECT status,attempts,response_status FROM public.automation_webhook_deliveries WHERE tenant_id=$1::uuid AND event_id=$2::uuid", [tenantIds[0], outageEventId]);
+      assert.deepEqual(recovered.rows[0], { status: "sent", attempts: 2, response_status: 202 });
+      assert.equal(receivedWebhookEvents.filter((item) => item.eventId === outageEventId).length, 1, "recovery sends the durable event once");
+    } finally {
+      await fixture.query("UPDATE public.automation_webhook_settings SET receiver_url=$2 WHERE tenant_id=$1::uuid", [tenantIds[0], localReceiverUrl]);
+    }
+
     await fixture.query("UPDATE public.automation_webhook_settings SET enabled=false WHERE tenant_id=$1::uuid", [tenantIds[0]]);
     const disabledEventId = await queueWebhookMatrixDelivery(tenantIds[0]!, "contact.created");
     await drainWebhookQueue();

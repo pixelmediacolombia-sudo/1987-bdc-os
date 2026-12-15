@@ -59,13 +59,9 @@ async function main(): Promise<void> {
 
 main().catch((error: unknown) => {
   if (error instanceof Error) {
-    const databaseError = error as Error & { code?: string; detail?: string; hint?: string };
+    const databaseError = error as Error & { code?: string };
     console.error("Database migration failed:", {
-      name: databaseError.name,
-      message: databaseError.message,
-      code: databaseError.code,
-      detail: databaseError.detail,
-      hint: databaseError.hint,
+      code: typeof databaseError.code === "string" && /^[A-Z0-9]{1,10}$/.test(databaseError.code) ? databaseError.code : "unknown",
     });
   } else {
     console.error("Database migration failed: unknown error");

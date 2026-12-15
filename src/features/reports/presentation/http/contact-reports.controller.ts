@@ -159,7 +159,9 @@ export class ContactReportsController {
       }
       response.status(200).json(report);
     } catch (error) {
-      console.error("[contact-reports] failed to load contact report", error);
+      const code = error && typeof error === "object" && "code" in error && typeof error.code === "string" && /^[A-Z0-9]{1,10}$/.test(error.code)
+        ? error.code : "unknown";
+      console.error("[contact-reports] failed to load contact report", { code });
       if (!response.headersSent) response.status(500).json({ error: "No pudimos cargar los reportes de contactos." });
     }
   }
