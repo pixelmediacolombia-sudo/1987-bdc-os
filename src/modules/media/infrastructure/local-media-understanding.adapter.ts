@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import type { MediaUnderstandingPort, MediaUnderstandingResult } from "@/modules/media/application/media-understanding.port";
 import type { MediaAttachment } from "@/modules/webhooks/domain/inbound-webhook-event";
 import type { MediaClassification } from "@/modules/media/media";
+import { downloadRemoteMedia } from "@/modules/media/infrastructure/secure-media-download";
 
 const execFileAsync = promisify(execFile);
 
@@ -15,6 +16,7 @@ export type LocalMediaUnderstandingOptions = {
   ffmpegExecutable?: string;
   tesseractExecutable?: string;
   timeoutMs?: number;
+  allowedMediaHosts?: string[];
   logger?: { info(message: string): void; error(message: string): void };
 };
 
@@ -33,7 +35,7 @@ export class LocalMediaUnderstandingAdapter implements MediaUnderstandingPort {
   }
 
   async understand(attachment: MediaAttachment): Promise<MediaUnderstandingResult> {
-    const inputPath = await materializeAttachment(attachment);
+    const inputPath = await materializeAttachment(attachment, this.options.allowedMediaHosts ?? []);
     try {
       if (attachment.kind === "audio") return await this.transcribe(inputPath);
       return await this.readImage(inputPath);
@@ -77,8 +79,14 @@ export class LocalMediaUnderstandingAdapter implements MediaUnderstandingPort {
     if (extname(input.path).toLowerCase() === ".wav") return input.path;
     const ffmpeg = this.options.ffmpegExecutable?.trim();
     if (!ffmpeg) throw new Error("Audio conversion is not configured");
-    const outputPath = join(input.temporaryDirectory ?? tmpdir(), "attachment.wav");
-    await execFileAsync(ffmpeg, ["-y", "-i", input.path, "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", outputPath], {
+    const outputPath = join(input.temporaryDirectory, "attachment.wav");
+    await execFileAsync(ffmpeg, [
+      "-nostdin", "-y", "-protocol_whitelist", "file,pipe",
+      "-format_whitelist", "wav,mp3,ogg,matroska,webm,mov,aac,flac",
+      "-i", input.path,
+      "-t", "120", "-fs", "20000000",
+      "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", outputPath,
+    ], {
       timeout: this.options.timeoutMs,
       maxBuffer: 1024 * 1024,
       windowsHide: true,
@@ -143,16 +151,25 @@ function classifyImageText(text: string): { classification: MediaClassification;
   return { classification: text ? "unrelated" : "unknown" };
 }
 
-type MaterializedAttachment = { path: string; temporaryDirectory?: string };
+type MaterializedAttachment = { path: string; temporaryDirectory: string };
 
-async function materializeAttachment(attachment: MediaAttachment): Promise<MaterializedAttachment> {
-  if (attachment.localPath?.trim()) return { path: attachment.localPath.trim() };
+async function materializeAttachment(attachment: MediaAttachment, allowedHosts: readonly string[]): Promise<MaterializedAttachment> {
+  if (attachment.localPath?.trim()) {
+    return { path: attachment.localPath.trim(), temporaryDirectory: await mkdtemp(join(tmpdir(), "bdc-media-")) };
+  }
   if (!attachment.url?.trim()) throw new Error(`Media attachment has no local path or URL (${attachment.kind})`);
-  const response = await fetch(attachment.url);
-  if (!response.ok) throw new Error(`Media download failed with status ${response.status}`);
+  const data = await downloadRemoteMedia(attachment.url, allowedHosts);
   const directory = await mkdtemp(join(tmpdir(), "bdc-media-"));
-  const extension = extname(new URL(attachment.url).pathname) || (attachment.kind === "audio" ? ".audio" : ".image");
+  const requestedExtension = extname(new URL(attachment.url).pathname).toLowerCase();
+  const extension = [".wav", ".mp3", ".ogg", ".webm", ".mp4", ".jpg", ".jpeg", ".png", ".webp"].includes(requestedExtension)
+    ? requestedExtension
+    : (attachment.kind === "audio" ? ".audio" : ".image");
   const path = join(directory, `attachment${extension}`);
-  await writeFile(path, Buffer.from(await response.arrayBuffer()));
+  try {
+    await writeFile(path, data);
+  } catch (error) {
+    await rm(directory, { recursive: true, force: true });
+    throw error;
+  }
   return { path, temporaryDirectory: directory };
 }

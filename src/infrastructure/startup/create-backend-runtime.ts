@@ -154,6 +154,7 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
         whisperModelPath: config.whisperModelPath,
         ffmpegExecutable: config.ffmpegCliPath,
         tesseractExecutable: config.tesseractCliPath,
+        allowedMediaHosts: config.mediaRemoteAllowedHosts,
       })
     : undefined;
   const processWebhook = new ProcessInboundWebhookUseCase(

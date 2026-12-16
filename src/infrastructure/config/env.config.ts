@@ -35,6 +35,7 @@ export type AppConfig = {
   conversationalDraftingModel: string;
   conversationalModelTimeoutMs: number;
   mediaUnderstandingEnabled: boolean;
+  mediaRemoteAllowedHosts: string[];
   automationEngineEnabled: boolean;
   automationEnginePollMs: number;
   appointmentReminderDispatchEnabled: boolean;
@@ -175,6 +176,8 @@ export function loadAppConfig(): AppConfig {
     conversationalDraftingModel: process.env.CONVERSATIONAL_DRAFTING_MODEL?.trim() || "gpt-5.6-luna",
     conversationalModelTimeoutMs: positiveNumberEnv("CONVERSATIONAL_MODEL_TIMEOUT_MS", 20_000),
     mediaUnderstandingEnabled: booleanEnv("MEDIA_UNDERSTANDING_ENABLED", false),
+    mediaRemoteAllowedHosts: (process.env.MEDIA_REMOTE_ALLOWED_HOSTS ?? "")
+      .split(",").map((host) => host.trim().toLowerCase()).filter(Boolean),
     automationEngineEnabled: booleanEnv("AUTOMATION_ENGINE_ENABLED", false),
     automationEnginePollMs: positiveNumberEnv("AUTOMATION_ENGINE_POLL_MS", 1000),
     appointmentReminderDispatchEnabled,

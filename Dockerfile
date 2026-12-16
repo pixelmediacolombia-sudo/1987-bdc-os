@@ -75,8 +75,10 @@ COPY --from=whisper-build /out/lib/ /opt/whisper/lib/
 COPY --from=whisper-build /out/models/ggml-base.bin /opt/whisper/models/ggml-base.bin
 
 RUN useradd --system --uid 10001 --create-home appuser \
-    && chown -R appuser:appuser /app /opt/whisper
+    && chown -R appuser:appuser /app /opt/whisper \
+    && rm -rf /usr/local/lib/node_modules/npm \
+    && rm -f /usr/local/bin/npm /usr/local/bin/npx
 
 USER appuser
 
-CMD ["npm", "start"]
+CMD ["node", "-r", "module-alias/register", "dist/main.js"]
