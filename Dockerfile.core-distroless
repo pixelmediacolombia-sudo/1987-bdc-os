@@ -1,0 +1,29 @@
+FROM node:24-bookworm-slim AS app-build
+
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci
+
+COPY tsconfig.json ./
+COPY src ./src
+COPY policies ./policies
+RUN npm run build && npm prune --omit=dev
+
+COPY dashboard ./dashboard
+RUN cd dashboard && npm install --include=dev --no-audit --no-fund && npm run build
+
+FROM gcr.io/distroless/nodejs24-debian13:nonroot
+
+ENV NODE_ENV=production \
+    PORT=3000 \
+    MEDIA_UNDERSTANDING_ENABLED=false
+
+WORKDIR /app
+COPY --from=app-build --chown=65532:65532 /app/package*.json ./
+COPY --from=app-build --chown=65532:65532 /app/node_modules ./node_modules
+COPY --from=app-build --chown=65532:65532 /app/dist ./dist
+COPY --from=app-build --chown=65532:65532 /app/policies ./policies
+COPY --from=app-build --chown=65532:65532 /app/dashboard/compiled ./dashboard/compiled
+COPY --from=app-build --chown=65532:65532 /app/dashboard/public ./dashboard/public
+
+CMD ["-r", "module-alias/register", "-e", "if (process.env.MEDIA_UNDERSTANDING_ENABLED !== 'false') { console.error('Media requires the separate media runtime'); process.exit(1) } require('./dist/main.js')"]

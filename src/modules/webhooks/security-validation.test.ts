@@ -91,9 +91,11 @@ test("ACKs a valid webhook and schedules processing outside the request", async 
 test("collapses five identical concurrent deliveries to one background task", async () => {
   const body = JSON.stringify(payload("event-5"));
   let calls = 0;
+  let releaseTask!: () => void;
+  const taskGate = new Promise<void>((resolve) => { releaseTask = resolve; });
   const app = createTestServer(async () => {
       calls += 1;
-      await new Promise((resolve) => setTimeout(resolve, 25));
+      await taskGate;
     });
   const server = app.listen(0);
   await new Promise<void>((resolve) => server.once("listening", resolve));
@@ -107,9 +109,12 @@ test("collapses five identical concurrent deliveries to one background task", as
       body,
     })));
     assert.deepEqual(responses.map((response) => response.status), [200, 200, 200, 200, 200]);
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    for (let attempt = 0; attempt < 20 && calls === 0; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
     assert.equal(calls, 1);
   } finally {
+    releaseTask();
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }
 });

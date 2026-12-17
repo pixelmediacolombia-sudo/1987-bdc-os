@@ -196,6 +196,11 @@ test("local API tokens enforce every available scope and dealer isolation", { sk
     const limitedTokenResponse = await fetch(`${base}/auth/api-tokens`, { method: "POST", headers: { cookie: `bdc_os_session=${sessionToken}`, "content-type": "application/json" }, body: JSON.stringify({ name: "Synthetic quota test", dealerId: tenantIds[0], scopes: ["contacts:read"], expiresInDays: 30 }) });
     assert.equal(limitedTokenResponse.status, 201);
     const limitedSecret = (await json(limitedTokenResponse) as any).secret as string;
+    // The quota uses PostgreSQL calendar-minute windows. Start with enough time
+    // for all requests so crossing a minute does not reset the counter mid-test.
+    const windowClock = await fixturePool.query<{ second: number }>("SELECT EXTRACT(SECOND FROM clock_timestamp())::float AS second");
+    const second = Number(windowClock.rows[0]?.second ?? 0);
+    if (second >= 40) await new Promise((resolve) => setTimeout(resolve, Math.ceil((60 - second) * 1000) + 250));
     for (let requestNumber = 1; requestNumber <= 120; requestNumber += 1) {
       const response = await fetch(`${base}/api/v1/contacts`, { headers: { authorization: `Bearer ${limitedSecret}` } });
       assert.equal(response.status, 200, `request ${requestNumber} remains within the quota`);
