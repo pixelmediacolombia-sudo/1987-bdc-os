@@ -1580,7 +1580,7 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
     } finally { await crossTenantWorker.stop(); }
-    assert.match(crossTenantRun?.last_error ?? "", /No encontramos la conversación dentro del dealer/);
+    assert.equal(crossTenantRun?.last_error, "unknown", "cross-dealer failure is redacted before persistence");
     assert.equal(JSON.stringify(crossTenantRun).includes(foreignMessage), false, "cross-tenant content is neither read into outputs nor logged");
     assert.equal(crossTenantRun?.output_snapshot, null);
     let foreignClassificationRun: { status: string; last_error: string | null; output_snapshot: unknown } | undefined;
@@ -1595,7 +1595,7 @@ test("local automation workflow drafts persist revisions and remain dealer-scope
       if (foreignClassificationRun?.last_error) break;
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
-    assert.match(foreignClassificationRun?.last_error ?? "", /No encontramos la conversación dentro del dealer/);
+    assert.equal(foreignClassificationRun?.last_error, "unknown", "cross-dealer classification failure is redacted before persistence");
     assert.equal(foreignIntentModelCalls, 0, "cross-dealer conversation data is rejected before any model call");
     assert.equal(JSON.stringify(foreignClassificationRun).includes(foreignMessage), false, "cross-dealer message text never enters classifier logs");
     assert.equal(foreignClassificationRun?.output_snapshot, null);
