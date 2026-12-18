@@ -31,16 +31,29 @@ export class ConversationListController {
           AND ($3 = '' OR ($3 = 'facebook' AND lower(cv.channel) IN ('facebook', 'fb', 'messenger'))
             OR ($3 = 'messenger' AND lower(cv.channel) IN ('messenger', 'facebook', 'fb'))
             OR ($3 = 'instagram' AND lower(cv.channel) IN ('instagram', 'ig')) OR lower(cv.channel) = $3)`;
-        const count = await client.query<{ total: number }>(
-          `SELECT COUNT(*)::int AS total
-             FROM public.conversations AS cv
-             JOIN public.contacts AS c ON c.tenant_id = cv.tenant_id AND c.id = cv.contact_id
-             LEFT JOIN LATERAL (SELECT m.content FROM public.messages AS m
-               WHERE m.tenant_id = cv.tenant_id AND m.conversation_id = cv.id
-               ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS lm ON true
-            WHERE ${filter}`,
-          [dealerId, search, channel, unreadOnly],
-        );
+        const count = search
+          ? await client.query<{ total: number }>(
+              `SELECT COUNT(*)::int AS total
+                 FROM public.conversations AS cv
+                 JOIN public.contacts AS c ON c.tenant_id = cv.tenant_id AND c.id = cv.contact_id
+                 LEFT JOIN LATERAL (SELECT m.content FROM public.messages AS m
+                   WHERE m.tenant_id = cv.tenant_id AND m.conversation_id = cv.id
+                   ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS lm ON true
+                WHERE ${filter}`,
+              [dealerId, search, channel, unreadOnly],
+            )
+          : await client.query<{ total: number }>(
+              `SELECT COUNT(*)::int AS total FROM public.conversations AS cv
+                WHERE cv.tenant_id=$1::uuid
+                  AND EXISTS (SELECT 1 FROM public.contacts AS c
+                    WHERE c.id = cv.contact_id AND c.tenant_id = cv.tenant_id)
+                  AND ($2::boolean = false OR cv.read_at IS NULL)
+                  AND ($3::text[] IS NULL OR lower(cv.channel) = ANY($3::text[]))`,
+              [dealerId, unreadOnly, channel
+                ? channel === "facebook" || channel === "messenger" ? ["facebook", "fb", "messenger"]
+                  : channel === "instagram" ? ["instagram", "ig"] : ["whatsapp"]
+                : null],
+            );
         const rowProjection = `SELECT cv.id::text AS id, cv.tenant_id::text AS "dealerId", cv.contact_id::text AS "contactId",
                   c.display_name AS "contactName", c.phone, cv.channel, cv.owner, cv.state,
                   cv.last_activity AS "lastActivity", lm.content AS "lastMessage", lm.direction AS "lastDirection",

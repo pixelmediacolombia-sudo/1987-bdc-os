@@ -63,3 +63,62 @@ test("declared and streamed downloads are bounded", async () => {
   await assert.rejects(readBoundedResponse(response(200, {}, [Buffer.from("1234"), Buffer.from("56")]), 5), /size limit/);
   assert.equal((await readBoundedResponse(response(200, {}, [Buffer.from("12345")]), 5)).toString(), "12345");
 });
+
+test("DNS rebinding across redirects is blocked before the second request", async () => {
+  let dnsCalls = 0;
+  let requestCalls = 0;
+  await assert.rejects(downloadRemoteMedia("https://media.example/first", ["media.example"], {
+    resolveAddresses: async () => {
+      dnsCalls += 1;
+      return dnsCalls === 1 ? ["8.8.8.8"] : ["169.254.169.254"];
+    },
+    requestMedia: async () => {
+      requestCalls += 1;
+      return response(302, { location: "https://media.example/second" });
+    },
+  }), /non-public/);
+  assert.equal(dnsCalls, 2);
+  assert.equal(requestCalls, 1);
+});
+
+test("hostile redirects (disallowed host, protocol-relative, missing location, too many hops) are rejected", async () => {
+  const baseDeps = {
+    resolveAddresses: async () => ["8.8.8.8"],
+  };
+  await assert.rejects(downloadRemoteMedia("https://media.example/a", ["media.example"], {
+    ...baseDeps,
+    requestMedia: async () => response(302, { location: "https://evil.example/payload" }),
+  }), /host is not allowed/);
+
+  await assert.rejects(downloadRemoteMedia("https://media.example/a", ["media.example"], {
+    ...baseDeps,
+    requestMedia: async () => response(302, { location: "//evil.example/payload" }),
+  }), /host is not allowed/);
+
+  await assert.rejects(downloadRemoteMedia("https://media.example/a", ["media.example"], {
+    ...baseDeps,
+    requestMedia: async () => response(302, {}),
+  }), /redirect is not allowed/);
+
+  let hops = 0;
+  await assert.rejects(downloadRemoteMedia("https://media.example/loop", ["media.example"], {
+    ...baseDeps,
+    requestMedia: async () => {
+      hops += 1;
+      return response(302, { location: `https://media.example/hop-${hops}` });
+    },
+  }), /redirect is not allowed/);
+  assert.equal(hops, 4);
+});
+
+test("empty DNS and non-200 responses fail without returning partial data", async () => {
+  await assert.rejects(downloadRemoteMedia("https://media.example/a", ["media.example"], {
+    resolveAddresses: async () => [],
+    requestMedia: async () => response(200),
+  }), /non-public/);
+
+  await assert.rejects(downloadRemoteMedia("https://media.example/a", ["media.example"], {
+    resolveAddresses: async () => ["8.8.8.8"],
+    requestMedia: async () => response(404),
+  }), /status 404/);
+});

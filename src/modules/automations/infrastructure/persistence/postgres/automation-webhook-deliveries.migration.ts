@@ -9,7 +9,7 @@ CREATE TABLE IF NOT EXISTS public.automation_webhook_deliveries (
   event_type TEXT NOT NULL,
   event_snapshot JSONB NOT NULL CHECK (jsonb_typeof(event_snapshot) = 'object'),
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','processing','sent','failed')),
-  attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 5),
+  attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 6),
   available_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   lock_token UUID,
   locked_at TIMESTAMPTZ,
@@ -22,6 +22,9 @@ CREATE TABLE IF NOT EXISTS public.automation_webhook_deliveries (
   CONSTRAINT automation_webhook_deliveries_event_fk FOREIGN KEY (tenant_id,event_id)
     REFERENCES public.automation_event_outbox(tenant_id,id) ON DELETE CASCADE
 );
+ALTER TABLE public.automation_webhook_deliveries DROP CONSTRAINT IF EXISTS automation_webhook_deliveries_attempts_check;
+ALTER TABLE public.automation_webhook_deliveries ADD CONSTRAINT automation_webhook_deliveries_attempts_check
+  CHECK (attempts BETWEEN 0 AND 6);
 ALTER TABLE public.automation_webhook_deliveries DROP CONSTRAINT IF EXISTS automation_webhook_deliveries_status_check;
 ALTER TABLE public.automation_webhook_deliveries ADD CONSTRAINT automation_webhook_deliveries_status_check
   CHECK (status IN ('pending','processing','sent','failed','suppressed'));
@@ -71,14 +74,14 @@ RETURNS SETOF public.automation_webhook_deliveries LANGUAGE plpgsql SECURITY DEF
 DECLARE v_limit INTEGER := LEAST(GREATEST(COALESCE(p_limit,1),1),20); v_lease INTEGER := LEAST(GREATEST(COALESCE(p_lease_seconds,120),30),900);
 BEGIN
   IF p_tenant_id IS DISTINCT FROM NULLIF(current_setting('app.tenant_id',true),'')::uuid THEN RAISE EXCEPTION 'tenant scope mismatch' USING ERRCODE='42501'; END IF;
-  UPDATE public.automation_webhook_deliveries SET status=CASE WHEN attempts>=5 THEN 'failed' ELSE 'pending' END,
-    available_at=CASE WHEN attempts>=5 THEN available_at ELSE now()+make_interval(secs=>LEAST(300,power(2,LEAST(attempts,8))::integer)) END,
+  UPDATE public.automation_webhook_deliveries SET status=CASE WHEN attempts>=6 THEN 'failed' ELSE 'pending' END,
+    available_at=CASE WHEN attempts>=6 THEN available_at ELSE now()+make_interval(secs=>LEAST(300,power(2,LEAST(attempts,8))::integer)) END,
     lock_token=NULL,locked_at=NULL,updated_at=now(),
     last_error=COALESCE(last_error,'El lease de entrega venció; se programó un reintento idempotente.')
    WHERE tenant_id=p_tenant_id AND status='processing' AND locked_at < now()-make_interval(secs=>v_lease);
   RETURN QUERY WITH candidates AS (
     SELECT id FROM public.automation_webhook_deliveries WHERE tenant_id=p_tenant_id AND status='pending'
-      AND available_at<=now() AND attempts<5 ORDER BY available_at,created_at,id FOR UPDATE SKIP LOCKED LIMIT v_limit
+      AND available_at<=now() AND attempts<6 ORDER BY available_at,created_at,id FOR UPDATE SKIP LOCKED LIMIT v_limit
   ) UPDATE public.automation_webhook_deliveries d SET status='processing',attempts=d.attempts+1,
       locked_at=now(),lock_token=gen_random_uuid(),updated_at=now()
       FROM candidates c WHERE d.tenant_id=p_tenant_id AND d.id=c.id RETURNING d.*;

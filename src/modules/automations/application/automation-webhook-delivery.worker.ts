@@ -11,7 +11,7 @@ type WebhookSettingsRow = { enabled: boolean; receiver_url: string; encrypted_si
 
 const BATCH_SIZE = 10;
 const LEASE_SECONDS = 30;
-const MAX_ATTEMPTS = 5;
+const MAX_ATTEMPTS = 6;
 const REQUEST_TIMEOUT_MS = 5_000;
 
 export class AutomationWebhookDeliveryWorker {
