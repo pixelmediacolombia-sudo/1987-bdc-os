@@ -5,7 +5,7 @@ import type { Pool, PoolClient } from "pg";
 import { applyDealerPolicyOverrides, normalizeDealerPolicyOverrides, normalizeVehicleCategoryKey, DealerPolicyValidationError, type DealerPolicyOverrides } from "@/modules/control/domain/dealer-policy-overrides";
 import type { PolicyPack } from "@/modules/memory/domain/hydrated-context";
 import { activeSession, appendAudit, auditReference, requireAdmin, type IdentityUser } from "../route-helpers";
-import { isTenantMember } from "@/features/identity/application/tenant-membership.service";
+import { isTenantMember, isTenantManager } from "@/features/identity/application/tenant-membership.service";
 
 const DEALER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const BASELINE_VERSION = "shared_dealer_v1";
@@ -16,7 +16,7 @@ export class AdminDealerPolicyController {
   async get(request: Request, response: Response): Promise<void> {
     const dealerId = this.dealerId(request, response);
     if (!dealerId) return;
-    const admin = await this.admin(request, response, dealerId);
+    const admin = await this.admin(request, response, dealerId, false);
     if (!admin) return;
     const client = await this.pool.connect();
     try {
@@ -37,8 +37,9 @@ export class AdminDealerPolicyController {
         currentVersion: active?.version ?? 0,
         currentOverrides,
         baseline: policySummary(baseline),
-        effective: policySummary(applyDealerPolicyOverrides(baseline, currentOverrides, active?.version), currentOverrides.vehicleDownPayments?.other?.map((entry) => entry.name)),
+        effective: policySummary(applyDealerPolicyOverrides(baseline, currentOverrides, active?.version), currentOverrides.vehicleDownPayments?.other?.map((entry) => entry.name), currentOverrides.responseSlaMinutes),
         history: history.rows,
+        canEdit: !this.allowDealerMembers || await isTenantManager(this.pool, admin.id, dealerId),
       });
     } catch {
       await client.query("ROLLBACK").catch(() => undefined);
@@ -49,7 +50,7 @@ export class AdminDealerPolicyController {
   async preview(request: Request, response: Response): Promise<void> {
     const dealerId = this.dealerId(request, response);
     if (!dealerId) return;
-    const admin = await this.admin(request, response, dealerId);
+    const admin = await this.admin(request, response, dealerId, true);
     if (!admin) return;
     let overrides: DealerPolicyOverrides;
     let proposed: PolicyPack;
@@ -71,7 +72,7 @@ export class AdminDealerPolicyController {
          VALUES ($1, $2, $3, $4::jsonb) RETURNING id::text`, [dealerId, admin.id, active?.version ?? 0, JSON.stringify(overrides)],
       );
       await client.query("COMMIT");
-      response.json({ previewId: preview.rows[0]?.id, expectedVersion: active?.version ?? 0, baseline: policySummary(await this.baseline()), proposed: policySummary(proposed, overrides.vehicleDownPayments?.other?.map((entry) => entry.name)), overrides });
+      response.json({ previewId: preview.rows[0]?.id, expectedVersion: active?.version ?? 0, baseline: policySummary(await this.baseline()), proposed: policySummary(proposed, overrides.vehicleDownPayments?.other?.map((entry) => entry.name), overrides.responseSlaMinutes), overrides });
     } catch {
       await client.query("ROLLBACK").catch(() => undefined);
       response.status(500).json({ error: "No pudimos preparar la vista previa." });
@@ -81,7 +82,7 @@ export class AdminDealerPolicyController {
   async save(request: Request, response: Response): Promise<void> {
     const dealerId = this.dealerId(request, response);
     if (!dealerId) return;
-    const admin = await this.admin(request, response, dealerId);
+    const admin = await this.admin(request, response, dealerId, true);
     if (!admin) return;
     const previewId = typeof request.body?.previewId === "string" ? request.body.previewId : "";
     if (!DEALER_ID.test(previewId)) { response.status(400).json({ error: "Genera una vista previa vigente antes de guardar." }); return; }
@@ -103,6 +104,7 @@ export class AdminDealerPolicyController {
       const effective = policySummary(
         applyDealerPolicyOverrides(await this.baseline(), overrides, version),
         overrides.vehicleDownPayments?.other?.map((entry) => entry.name),
+        overrides.responseSlaMinutes,
       );
       const inserted = await client.query<{ id: string }>(
         `INSERT INTO public.dealer_policy_versions (tenant_id, version, base_policy_version, overrides, created_by)
@@ -129,7 +131,7 @@ export class AdminDealerPolicyController {
     response.status(400).json({ error: "El identificador del dealer no es válido." });
     return undefined;
   }
-  private async admin(request: Request, response: Response, dealerId: string): Promise<IdentityUser | undefined> {
+  private async admin(request: Request, response: Response, dealerId: string, write: boolean): Promise<IdentityUser | undefined> {
     if (!this.allowDealerMembers) {
       try { return await requireAdmin(this.pool, request, response); }
       catch { response.status(500).json({ error: "No pudimos verificar la sesión." }); return undefined; }
@@ -139,6 +141,9 @@ export class AdminDealerPolicyController {
       if (!user) { response.status(401).json({ error: "Inicia sesión para continuar." }); return undefined; }
       if (user.account_type !== "user" || !await isTenantMember(this.pool, user.id, dealerId)) {
         response.status(403).json({ error: "Solo puedes administrar las políticas de un dealer al que perteneces." }); return undefined;
+      }
+      if (write && !await isTenantManager(this.pool, user.id, dealerId)) {
+        response.status(403).json({ error: "Solo el usuario gestor del dealer puede publicar políticas." }); return undefined;
       }
       return user;
     } catch { response.status(500).json({ error: "No pudimos verificar tu acceso a este dealer." }); return undefined; }
@@ -165,7 +170,7 @@ export class AdminDealerPolicyController {
   }
 }
 
-function policySummary(policy: PolicyPack, customNames: string[] = []) {
+function policySummary(policy: PolicyPack, customNames: string[] = [], responseSlaMinutes?: number) {
   const ranges = policy.sofia?.downPaymentRanges ?? {};
   const range = (key: string) => ({ min: ranges[key]?.min ?? null, target: ranges[key]?.max ?? null });
   return {
@@ -177,5 +182,6 @@ function policySummary(policy: PolicyPack, customNames: string[] = []) {
       other: customNames.map((name) => ({ name, ...range(normalizeVehicleCategoryKey(name)) })),
     },
     quietHours: { enabled: policy.quietHours.enabled, start: policy.quietHours.start, end: policy.quietHours.end },
+    responseSlaMinutes: responseSlaMinutes ?? null,
   };
 }

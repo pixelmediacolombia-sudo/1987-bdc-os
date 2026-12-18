@@ -3,6 +3,7 @@ import type { Pool } from "pg";
 import type { ConversationReplySender, ConversationReplyChannel } from "@/features/contacts/application/conversation-reply-sender.port";
 import { MetaGraphApiError } from "@/features/meta/infrastructure/meta-graph-api.client";
 import { UUID, dealerUser, withTenant, isMember, auditContact } from "../contacts.route-helpers";
+import { isTenantAdvisor } from "@/features/identity/application/tenant-membership.service";
 
 
 
@@ -24,6 +25,7 @@ export class ConversationMessageController {
         response.status(400).json({ error: "Escribe una respuesta válida de hasta 2000 caracteres." }); return;
       }
       if (!await isMember(this.pool, user.id, dealerId)) { response.status(403).json({ error: "No tienes acceso a este dealer." }); return; }
+      const advisorId = await isTenantAdvisor(this.pool, user.id, dealerId) ? user.id : null;
       if (!this.replySender) { response.status(503).json({ error: "El envío de mensajes no está disponible en este momento." }); return; }
 
       const reservation = await withTenant(this.pool, dealerId, async (client) => {
@@ -31,7 +33,7 @@ export class ConversationMessageController {
         const conversation = await client.query<{ contactId: string; providerContactId: string; channel: string; state: string }>(
           `SELECT cv.contact_id::text AS "contactId", c.provider_contact_id AS "providerContactId", cv.channel, cv.state
              FROM public.conversations AS cv JOIN public.contacts AS c ON c.id = cv.contact_id AND c.tenant_id = cv.tenant_id
-            WHERE cv.id = $1::uuid AND cv.tenant_id = $2::uuid FOR UPDATE OF cv`, [conversationId, dealerId],
+            WHERE cv.id = $1::uuid AND cv.tenant_id = $2::uuid AND ($3::uuid IS NULL OR cv.assigned_user_id=$3::uuid) FOR UPDATE OF cv`, [conversationId, dealerId, advisorId],
         );
         const current = conversation.rows[0];
         if (!current) return { kind: "missing" as const };

@@ -33,6 +33,7 @@ test("local Docker opportunities persist changes and isolate two dealer sessions
   const hashes = tokens.map((token) => createHash("sha256").update(token).digest("hex"));
   const auditRefs = ["create-a", "create-b", "stage-a", "assign-a", "config-a", "followup-a", "archive-a", "restore-a", "profile-a"].map((label) => `fe04-${label}-${randomUUID()}`);
   let userIds: string[] = [];
+  const managerIds = tenantIds.map(() => randomUUID());
   let server: ReturnType<express.Application["listen"]> | undefined;
   const app = express();
   app.use(express.json());
@@ -68,6 +69,9 @@ test("local Docker opportunities persist changes and isolate two dealer sessions
       [email, `FE04 Dealer ${index + 1}`],
     )));
     userIds = users.map((result) => result.rows[0]!.id);
+    for (const [index, managerId] of managerIds.entries()) {
+      await client.query("INSERT INTO public.app_users (id,email,display_name,account_type,status) VALUES ($1,$2,$3,'user','active')", [managerId, `fe04-manager-${managerId}@example.test`, `FE04 Manager ${index + 1}`]);
+    }
     for (const [index, tenantId] of tenantIds.entries()) {
       await client.query("BEGIN");
       await client.query("SET LOCAL ROLE bdc");
@@ -79,8 +83,9 @@ test("local Docker opportunities persist changes and isolate two dealer sessions
       );
       await client.query(`INSERT INTO public.contacts (id, tenant_id, provider_contact_id, display_name, phone, preferred_language, consent_state) VALUES ($1, $2, $3, $4, $5, 'es', 'unknown')`, [contactIds[index], tenantId, `manual:fe04-${contactIds[index]}`, `FE04 E2E Contact ${index + 1}`, `+1 555 01${String(index + 1).padStart(2, '0')}`]);
       await client.query("INSERT INTO public.user_tenant_memberships (user_id, tenant_id) VALUES ($1, $2)", [userIds[index], tenantId]);
+      await client.query("INSERT INTO public.user_tenant_memberships (user_id, tenant_id, role) VALUES ($1, $2, 'manager')", [managerIds[index], tenantId]);
       await client.query("COMMIT");
-      await client.query("INSERT INTO public.app_sessions (user_id, token_hash, expires_at) VALUES ($1, $2, now() + interval '10 minutes')", [userIds[index], hashes[index]]);
+      await client.query("INSERT INTO public.app_sessions (user_id, token_hash, expires_at) VALUES ($1, $2, now() + interval '10 minutes')", [managerIds[index], hashes[index]]);
     }
 
     server = app.listen(0, "127.0.0.1");
@@ -173,7 +178,7 @@ test("local Docker opportunities persist changes and isolate two dealer sessions
       const createResponse = await request(port, tokens[index]!, "/auth/opportunities", {
         method: "POST",
         headers: { "x-correlation-id": auditRefs[index]! },
-        body: JSON.stringify({ dealerId: tenantIds[index], title: `FE04 E2E Synthetic Opportunity ${index + 1}`, contactId: contactIds[index], contactName: `FE04 Synthetic Buyer ${index + 1}`, contactPhone: "+1 555 0104", amountCents: index === 0 ? 4250000 : 9900000, stage: "new", nextAction: index === 0 ? "Confirmar prueba de manejo" : null, nextActionAt: index === 0 ? "2026-11-28" : null }),
+        body: JSON.stringify({ dealerId: tenantIds[index], title: `FE04 E2E Synthetic Opportunity ${index + 1}`, contactId: contactIds[index], contactName: `FE04 Synthetic Buyer ${index + 1}`, contactPhone: "+1 555 0104", assignedUserId: userIds[index], amountCents: index === 0 ? 4250000 : 9900000, stage: "new", nextAction: index === 0 ? "Confirmar prueba de manejo" : null, nextActionAt: index === 0 ? "2026-11-28" : null }),
       });
       assert.equal(createResponse.status, 201);
       const created = await createResponse.json() as { opportunity: { id: string; dealerId: string; contactId: string; stage: string; amountCents: string; nextAction: string | null; nextActionAt: string | null } };
@@ -260,6 +265,7 @@ test("local Docker opportunities persist changes and isolate two dealer sessions
     await client.query("DELETE FROM public.app_sessions WHERE token_hash = ANY($1::text[])", [hashes]).catch(() => undefined);
     if (tenantIds.length) await client.query("DELETE FROM public.tenants WHERE dealer_id = ANY($1::uuid[])", [tenantIds]).catch(() => undefined);
     if (userIds.length) await client.query("DELETE FROM public.app_users WHERE id = ANY($1::uuid[])", [userIds]).catch(() => undefined);
+    await client.query("DELETE FROM public.app_users WHERE id = ANY($1::uuid[])", [managerIds]).catch(() => undefined);
     for (const [table, privilege] of grantsToRevoke) await client.query(`REVOKE ${privilege} ON public.${table} FROM bdc`).catch(() => undefined);
     if (!hadSchemaUsage) await client.query("REVOKE USAGE ON SCHEMA public FROM bdc").catch(() => undefined);
     client.release();

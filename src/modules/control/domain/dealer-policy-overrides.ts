@@ -9,6 +9,7 @@ export type DealerPolicyOverrides = {
     other?: Array<{ name: string; min: number; target?: number | null }>;
   };
   quietHours?: { enabled?: boolean; start?: string | null; end?: string | null };
+  responseSlaMinutes?: number;
 };
 
 export type ActiveDealerPolicyOverride = {
@@ -17,7 +18,7 @@ export type ActiveDealerPolicyOverride = {
   overrides: DealerPolicyOverrides;
 };
 
-const ALLOWED_ROOT_KEYS = new Set(["downPayment", "vehicleDownPayments", "quietHours"]);
+const ALLOWED_ROOT_KEYS = new Set(["downPayment", "vehicleDownPayments", "quietHours", "responseSlaMinutes"]);
 const TIME_PATTERN = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 const MAX_DOWN_PAYMENT_USD = 100_000;
 const VEHICLE_KEYS = new Set(["sedan", "suv", "truck", "other"]);
@@ -36,6 +37,12 @@ export function normalizeDealerPolicyOverrides(input: unknown): DealerPolicyOver
     if (!ALLOWED_ROOT_KEYS.has(key)) throw new DealerPolicyValidationError("No se permite sobrescribir la regla " + key + ".");
   }
   const normalized: DealerPolicyOverrides = {};
+  if (input.responseSlaMinutes !== undefined) {
+    if (!Number.isInteger(input.responseSlaMinutes) || (input.responseSlaMinutes as number) < 1 || (input.responseSlaMinutes as number) > 1440) {
+      throw new DealerPolicyValidationError("El plazo de respuesta debe estar entre 1 y 1440 minutos.");
+    }
+    normalized.responseSlaMinutes = input.responseSlaMinutes as number;
+  }
   if (input.vehicleDownPayments !== undefined) {
     if (!isRecord(input.vehicleDownPayments)) throw new DealerPolicyValidationError("Los rangos por vehículo no son válidos.");
     for (const key of Object.keys(input.vehicleDownPayments)) {

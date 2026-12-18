@@ -3,6 +3,7 @@ import type { Pool } from "pg";
 import { AutomationWorkflowsController } from "./controllers/automation-workflows.controller";
 import type { SecretCryptor } from "@/modules/security/application/secret-cryptor.port";
 import type { AutomationWorkflowGenerationPort } from "@/modules/automations/application/automation-workflow-generation.port";
+import { managerOnly } from "@/features/identity/presentation/http/routes/manager-only";
 
 export function createAutomationWorkflowsRouter(
   pool: Pool,
@@ -14,6 +15,7 @@ export function createAutomationWorkflowsRouter(
   workflowGenerator?: AutomationWorkflowGenerationPort,
 ): express.Router {
   const router = express.Router();
+  router.use("/automation", managerOnly(pool));
   const controller = new AutomationWorkflowsController(pool, aiClassificationEnabled, messageDeliveryEnabled, localOutboxEnabled, webhookCryptor, aiWorkflowBuilderEnabled, workflowGenerator);
   router.get("/automation/workflow-folders", controller.getAutomationWorkflowFolders.bind(controller));
   router.post("/automation/workflow-folders", controller.createAutomationWorkflowFolder.bind(controller));

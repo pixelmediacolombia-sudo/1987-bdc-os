@@ -3,6 +3,7 @@ import express, { type Request, type Response } from "express";
 import type { Pool } from "pg";
 import { hashScryptPassword, verifyScryptPassword } from "@/features/identity/infrastructure/crypto/scrypt-password";
 import { activeSession, cookieValue, failedAttempts, failureKey, recordFailure, rateLimited, SESSION_TTL_SECONDS, sessionCookie, tokenDigest, type IdentityRouteOptions, type IdentityUser } from "../route-helpers";
+import { dealerRoleForSession } from "@/features/identity/application/tenant-membership.service";
 
 
 
@@ -52,7 +53,8 @@ export class SessionController {
       response.setHeader("Set-Cookie", sessionCookie(token, this.options.production));
       response.status(200).json({
         authenticated: true,
-        user: { id: user.id, email: user.email, displayName: user.display_name, accountType: user.account_type },
+        user: { id: user.id, email: user.email, displayName: user.display_name, accountType: user.account_type,
+          ...(user.account_type === "user" ? { dealerRole: await dealerRoleForSession(this.pool, user.id) } : {}) },
       });
     } catch {
       response.status(500).json({ error: "No pudimos iniciar sesión. Inténtalo de nuevo." });
@@ -69,7 +71,8 @@ export class SessionController {
       }
       response.status(200).json({
         authenticated: true,
-        user: { id: user.id, email: user.email, displayName: user.display_name, accountType: user.account_type },
+        user: { id: user.id, email: user.email, displayName: user.display_name, accountType: user.account_type,
+          ...(user.account_type === "user" ? { dealerRole: await dealerRoleForSession(this.pool, user.id) } : {}) },
       });
     } catch {
       response.status(500).json({ error: "No pudimos verificar la sesión." });

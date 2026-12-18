@@ -16,8 +16,9 @@ test("dealer users can edit their profile and policy without crossing dealer bou
   const apiPool = new Pool({ connectionString: process.env.RUNTIME_DATABASE_URL ?? process.env.DATABASE_URL, ssl });
   await ensureIdentityTables(fixturePool);
   await ensureDealerPolicyOverrides(fixturePool);
-  const tenantA = randomUUID(); const tenantB = randomUUID(); const userId = randomUUID();
+  const tenantA = randomUUID(); const tenantB = randomUUID(); const userId = randomUUID(); const advisorId = randomUUID();
   const token = randomUUID(); const tokenHash = createHash("sha256").update(token).digest("hex");
+  const advisorToken = randomUUID(); const advisorTokenHash = createHash("sha256").update(advisorToken).digest("hex");
   const adminToken = randomUUID(); const adminTokenHash = createHash("sha256").update(adminToken).digest("hex");
   const adminResult = await fixturePool.query<{ id: string }>("SELECT id::text FROM public.app_users WHERE account_type='admin' AND status='active' LIMIT 1");
   const syntheticAdminId = adminResult.rows[0] ? undefined : randomUUID();
@@ -37,8 +38,9 @@ test("dealer users can edit their profile and policy without crossing dealer bou
       [tenantA, tenantB],
     );
     await fixturePool.query("INSERT INTO public.app_users (id,email,display_name,account_type) VALUES ($1,$2,'Policy self-service user','user')", [userId, email]);
-    await fixturePool.query("INSERT INTO public.user_tenant_memberships (user_id,tenant_id) VALUES ($1,$2)", [userId, tenantA]);
-    await fixturePool.query("INSERT INTO public.app_sessions (user_id,token_hash,expires_at) VALUES ($1,$2,now()+interval '10 minutes'),($3,$4,now()+interval '10 minutes')", [userId, tokenHash, adminId, adminTokenHash]);
+    await fixturePool.query("INSERT INTO public.app_users (id,email,display_name,account_type) VALUES ($1,$2,'Policy advisor','user')", [advisorId, `policy-advisor-${advisorId}@local.invalid`]);
+    await fixturePool.query("INSERT INTO public.user_tenant_memberships (user_id,tenant_id,role) VALUES ($1,$2,'manager'),($3,$2,'advisor')", [userId, tenantA, advisorId]);
+    await fixturePool.query("INSERT INTO public.app_sessions (user_id,token_hash,expires_at) VALUES ($1,$2,now()+interval '10 minutes'),($3,$4,now()+interval '10 minutes'),($5,$6,now()+interval '10 minutes')", [userId, tokenHash, adminId, adminTokenHash, advisorId, advisorTokenHash]);
     const app = express();
     app.use("/auth", express.json({ limit: "16kb" }), createIdentityRouter(apiPool, { production: false }));
     server = app.listen(0, "127.0.0.1");
@@ -65,11 +67,44 @@ test("dealer users can edit their profile and policy without crossing dealer bou
 
     let response = await fetch(base + "/dealer/policies/" + tenantA, { headers });
     assert.equal(response.status, 200);
-    const initial = await response.json() as { currentVersion: number; history: unknown[] };
+    const initial = await response.json() as { currentVersion: number; history: unknown[]; canEdit: boolean };
     assert.equal(initial.currentVersion, 0);
+    assert.equal(initial.canEdit, true);
     assert.deepEqual(initial.history, []);
+    const advisorHeaders = { ...headers, cookie: "bdc_os_session=" + advisorToken };
+    const invitationEmail = `new-advisor-${randomUUID()}@local.invalid`;
+    response = await fetch(base + "/dealer/" + tenantA + "/advisors/invitations", {
+      method: "POST", headers: advisorHeaders, body: JSON.stringify({ email: invitationEmail, displayName: "New advisor", role: "advisor" }),
+    });
+    assert.equal(response.status, 403, "advisor cannot invite another advisor");
+    response = await fetch(base + "/dealer/" + tenantA + "/advisors/invitations", {
+      method: "POST", headers, body: JSON.stringify({ email: invitationEmail, displayName: "New advisor", role: "manager" }),
+    });
+    assert.equal(response.status, 400, "manager cannot grant manager role");
+    response = await fetch(base + "/dealer/" + tenantA + "/advisors/invitations", {
+      method: "POST", headers, body: JSON.stringify({ email: invitationEmail, displayName: "New advisor", role: "advisor" }),
+    });
+    assert.equal(response.status, 201, "manager may invite advisor: " + await response.clone().text());
+    assert.equal((await fixturePool.query<{ role: string }>("SELECT role FROM public.dealer_invitations WHERE tenant_id=$1 AND email=$2", [tenantA, invitationEmail])).rows[0]?.role, "advisor");
+    response = await fetch(base + "/dealer/policies/" + tenantA, { headers: advisorHeaders });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json() as { canEdit: boolean }).canEdit, false);
+    response = await fetch(base + "/dealer/policies/" + tenantA + "/preview", { method: "POST", headers: advisorHeaders, body: JSON.stringify({ overrides: { responseSlaMinutes: 30 } }) });
+    assert.equal(response.status, 403, "advisor cannot preview policy changes");
+    response = await fetch(base + "/dealer/policies/" + tenantA, { method: "PUT", headers: advisorHeaders, body: JSON.stringify({ previewId: randomUUID() }) });
+    assert.equal(response.status, 403, "advisor cannot publish policy changes");
 
     const adminHeaders = { ...headers, cookie: "bdc_os_session=" + adminToken };
+    const managerEmail = `new-manager-${randomUUID()}@local.invalid`;
+    response = await fetch(base + "/admin/dealers/" + tenantA + "/invitations", {
+      method: "POST", headers: adminHeaders, body: JSON.stringify({ email: managerEmail, displayName: "New manager", role: "advisor" }),
+    });
+    assert.equal(response.status, 400, "admin invitation cannot grant advisor role");
+    response = await fetch(base + "/admin/dealers/" + tenantA + "/invitations", {
+      method: "POST", headers: adminHeaders, body: JSON.stringify({ email: managerEmail, displayName: "New manager", role: "manager" }),
+    });
+    assert.equal(response.status, 201, "admin may invite manager: " + await response.clone().text());
+    assert.equal((await fixturePool.query<{ role: string }>("SELECT role FROM public.dealer_invitations WHERE tenant_id=$1 AND email=$2", [tenantA, managerEmail])).rows[0]?.role, "manager");
     response = await fetch(base + "/admin/dealers/" + tenantA + "/policy/preview", {
       method: "POST", headers: adminHeaders, body: JSON.stringify({ overrides: { vehicleDownPayments: { sedan: { min: 1800, target: 2400 } } } }),
     });
@@ -95,7 +130,7 @@ test("dealer users can edit their profile and policy without crossing dealer bou
     assert.equal(response.status, 403);
 
     response = await fetch(base + "/dealer/policies/" + tenantA + "/preview", {
-      method: "POST", headers, body: JSON.stringify({ overrides: { vehicleDownPayments: { sedan: { min: 2500, target: 3000 } } } }),
+      method: "POST", headers, body: JSON.stringify({ overrides: { vehicleDownPayments: { sedan: { min: 2500, target: 3000 } }, responseSlaMinutes: 45 } }),
     });
     assert.equal(response.status, 200);
     const preview = await response.json() as { previewId: string; expectedVersion: number; proposed: { vehicleDownPayments: { sedan: { min: number; target: number } } } };
@@ -112,9 +147,10 @@ test("dealer users can edit their profile and policy without crossing dealer bou
 
     response = await fetch(base + "/dealer/policies/" + tenantA, { headers });
     assert.equal(response.status, 200);
-    const restored = await response.json() as { currentVersion: number; currentOverrides: { vehicleDownPayments: { sedan: { min: number; target: number } } }; history: Array<{ version: number; created_by_name: string }> };
+    const restored = await response.json() as { currentVersion: number; currentOverrides: { vehicleDownPayments: { sedan: { min: number; target: number } }; responseSlaMinutes: number }; history: Array<{ version: number; created_by_name: string }> };
     assert.equal(restored.currentVersion, 2);
     assert.deepEqual(restored.currentOverrides.vehicleDownPayments.sedan, { min: 2500, target: 3000 });
+    assert.equal(restored.currentOverrides.responseSlaMinutes, 45);
     assert.equal(restored.history[0]?.version, 2);
     assert.equal(restored.history[0]?.created_by_name, "Policy self-service user");
     assert.equal(restored.history[1]?.version, 1);
@@ -122,9 +158,10 @@ test("dealer users can edit their profile and policy without crossing dealer bou
     context.diagnostic("Admin policy version 1 was visible to the dealer user and persisted; dealer version 2 followed; correlation=" + correlationId);
   } finally {
     if (server) await new Promise<void>((resolve, reject) => server!.close((error) => error ? reject(error) : resolve()));
-    await fixturePool.query("DELETE FROM public.app_sessions WHERE token_hash = ANY($1::text[])", [[tokenHash, adminTokenHash]]).catch(() => undefined);
+    await fixturePool.query("DELETE FROM public.app_sessions WHERE token_hash = ANY($1::text[])", [[tokenHash, adminTokenHash, advisorTokenHash]]).catch(() => undefined);
     await fixturePool.query("DELETE FROM public.tenants WHERE dealer_id = ANY($1::uuid[])", [[tenantA, tenantB]]).catch(() => undefined);
     await fixturePool.query("DELETE FROM public.app_users WHERE id=$1", [userId]).catch(() => undefined);
+    await fixturePool.query("DELETE FROM public.app_users WHERE id=$1", [advisorId]).catch(() => undefined);
     if (syntheticAdminId) await fixturePool.query("DELETE FROM public.app_users WHERE id=$1", [syntheticAdminId]).catch(() => undefined);
     await apiPool.end();
     await fixturePool.end();

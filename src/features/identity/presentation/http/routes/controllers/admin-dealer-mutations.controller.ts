@@ -1,7 +1,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import express, { type Request, type Response } from "express";
 import type { Pool } from "pg";
-import { appendAudit, auditReference, invitationUrl, requireAdmin, tokenDigest, validEmail, INVITATION_TTL_HOURS, type IdentityRouteOptions, type IdentityUser } from "../route-helpers";
+import { activeSession, appendAudit, auditReference, invitationUrl, requireAdmin, tokenDigest, validEmail, INVITATION_TTL_HOURS, type IdentityRouteOptions, type IdentityUser } from "../route-helpers";
+import { isTenantManager } from "@/features/identity/application/tenant-membership.service";
 
 
 
@@ -135,8 +136,8 @@ export class AdminDealerMutationController {
       const rawToken = randomBytes(32).toString("base64url");
       await client.query(
         `INSERT INTO public.dealer_invitations
-           (tenant_id, email, display_name, token_hash, invited_by, expires_at)
-         VALUES ($1, $2, $3, $4, $5, now() + ($6 * interval '1 hour'))`,
+           (tenant_id, email, display_name, token_hash, invited_by, expires_at, role)
+         VALUES ($1, $2, $3, $4, $5, now() + ($6 * interval '1 hour'), 'manager')`,
         [dealerId, email, ownerName, tokenDigest(rawToken), admin.id, INVITATION_TTL_HOURS],
       );
       await appendAudit(client, { actor: admin, dealerId, dealerName, category: "dealers", action: "dealer.created",
@@ -165,20 +166,41 @@ export class AdminDealerMutationController {
   }
 
   async createAdminDealersByDealerIdInvitations(request: Request, response: Response): Promise<void> {
+    return this.createMemberInvitation(request, response, "admin");
+  }
+
+  async createDealerAdvisorsByDealerIdInvitations(request: Request, response: Response): Promise<void> {
+    return this.createMemberInvitation(request, response, "manager");
+  }
+
+  private async createMemberInvitation(request: Request, response: Response, actorKind: "admin" | "manager"): Promise<void> {
+    const dealerId = typeof request.params.dealerId === "string" ? request.params.dealerId : "";
     const email = typeof request.body?.email === "string" ? request.body.email.trim().toLowerCase() : "";
     const displayName = typeof request.body?.displayName === "string" ? request.body.displayName.trim() : "";
+    const role = actorKind === "admin" ? "manager" : "advisor";
+    if (request.body?.role !== undefined && request.body.role !== role) {
+      response.status(400).json({ error: "El rol del miembro no es válido." });
+      return;
+    }
     if (!validEmail(email) || !displayName || displayName.length > 160) {
       response.status(400).json({ error: "Ingresa el nombre del usuario y un correo válido." });
       return;
     }
-    let admin: IdentityUser | undefined;
+    let actor: IdentityUser | undefined;
     try {
-      admin = await requireAdmin(this.pool, request, response);
+      if (actorKind === "admin") actor = await requireAdmin(this.pool, request, response);
+      else {
+        actor = await activeSession(this.pool, request);
+        if (!actor) { response.status(401).json({ error: "Inicia sesión para continuar." }); return; }
+        if (actor.account_type !== "user" || !await isTenantManager(this.pool, actor.id, dealerId)) {
+          response.status(403).json({ error: "Solo el usuario gestor puede invitar asesores de este dealer." }); return;
+        }
+      }
     } catch {
       response.status(500).json({ error: "No pudimos verificar la sesión." });
       return;
     }
-    if (!admin) return;
+    if (!actor) return;
     if (!this.publicAppUrl) {
       response.status(503).json({ error: "Configura BDC_APP_URL antes de emitir invitaciones." });
       return;
@@ -221,12 +243,12 @@ export class AdminDealerMutationController {
       const rawToken = randomBytes(32).toString("base64url");
       await client.query(
         `INSERT INTO public.dealer_invitations
-           (tenant_id, email, display_name, token_hash, invited_by, expires_at)
-         VALUES ($1, $2, $3, $4, $5, now() + ($6 * interval '1 hour'))`,
-        [tenant.rows[0].id, email, displayName, tokenDigest(rawToken), admin.id, INVITATION_TTL_HOURS],
+           (tenant_id, email, display_name, token_hash, invited_by, expires_at, role)
+         VALUES ($1, $2, $3, $4, $5, now() + ($6 * interval '1 hour'), $7)`,
+        [tenant.rows[0].id, email, displayName, tokenDigest(rawToken), actor.id, INVITATION_TTL_HOURS, role],
       );
-      await appendAudit(client, { actor: admin, dealerId: tenant.rows[0].id, dealerName,
-        category: "invitations", action: "invitation.created", summary: `Invitación emitida para ${email}.`, referenceId: auditReference(request) });
+      await appendAudit(client, { actor, dealerId: tenant.rows[0].id, dealerName,
+        category: "invitations", action: "invitation.created", summary: `Invitación emitida para ${email} con rol ${role}.`, referenceId: auditReference(request) });
       await client.query("COMMIT");
       const url = invitationUrl(this.publicAppUrl, rawToken);
       let delivery: "sent" | "manual" | "failed" = "manual";

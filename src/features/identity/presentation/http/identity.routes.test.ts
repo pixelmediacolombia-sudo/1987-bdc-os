@@ -119,12 +119,13 @@ test("admin creates an inert dealer and one-time invitation; invitee chooses a h
       }
       if (sql.includes("INSERT INTO public.dealer_invitations")) {
         invitationDigest = String(values[3]);
+        assert.match(sql, /role/);
         return { rows: [] };
       }
       if (sql.includes("SELECT i.id::text")) {
         assert.equal(values[0], invitationDigest);
         return { rows: invitationAccepted ? [] : [{
-          id: "invite-1", tenant_id: createdDealerId, email: "owner@example.com", display_name: "Dealer Owner", dealer_name: "Sample Dealer",
+          id: "invite-1", tenant_id: createdDealerId, email: "owner@example.com", display_name: "Dealer Owner", dealer_name: "Sample Dealer", role: "manager",
         }] };
       }
       if (sql.includes("SELECT dealer_name FROM public.tenants")) return { rows: [{ dealer_name: "Sample Dealer" }] };
@@ -134,7 +135,7 @@ test("admin creates an inert dealer and one-time invitation; invitee chooses a h
         return { rows: [{ id: "owner-id" }] };
       }
       if (sql.includes("INSERT INTO public.user_tenant_memberships")) {
-        assert.deepEqual(values, ["owner-id", createdDealerId]);
+        assert.deepEqual(values, ["owner-id", createdDealerId, "manager"]);
         return { rows: [] };
       }
       if (sql.includes("UPDATE public.dealer_invitations SET accepted_at")) {

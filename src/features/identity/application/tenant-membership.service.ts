@@ -19,3 +19,33 @@ export async function isTenantMember(pool: Pool, userId: string, tenantId: strin
     )).rowCount === 1,
   );
 }
+
+export async function isTenantManager(pool: Pool, userId: string, tenantId: string): Promise<boolean> {
+  if (!await isTenantMember(pool, userId, tenantId)) return false;
+  return withUser(pool, userId, async (client) =>
+    (await client.query(
+      "SELECT 1 FROM public.user_tenant_memberships WHERE user_id=$1 AND tenant_id=$2::uuid AND role='manager'",
+      [userId, tenantId],
+    )).rowCount === 1,
+  );
+}
+
+export async function isTenantAdvisor(pool: Pool, userId: string, tenantId: string): Promise<boolean> {
+  if (!await isTenantMember(pool, userId, tenantId)) return false;
+  return withUser(pool, userId, async (client) =>
+    (await client.query(
+      "SELECT 1 FROM public.user_tenant_memberships WHERE user_id=$1 AND tenant_id=$2::uuid AND role='advisor'",
+      [userId, tenantId],
+    )).rowCount === 1,
+  );
+}
+
+export async function dealerRoleForSession(pool: Pool, userId: string): Promise<"manager" | "advisor"> {
+  return withUser(pool, userId, async (client) => {
+    const result = await client.query<{ role: string }>(
+      "SELECT role FROM public.user_tenant_memberships WHERE user_id=$1::uuid ORDER BY (role='manager') DESC LIMIT 1",
+      [userId],
+    );
+    return result.rows[0]?.role === "manager" ? "manager" : "advisor";
+  });
+}

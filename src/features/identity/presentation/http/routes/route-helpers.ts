@@ -47,7 +47,7 @@ const FAILED_ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
 export const failedAttempts = new Map<string, { count: number; resetAt: number }>();
 
 export type IdentityUser = { id: string; email: string; display_name: string; account_type: "admin" | "user" };
-export type Invitation = { id: string; tenant_id: string; email: string; display_name: string; dealer_name: string };
+export type Invitation = { id: string; tenant_id: string; email: string; display_name: string; dealer_name: string; role: "manager" | "advisor" };
 export type AdminDealerDirectoryEntry = { id: string; name: string | null; status: string; user_count: number; pending_invitation_count: number };
 
 export async function loadAdminDealerDirectory(pool: Pool): Promise<AdminDealerDirectoryEntry[]> {

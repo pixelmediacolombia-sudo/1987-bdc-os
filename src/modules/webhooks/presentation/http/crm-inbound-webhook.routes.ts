@@ -1,8 +1,9 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import express, { type Request, type Response } from "express";
 import type { Pool } from "pg";
-import { duplicateContact, isMember, lockContactIdentity, withTenant, dealerUser } from "@/features/contacts/presentation/http/contacts.route-helpers";
+import { duplicateContact, lockContactIdentity, withTenant, dealerUser } from "@/features/contacts/presentation/http/contacts.route-helpers";
 import { crmInboundRequestHash, parseCrmInboundContactPayload } from "@/modules/webhooks/domain/crm-inbound-webhook";
+import { isTenantManager } from "@/features/identity/application/tenant-membership.service";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -20,7 +21,7 @@ export function createCrmInboundWebhookSettingsRouter(pool: Pool, enabled: boole
       if (!user) return;
       const dealerId = typeof request.query.dealerId === "string" ? request.query.dealerId : "";
       if (!UUID.test(dealerId)) { response.status(400).json({ error: "Selecciona un dealer válido." }); return; }
-      if (!await isMember(pool, user.id, dealerId)) { response.status(403).json({ error: "No tienes acceso a este dealer." }); return; }
+      if (!await isTenantManager(pool, user.id, dealerId)) { response.status(403).json({ error: "Solo el usuario gestor puede configurar esta automatización." }); return; }
       const settings = await withTenant(pool, dealerId, async (client) => (await client.query<{ enabled: boolean; token_hash: string; updated_at: Date | string }>(
         "SELECT enabled,token_hash,updated_at FROM public.crm_inbound_webhook_settings WHERE tenant_id=$1::uuid", [dealerId],
       )).rows[0]);
@@ -40,7 +41,7 @@ export function createCrmInboundWebhookSettingsRouter(pool: Pool, enabled: boole
       if (!user) return;
       const dealerId = typeof request.body?.dealerId === "string" ? request.body.dealerId : "";
       if (!UUID.test(dealerId)) { response.status(400).json({ error: "Selecciona un dealer válido." }); return; }
-      if (!await isMember(pool, user.id, dealerId)) { response.status(403).json({ error: "No tienes acceso a este dealer." }); return; }
+      if (!await isTenantManager(pool, user.id, dealerId)) { response.status(403).json({ error: "Solo el usuario gestor puede configurar esta automatización." }); return; }
       if (typeof request.body?.enabled !== "boolean") { response.status(400).json({ error: "Selecciona si el webhook de entrada queda activo." }); return; }
       const token = typeof request.body?.token === "string" ? request.body.token : "";
       if (token && Buffer.byteLength(token, "utf8") < 32) { response.status(400).json({ error: "El token de entrada debe tener al menos 32 bytes." }); return; }

@@ -10,6 +10,7 @@ export type ConversationAgentDraftInput = {
   dealerName: string;
   sofiaPolicy: SofiaPolicy;
   sofiaLeadLevel?: SofiaLeadLevel;
+  preferredLanguage?: string;
   transcript: Array<{ direction: string; senderType: string; content: string; createdAt: string }>;
   activeFacts: Record<string, string>;
   objectives: Array<{ objectiveType: string; asked: boolean; answered: boolean; skipped: boolean }>;
@@ -127,6 +128,9 @@ export class ConversationAgentsController {
         const transcript = (await client.query<{ direction: string; senderType: string; content: string; createdAt: Date | string }>(
           `SELECT direction,sender_type AS "senderType",left(content,2000) AS content,created_at AS "createdAt" FROM public.messages WHERE tenant_id=$1::uuid AND conversation_id=$2::uuid ORDER BY created_at DESC,id DESC LIMIT 12`, [dealerId, conversationId],
         )).rows.reverse();
+        const preferredLanguage = (await client.query<{ preferredLanguage: string | null }>(
+          `SELECT preferred_language AS "preferredLanguage" FROM public.contacts WHERE tenant_id=$1::uuid AND id=$2::uuid`, [dealerId, conversation.contactId],
+        )).rows[0]?.preferredLanguage ?? undefined;
         const facts = (await client.query<{ key: string; value: string }>(
           `SELECT DISTINCT ON (key) key,value FROM public.facts WHERE tenant_id=$1::uuid AND contact_id=$2::uuid AND active=true ORDER BY key,observed_at DESC`, [dealerId, conversation.contactId],
         )).rows;
@@ -144,6 +148,7 @@ export class ConversationAgentsController {
             knowledgeBase: agent.knowledgeBase,
             dealerName: tenant.dealerName ?? "",
             sofiaLeadLevel: sofiaState?.leadLevel,
+            preferredLanguage,
             transcript: transcript.map((message) => ({ ...message, createdAt: new Date(message.createdAt).toISOString() })),
             activeFacts: Object.fromEntries(facts.map((fact) => [fact.key, fact.value])),
             objectives,

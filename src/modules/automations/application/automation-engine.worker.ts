@@ -172,6 +172,8 @@ export class AutomationEngineWorker {
                   ? await executeAppointmentStatusNode(client, run.tenant_id, run.id, event, definition, node)
                 : node.type === "conversation.assign"
                 ? await executeConversationAssignmentNode(client, run.tenant_id, run.id, event, definition, node)
+                : node.type === "conversation.assign_round_robin"
+                ? await executeRoundRobinAssignmentNode(client, run.tenant_id, run.workflow_id, run.id, event, definition, node)
                 : node.type === "conversation.update_read_status"
                   ? await executeConversationReadStatusNode(client, run.tenant_id, run.id, event, definition, node)
                 : node.type === "task.create"
@@ -185,7 +187,7 @@ export class AutomationEngineWorker {
               : node.type === "conversation.classify_intent"
                 ? (() => { throw new Error("La clasificación IA debe ejecutarse fuera de la transacción de persistencia."); })()
               : executeControlNode(event, definition, node);
-        const stepInput = { eventId: event.eventId, eventType: event.type, nodeId: node.id, ...(node.type === "opportunity.update_stage" ? { stage: node.config.stage } : {}), ...(node.type === "appointment.update_status" ? { status: node.config.status } : {}), ...(node.type === "contact.manage_tag" ? node.config : {}), ...(node.type === "contact.update_field" ? { field: node.config.field } : {}), ...(node.type === "conversation.assign" || node.type === "opportunity.assign" ? { assignedUserId: node.config.assignedUserId } : {}), ...(node.type === "conversation.update_read_status" ? { isRead: node.config.isRead } : {}), ...(node.type === "task.create" ? { title: node.config.title, assignedUserId: node.config.assignedUserId, dueInHours: node.config.dueInHours } : {}), ...(node.type === "notification.create" ? { recipientUserId: node.config.recipientUserId, titleLength: node.config.title.length, bodyLength: node.config.body.length } : {}), ...(node.type === "message.send" ? { channel: event.type === "message.received" ? event.payload.channel : "unknown", bodyLength: node.config.body.length, delivery: "meta" } : {}) };
+        const stepInput = { eventId: event.eventId, eventType: event.type, nodeId: node.id, ...(node.type === "opportunity.update_stage" ? { stage: node.config.stage } : {}), ...(node.type === "appointment.update_status" ? { status: node.config.status } : {}), ...(node.type === "contact.manage_tag" ? node.config : {}), ...(node.type === "contact.update_field" ? { field: node.config.field } : {}), ...(node.type === "conversation.assign" || node.type === "opportunity.assign" ? { assignedUserId: node.config.assignedUserId } : {}), ...(node.type === "conversation.assign_round_robin" ? { advisorIds: node.config.advisorIds } : {}), ...(node.type === "conversation.update_read_status" ? { isRead: node.config.isRead } : {}), ...(node.type === "task.create" ? { title: node.config.title, assignedUserId: node.config.assignedUserId, dueInHours: node.config.dueInHours } : {}), ...(node.type === "notification.create" ? { recipientUserId: node.config.recipientUserId, titleLength: node.config.title.length, bodyLength: node.config.body.length } : {}), ...(node.type === "message.send" ? { channel: event.type === "message.received" ? event.payload.channel : "unknown", bodyLength: node.config.body.length, delivery: "meta" } : {}) };
         await client.query(
           `INSERT INTO public.automation_run_steps (tenant_id,run_id,node_id,node_type,status,attempts,input_snapshot,output_snapshot,started_at,finished_at)
            VALUES ($1::uuid,$2::uuid,$3::uuid,$4,'succeeded',1,$5::jsonb,$6::jsonb,now(),now())
@@ -329,7 +331,7 @@ function workflowDefinition(value: unknown): AutomationWorkflowDefinition {
   return value as AutomationWorkflowDefinition;
 }
 
-function executeControlNode(event: AutomationEvent, definition: AutomationWorkflowDefinition, node: Exclude<AutomationWorkflowNode, { type: "conversation.evaluate_messages" | "conversation.classify_intent" | "opportunity.update_stage" | "opportunity.assign" | "appointment.update_status" | "contact.manage_tag" | "contact.update_field" | "conversation.assign" | "conversation.update_read_status" | "task.create" | "notification.create" | "message.send" }>): { nextNodeId?: string; finished: boolean; waitSeconds?: number; output: Record<string, unknown> } {
+function executeControlNode(event: AutomationEvent, definition: AutomationWorkflowDefinition, node: Exclude<AutomationWorkflowNode, { type: "conversation.evaluate_messages" | "conversation.classify_intent" | "opportunity.update_stage" | "opportunity.assign" | "appointment.update_status" | "contact.manage_tag" | "contact.update_field" | "conversation.assign" | "conversation.assign_round_robin" | "conversation.update_read_status" | "task.create" | "notification.create" | "message.send" }>): { nextNodeId?: string; finished: boolean; waitSeconds?: number; output: Record<string, unknown> } {
   if (node.type === "trigger.event") {
     if (node.config.eventType !== event.type) throw new Error("El trigger no coincide con el evento de entrada.");
     return { nextNodeId: findAutomationNextNode(definition, node.id, "next"), finished: false, output: { acceptedEventId: event.eventId } };
@@ -548,6 +550,62 @@ async function executeAppointmentStatusNode(
     finished: false,
     output: { appointmentId: event.entity.id, previousStatus: current.status, status: node.config.status, changed },
   };
+}
+
+async function executeRoundRobinAssignmentNode(
+  client: PoolClient, tenantId: string, workflowId: string, runId: string, event: AutomationEvent,
+  definition: AutomationWorkflowDefinition,
+  node: Extract<AutomationWorkflowNode, { type: "conversation.assign_round_robin" }>,
+): Promise<{ nextNodeId?: string; finished: false; waitSeconds?: undefined; output: Record<string, unknown> }> {
+  if (event.type !== "message.received" || event.entity.type !== "message") throw new Error("La ronda requiere un mensaje entrante.");
+  const state = await client.query<{ round_robin_state: Record<string, number> }>(
+    "SELECT round_robin_state FROM public.automation_workflows WHERE tenant_id=$1::uuid AND id=$2::uuid FOR UPDATE",
+    [tenantId, workflowId],
+  );
+  if (!state.rows[0]) throw new Error("No encontramos el workflow de asignación.");
+  const message = await client.query<{ conversation_id: string }>(
+    "SELECT conversation_id::text FROM public.messages WHERE tenant_id=$1::uuid AND id=$2::uuid AND conversation_id=$3::uuid AND direction='inbound' AND status='received'",
+    [tenantId, event.entity.id, event.payload.conversationId],
+  );
+  if (!message.rows[0]) throw new Error("El mensaje entrante ya no está disponible en este dealer.");
+  const conversation = await client.query<{ assigned_user_id: string | null }>(
+    "SELECT assigned_user_id::text FROM public.conversations WHERE tenant_id=$1::uuid AND id=$2::uuid FOR UPDATE",
+    [tenantId, event.payload.conversationId],
+  );
+  if (!conversation.rows[0]) throw new Error("No encontramos la conversación del mensaje.");
+  const currentIndex = state.rows[0].round_robin_state?.[node.id] ?? 0;
+  const startIndex = Number.isSafeInteger(currentIndex) && currentIndex >= 0 ? currentIndex % node.config.advisorIds.length : 0;
+  const members = await client.query<{ user_id: string }>(
+    `SELECT m.user_id::text FROM public.user_tenant_memberships m JOIN public.app_users u ON u.id=m.user_id
+     WHERE m.tenant_id=$1::uuid AND m.user_id=ANY($2::uuid[]) AND m.role='advisor' AND u.account_type='user' AND u.status='active'`,
+    [tenantId, node.config.advisorIds],
+  );
+  const activeIds = new Set(members.rows.map((member) => member.user_id));
+  const index = Array.from({ length: node.config.advisorIds.length }, (_, offset) => (startIndex + offset) % node.config.advisorIds.length)
+    .find((candidate) => activeIds.has(node.config.advisorIds[candidate]!));
+  if (index === undefined) throw new Error("La ronda no tiene asesores activos en este dealer.");
+  const assignedUserId = node.config.advisorIds[index]!;
+  const changed = conversation.rows[0].assigned_user_id !== assignedUserId;
+  if (changed) {
+    await client.query("SELECT set_config('app.automation_origin','system',true)");
+    await client.query(
+      "UPDATE public.conversations SET assigned_user_id=$3::uuid WHERE tenant_id=$1::uuid AND id=$2::uuid AND assigned_user_id IS DISTINCT FROM $3::uuid",
+      [tenantId, event.payload.conversationId, assignedUserId],
+    );
+    const dealer = await client.query<{ dealer_name: string }>("SELECT dealer_name FROM public.tenants WHERE dealer_id=$1::uuid", [tenantId]);
+    await client.query(
+      `INSERT INTO public.admin_audit_events
+       (actor_user_id,actor_email,actor_name,target_tenant_id,dealer_name,category,action,outcome,summary,reference_id,entity_id)
+       VALUES (NULL,'automation@system.local','Automatización HGS CRM',$1::uuid,$2,'contacts','conversation.assigned_by_automation','success',$3,$4,$5)`,
+      [tenantId, dealer.rows[0]?.dealer_name ?? null, "La automatización asignó la conversación en ronda.", `automation:${runId}:${node.id}`, event.payload.conversationId],
+    );
+  }
+  await client.query(
+    "UPDATE public.automation_workflows SET round_robin_state=jsonb_set(round_robin_state,ARRAY[$3::text],to_jsonb($4::int),true) WHERE tenant_id=$1::uuid AND id=$2::uuid",
+    [tenantId, workflowId, node.id, (index + 1) % node.config.advisorIds.length],
+  );
+  return { nextNodeId: findAutomationNextNode(definition, node.id, "next"), finished: false,
+    output: { conversationId: event.payload.conversationId, assignedUserId, index, changed } };
 }
 
 async function executeConversationAssignmentNode(

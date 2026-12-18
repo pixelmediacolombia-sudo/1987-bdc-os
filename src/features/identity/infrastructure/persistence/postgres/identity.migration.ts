@@ -29,6 +29,9 @@ CREATE TABLE IF NOT EXISTS public.user_tenant_memberships (
 CREATE INDEX IF NOT EXISTS user_tenant_memberships_tenant_idx
   ON public.user_tenant_memberships (tenant_id, user_id);
 
+ALTER TABLE public.user_tenant_memberships
+  ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'advisor' CHECK (role IN ('manager', 'advisor'));
+
 CREATE TABLE IF NOT EXISTS public.app_sessions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID NOT NULL REFERENCES public.app_users(id) ON DELETE CASCADE,
@@ -90,6 +93,9 @@ CREATE TABLE IF NOT EXISTS public.dealer_invitations (
   accepted_at TIMESTAMPTZ,
   revoked_at TIMESTAMPTZ
 );
+
+ALTER TABLE public.dealer_invitations
+  ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'advisor' CHECK (role IN ('manager', 'advisor'));
 
 CREATE INDEX IF NOT EXISTS dealer_invitations_pending_email_idx
   ON public.dealer_invitations (lower(email), tenant_id, expires_at DESC)

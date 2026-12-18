@@ -1,7 +1,7 @@
 import { AUTOMATION_EVENT_TYPES, type AutomationEventType } from "./automation-event";
 
 export const AUTOMATION_WORKFLOW_SCHEMA_VERSION = 1 as const;
-export const AUTOMATION_WORKFLOW_NODE_TYPES = ["trigger.event", "condition.if", "condition.switch", "conversation.evaluate_messages", "conversation.classify_intent", "flow.wait", "opportunity.update_stage", "opportunity.assign", "appointment.update_status", "contact.manage_tag", "contact.update_field", "task.create", "conversation.assign", "conversation.update_read_status", "notification.create", "message.send", "flow.end"] as const;
+export const AUTOMATION_WORKFLOW_NODE_TYPES = ["trigger.event", "condition.if", "condition.switch", "conversation.evaluate_messages", "conversation.classify_intent", "flow.wait", "opportunity.update_stage", "opportunity.assign", "appointment.update_status", "contact.manage_tag", "contact.update_field", "task.create", "conversation.assign", "conversation.assign_round_robin", "conversation.update_read_status", "notification.create", "message.send", "flow.end"] as const;
 export type AutomationWorkflowNodeType = (typeof AUTOMATION_WORKFLOW_NODE_TYPES)[number];
 export type AutomationWorkflowConditionField =
   | "event.type"
@@ -32,6 +32,7 @@ export type AutomationWorkflowNode =
   | { id: string; type: "contact.update_field"; position: { x: number; y: number }; config: { field: "displayName" | "preferredLanguage"; value: string } }
   | { id: string; type: "task.create"; position: { x: number; y: number }; config: { title: string; description?: string; assignedUserId: string | null; dueInHours: number } }
   | { id: string; type: "conversation.assign"; position: { x: number; y: number }; config: { assignedUserId: string | null } }
+  | { id: string; type: "conversation.assign_round_robin"; position: { x: number; y: number }; config: { advisorIds: string[] } }
   | { id: string; type: "conversation.update_read_status"; position: { x: number; y: number }; config: { isRead: boolean } }
   | { id: string; type: "notification.create"; position: { x: number; y: number }; config: { recipientUserId: string; title: string; body: string } }
   | { id: string; type: "message.send"; position: { x: number; y: number }; config: { body: string } }
@@ -184,6 +185,10 @@ export function validateAutomationWorkflowDefinition(value: unknown): Automation
       for (const node of conversationActions) issues.push({ code: "invalid_node", message: "La acción requiere un trigger de conversación.", nodeId: node.id });
     }
   }
+  const roundRobinActions = [...byId.values()].filter((node) => node.type === "conversation.assign_round_robin");
+  if (roundRobinActions.length && triggers[0]?.config.eventType !== "message.received") {
+    for (const node of roundRobinActions) issues.push({ code: "invalid_node", message: "La asignación circular requiere un mensaje entrante.", nodeId: node.id });
+  }
   const messageEvaluations = [...byId.values()].filter((node) => node.type === "conversation.evaluate_messages");
   if (messageEvaluations.length && (!triggers[0] || !["message.received", "message.sent", "conversation.assigned", "conversation.status_changed"].includes(triggers[0].config.eventType))) {
     for (const node of messageEvaluations) issues.push({ code: "invalid_node", message: "La evaluación de mensajes requiere un trigger de mensaje o conversación.", nodeId: node.id });
@@ -329,6 +334,12 @@ function isNodeConfigValid(value: Record<string, unknown>): boolean {
   if (value.type === "conversation.assign") {
     return exactKeys(value, ["id", "type", "position", "config"]) && exactKeys(value.config, ["assignedUserId"])
       && (value.config.assignedUserId === null || (typeof value.config.assignedUserId === "string" && UUID.test(value.config.assignedUserId)));
+  }
+  if (value.type === "conversation.assign_round_robin") {
+    const ids = value.config?.advisorIds;
+    return exactKeys(value, ["id", "type", "position", "config"]) && exactKeys(value.config, ["advisorIds"])
+      && Array.isArray(ids) && ids.length >= 1 && ids.length <= 20
+      && ids.every((id) => typeof id === "string" && UUID.test(id)) && new Set(ids).size === ids.length;
   }
   if (value.type === "notification.create") {
     return exactKeys(value, ["id", "type", "position", "config"]) && exactKeys(value.config, ["recipientUserId", "title", "body"])

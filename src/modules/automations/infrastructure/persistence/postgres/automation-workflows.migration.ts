@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS public.automation_workflows (
   draft_revision INTEGER NOT NULL DEFAULT 1 CHECK (draft_revision > 0),
   published_definition JSONB CHECK (published_definition IS NULL OR jsonb_typeof(published_definition) = 'object'),
   published_revision INTEGER CHECK (published_revision IS NULL OR published_revision > 0),
+  round_robin_state JSONB NOT NULL DEFAULT '{}'::jsonb,
   created_by_user_id UUID REFERENCES public.app_users(id) ON DELETE SET NULL,
   updated_by_user_id UUID REFERENCES public.app_users(id) ON DELETE SET NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -26,6 +27,7 @@ CREATE TABLE IF NOT EXISTS public.automation_workflows (
   CHECK ((published_definition IS NULL) = (published_revision IS NULL))
 );
 ALTER TABLE public.automation_workflows ADD COLUMN IF NOT EXISTS folder_id UUID;
+ALTER TABLE public.automation_workflows ADD COLUMN IF NOT EXISTS round_robin_state JSONB NOT NULL DEFAULT '{}'::jsonb;
 DO $$ BEGIN
   ALTER TABLE public.automation_workflows
     ADD CONSTRAINT automation_workflows_tenant_folder_fk

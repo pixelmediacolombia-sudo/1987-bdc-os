@@ -187,7 +187,7 @@ test("local Docker Admin directory and tenant data respect forced RLS", {
           [messageId, tenantId, conversationId],
         );
         await client.query(
-          "INSERT INTO public.user_tenant_memberships (user_id, tenant_id) VALUES ($1, $2)",
+          "INSERT INTO public.user_tenant_memberships (user_id, tenant_id, role) VALUES ($1, $2, 'manager')",
           [memberId, tenantId],
         );
         await client.query(

@@ -13,5 +13,6 @@ export function createAdminDealerMutationRoutes(pool: Pool, options: IdentityRou
   router.post("/admin/dealers", controller.createAdminDealers.bind(controller));
 
   router.post("/admin/dealers/:dealerId/invitations", controller.createAdminDealersByDealerIdInvitations.bind(controller));
+  router.post("/dealer/:dealerId/advisors/invitations", controller.createDealerAdvisorsByDealerIdInvitations.bind(controller));
   return router;
 }

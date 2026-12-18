@@ -1,6 +1,7 @@
 import express, { type Request, type Response } from "express";
 import type { Pool } from "pg";
 import { UUID, type ContactRow, type ContactInput, type ContactActivity, dealerUser, withTenant, isMember, optionalText, parseContactInput, hasReachableAddress, duplicateContact, lockContactIdentity, auditContact, loadContactSummary, CONTACT_COLUMNS, validEmail } from "../contacts.route-helpers";
+import { isTenantAdvisor } from "@/features/identity/application/tenant-membership.service";
 
 
 
@@ -15,6 +16,7 @@ export class ContactDetailController {
       const contactId = typeof request.params.contactId === "string" ? request.params.contactId : "";
       if (!UUID.test(dealerId) || !UUID.test(contactId)) { response.status(400).json({ error: "El dealer o contacto no es válido." }); return; }
       if (!await isMember(this.pool, user.id, dealerId)) { response.status(403).json({ error: "No tienes acceso a este dealer." }); return; }
+      const advisorId = await isTenantAdvisor(this.pool, user.id, dealerId) ? user.id : null;
       const parsed = parseContactInput(request.body);
       if (!parsed.value || parsed.error) { response.status(400).json({ error: parsed.error ?? "Revisa los datos del contacto." }); return; }
       const input = parsed.value;
@@ -22,6 +24,7 @@ export class ContactDetailController {
       if (!fields.length) { response.status(400).json({ error: "No hay cambios para guardar." }); return; }
       const update = await withTenant(this.pool, dealerId, async (client) => {
         await client.query("SELECT set_config('app.user_id', $1, true)", [user.id]);
+        if (advisorId && !(await client.query("SELECT 1 FROM public.conversations WHERE tenant_id=$1::uuid AND contact_id=$2::uuid AND assigned_user_id=$3::uuid LIMIT 1", [dealerId, contactId, advisorId])).rowCount) return { missing: true as const };
         const currentResult = await client.query<ContactRow>(
           `SELECT ${CONTACT_COLUMNS} FROM public.contacts AS c WHERE c.id = $1::uuid AND c.tenant_id = $2::uuid FOR UPDATE`, [contactId, dealerId],
         );
@@ -66,7 +69,9 @@ export class ContactDetailController {
       const contactId = typeof request.params.contactId === "string" ? request.params.contactId : "";
       if (!UUID.test(dealerId) || !UUID.test(contactId)) { response.status(400).json({ error: "El dealer o contacto no es válido." }); return; }
       if (!await isMember(this.pool, user.id, dealerId)) { response.status(403).json({ error: "No tienes acceso a este dealer." }); return; }
+      const advisorId = await isTenantAdvisor(this.pool, user.id, dealerId) ? user.id : null;
       const contact = await withTenant(this.pool, dealerId, async (client) => {
+        if (advisorId && !(await client.query("SELECT 1 FROM public.conversations WHERE tenant_id=$1::uuid AND contact_id=$2::uuid AND assigned_user_id=$3::uuid LIMIT 1", [dealerId, contactId, advisorId])).rowCount) return undefined;
         const result = await client.query(
           `SELECT ${CONTACT_COLUMNS} FROM public.contacts AS c WHERE c.id = $1::uuid AND c.tenant_id = $2::uuid`, [contactId, dealerId],
         );
@@ -74,13 +79,13 @@ export class ContactDetailController {
         const activity = await client.query(
           `SELECT cv.id::text AS "conversationId", cv.channel, cv.owner, cv.state, cv.last_activity AS "lastActivity",
              m.id::text AS "messageId", m.direction, m.sender_type AS "senderType", m.sender_user_id::text AS "senderUserId", sender.display_name AS "senderName", m.content, m.status, m.created_at AS "createdAt"
-           FROM (SELECT * FROM public.conversations WHERE tenant_id = $1::uuid AND contact_id = $2::uuid ORDER BY last_activity DESC LIMIT 20) AS cv
+           FROM (SELECT * FROM public.conversations WHERE tenant_id = $1::uuid AND contact_id = $2::uuid AND ($3::uuid IS NULL OR assigned_user_id=$3::uuid) ORDER BY last_activity DESC LIMIT 20) AS cv
            LEFT JOIN LATERAL (SELECT id, direction, sender_type, sender_user_id, content, status, created_at FROM public.messages
              WHERE tenant_id = $1::uuid AND conversation_id = cv.id ORDER BY created_at DESC LIMIT 10) AS m ON true
            LEFT JOIN public.app_users AS sender ON sender.id = m.sender_user_id
-           ORDER BY cv.last_activity DESC, m.created_at ASC`, [dealerId, contactId],
+           ORDER BY cv.last_activity DESC, m.created_at ASC`, [dealerId, contactId, advisorId],
         );
-        const contactActivities = await client.query<ContactActivity>(
+        const contactActivities = advisorId ? { rows: [] as ContactActivity[] } : await client.query<ContactActivity>(
           `SELECT id::text AS id, action, actor_name AS "actorName", summary, created_at AS "createdAt"
              FROM public.admin_audit_events
             WHERE target_tenant_id = $1::uuid AND category = 'contacts'

@@ -39,8 +39,8 @@ export class MetaCapiProvider {
         body,
         { headers: { Accept: "application/json", "Content-Type": "application/json" } },
       );
-      if (response.data.events_received !== undefined && response.data.events_received < 1) {
-        throw new QualificationDeliveryError("Meta CAPI accepted the request but received no events", 502);
+      if (response.data?.events_received !== input.payload.data.length) {
+        throw new QualificationDeliveryError("Meta CAPI did not confirm every submitted event", 502);
       }
       return { ...(response.data.fbtrace_id ? { fbtraceId: response.data.fbtrace_id } : {}) };
     } catch (error) {

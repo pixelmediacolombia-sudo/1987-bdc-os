@@ -23,6 +23,10 @@ test("dealer overrides reject protected groups, invalid ranges, and incomplete e
   assert.throws(() => normalizeDealerPolicyOverrides({ sofia: { formalAddress: false } }), DealerPolicyValidationError);
   assert.throws(() => applyDealerPolicyOverrides(baseline, { downPayment: { min: 40000 } }), DealerPolicyValidationError);
   assert.throws(() => applyDealerPolicyOverrides(baseline, { quietHours: { enabled: true } }), DealerPolicyValidationError);
+  for (const value of [0, -1, 1441, 1.5, "30", null]) {
+    assert.throws(() => normalizeDealerPolicyOverrides({ responseSlaMinutes: value }), DealerPolicyValidationError);
+  }
+  assert.equal(normalizeDealerPolicyOverrides({ responseSlaMinutes: 30 }).responseSlaMinutes, 30);
 });
 
 test("dealer quiet hours support overnight schedules", () => {

@@ -39,7 +39,7 @@ export class InvitationController {
       const invitationHash = tokenDigest(token);
       await client.query("SELECT set_config('app.invitation_token_hash', $1, true)", [invitationHash]);
       const invitation = await client.query<Omit<Invitation, "dealer_name">>(
-        `SELECT i.id::text, i.tenant_id::text, i.email, i.display_name
+        `SELECT i.id::text, i.tenant_id::text, i.email, i.display_name, i.role
            FROM public.dealer_invitations AS i
           WHERE i.token_hash = $1 AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > now()
           FOR UPDATE OF i`,
@@ -83,13 +83,14 @@ export class InvitationController {
         if (!userId) throw new Error("User insert did not return an id");
       }
       await client.query(
-        "INSERT INTO public.user_tenant_memberships (user_id, tenant_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-        [userId, invite.tenant_id],
+        `INSERT INTO public.user_tenant_memberships (user_id, tenant_id, role) VALUES ($1, $2, $3)
+         ON CONFLICT (user_id, tenant_id) DO UPDATE SET role=EXCLUDED.role`,
+        [userId, invite.tenant_id, invite.role],
       );
       await client.query("UPDATE public.dealer_invitations SET accepted_at = now() WHERE id = $1", [invite.id]);
       await appendAudit(client, { actor: { id: userId, email: invite.email, display_name: invite.display_name, account_type: "user" },
         dealerId: invite.tenant_id, dealerName: invite.dealer_name, category: "invitations", action: "invitation.accepted",
-        summary: `Invitación aceptada por ${invite.email}; se activó su acceso al dealer.`, referenceId: auditReference(request) });
+        summary: `Invitación aceptada por ${invite.email}; acceso al dealer con rol ${invite.role}.`, referenceId: auditReference(request) });
       await client.query("COMMIT");
       response.status(200).json({ activated: true, existingAccount, dealerName: invite.dealer_name });
     } catch {

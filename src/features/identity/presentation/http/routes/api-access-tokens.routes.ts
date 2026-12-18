@@ -1,10 +1,12 @@
 import express from "express";
 import type { Pool } from "pg";
 import { ApiAccessTokensController } from "./controllers/api-access-tokens.controller";
+import { managerOnly } from "./manager-only";
 export { DELEGABLE_API_SCOPES } from "./controllers/api-access-tokens.controller";
 
 export function createApiAccessTokenManagementRouter(pool: Pool): express.Router {
  const router=express.Router();
+ router.use("/api-tokens", managerOnly(pool));
  const controller=new ApiAccessTokensController(pool);
   router.get("/api-tokens",controller.listApiTokens.bind(controller));
   router.post("/api-tokens",controller.createApiToken.bind(controller));

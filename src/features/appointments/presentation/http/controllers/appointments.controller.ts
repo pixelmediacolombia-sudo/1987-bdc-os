@@ -1,7 +1,7 @@
 import express, { type Request, type Response } from "express";
 import type { Pool, PoolClient } from "pg";
 import { activeSession, appendAudit, auditReference, type IdentityUser } from "@/features/identity/presentation/http/routes/route-helpers";
-import { isTenantMember as isMember } from "@/features/identity/application/tenant-membership.service";
+import { isTenantMember as isMember, isTenantAdvisor, isTenantManager } from "@/features/identity/application/tenant-membership.service";
 import { withTenant, withUser } from "@/features/identity/infrastructure/persistence/postgres/tenant-transaction";
 import { assertAppointmentWindow, DEFAULT_APPOINTMENT_AVAILABILITY, parseLocalDateTime, weekdayOf, type Availability } from "@/features/appointments/application/appointments.service";
 
@@ -67,6 +67,7 @@ export class AppointmentsController {
       const dealerId = typeof request.query.dealerId === "string" ? request.query.dealerId : "";
       const rows = (request.body as { availability?: unknown })?.availability;
       if (!await isMember(this.pool, user.id, dealerId)) { response.status(403).json({ error: "No tienes acceso a este dealer." }); return; }
+      if (!await isTenantManager(this.pool, user.id, dealerId)) { response.status(403).json({ error: "Solo el usuario gestor puede cambiar la disponibilidad del dealer." }); return; }
       const valid = Array.isArray(rows) && rows.length === 7 && rows.every((row) => row && typeof row === "object" && Number.isInteger((row as Availability).weekday) && typeof (row as Availability).isAvailable === "boolean" && (!(row as Availability).isAvailable || (/^\d{2}:\d{2}$/.test(String((row as Availability).opensAt)) && /^\d{2}:\d{2}$/.test(String((row as Availability).closesAt)) && String((row as Availability).opensAt) < String((row as Availability).closesAt))) && Number((row as Availability).weekday) >= 0 && Number((row as Availability).weekday) <= 6) && new Set(rows.map((row) => (row as Availability).weekday)).size === 7;
       if (!valid) { response.status(400).json({ error: "Configura un horario válido para cada día." }); return; }
       const availability = await withTenant(this.pool, dealerId, async (client) => {
@@ -86,9 +87,10 @@ export class AppointmentsController {
       const from = typeof request.query.from === "string" ? new Date(request.query.from) : null;
       const to = typeof request.query.to === "string" ? new Date(request.query.to) : null;
       if (!await isMember(this.pool, user.id, dealerId)) { response.status(403).json({ error: "No tienes acceso a este dealer." }); return; }
+      const advisorId = await isTenantAdvisor(this.pool, user.id, dealerId) ? user.id : null;
       if (!from || !to || !Number.isFinite(from.getTime()) || !Number.isFinite(to.getTime()) || to <= from) { response.status(400).json({ error: "Indica un rango de fechas válido." }); return; }
       const result = await withTenant(this.pool, dealerId, async (client) => {
-        const rows = await client.query<Appointment>(`SELECT ${COLUMNS} FROM public.appointments a LEFT JOIN public.app_users u ON u.id=a.assigned_user_id WHERE a.tenant_id=$1::uuid AND a.starts_at<$3 AND a.ends_at>$2 ORDER BY a.starts_at`, [dealerId, from.toISOString(), to.toISOString()]);
+        const rows = await client.query<Appointment>(`SELECT ${COLUMNS} FROM public.appointments a LEFT JOIN public.app_users u ON u.id=a.assigned_user_id WHERE a.tenant_id=$1::uuid AND a.starts_at<$3 AND a.ends_at>$2 AND ($4::uuid IS NULL OR a.assigned_user_id=$4::uuid) ORDER BY a.starts_at`, [dealerId, from.toISOString(), to.toISOString(), advisorId]);
         return { appointments: rows.rows, timeZone: await timezoneFor(client, dealerId) };
       });
       response.json(result);
@@ -106,6 +108,8 @@ export class AppointmentsController {
       const assigneeId = body.assignedUserId === null || body.assignedUserId === "" ? null : typeof body.assignedUserId === "string" ? body.assignedUserId : user.id;
       const reminderMinutes = body.reminderMinutes === null ? null : Number(body.reminderMinutes ?? 15);
       if (!await isMember(this.pool, user.id, dealerId)) { response.status(403).json({ error: "No tienes acceso a este dealer." }); return; }
+      const advisorId = await isTenantAdvisor(this.pool, user.id, dealerId) ? user.id : null;
+      if (advisorId && assigneeId !== advisorId) { response.status(403).json({ error: "Solo puedes crear citas asignadas a ti." }); return; }
       if (title.length < 2 || title.length > 120 || (!contactId && !opportunityId) || (assigneeId !== null && !UUID.test(assigneeId)) || !(reminderMinutes === null || [0, 15, 30, 60].includes(reminderMinutes))) { response.status(400).json({ error: "Revisa el título, vínculo, responsable y recordatorio de la cita." }); return; }
       const appointment = await withTenant(this.pool, dealerId, async (client) => {
         await client.query("SELECT set_config('app.user_id', $1, true)", [user.id]);
@@ -140,7 +144,8 @@ export class AppointmentsController {
       const appointment = await withTenant(this.pool, dealerId, async (client) => {
         await client.query("SELECT set_config('app.user_id', $1, true)", [user.id]);
         await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [dealerId]);
-        const found = await client.query<Appointment>(`SELECT ${COLUMNS} FROM public.appointments a LEFT JOIN public.app_users u ON u.id=a.assigned_user_id WHERE a.id=$1::uuid AND a.tenant_id=$2::uuid FOR UPDATE OF a`, [id, dealerId]);
+        const advisorId = await isTenantAdvisor(this.pool, user.id, dealerId) ? user.id : null;
+        const found = await client.query<Appointment>(`SELECT ${COLUMNS} FROM public.appointments a LEFT JOIN public.app_users u ON u.id=a.assigned_user_id WHERE a.id=$1::uuid AND a.tenant_id=$2::uuid AND ($3::uuid IS NULL OR a.assigned_user_id=$3::uuid) FOR UPDATE OF a`, [id, dealerId, advisorId]);
         if (!found.rows[0]) return undefined;
         const current = found.rows[0];
         const status = typeof body.status === "string" ? body.status : current.status;
@@ -152,6 +157,7 @@ export class AppointmentsController {
           await validateWindow(client, dealerId, start, end);
         }
         const assigneeId = body.assignedUserId === undefined ? current.assignedUserId : body.assignedUserId === null ? null : typeof body.assignedUserId === "string" && UUID.test(body.assignedUserId) ? body.assignedUserId : undefined;
+        if (advisorId && assigneeId !== advisorId) throw Object.assign(new Error("No puedes reasignar una cita."), { status: 403 });
         if (assigneeId === undefined) throw Object.assign(new Error("El responsable no es válido."), { status: 400 });
         if (assigneeId && (await client.query("SELECT 1 FROM public.user_tenant_memberships WHERE user_id=$1::uuid AND tenant_id=$2::uuid", [assigneeId, dealerId])).rowCount !== 1) throw Object.assign(new Error("El responsable debe pertenecer al dealer actual."), { status: 400 });
         if (ACTIVE_STATUS.includes(status)) {

@@ -23,12 +23,13 @@ function harness(options: { member?: boolean; agentEnabled?: boolean; dealerId?:
     connect: async () => ({
       query: async (sql: string) => {
         if (/^\s*(INSERT|UPDATE|DELETE)\b/i.test(sql)) mutations.push(sql);
-        if (/user_tenant_memberships/.test(sql)) return { rows: [], rowCount: member ? 1 : 0 };
+        if (/user_tenant_memberships/.test(sql)) return { rows: member ? [{ role: "manager" }] : [], rowCount: member ? 1 : 0 };
         if (/FROM public\.tenants/.test(sql)) return { rows: [{ dealerName: "Dealer de prueba", policyVersion: "shared_dealer_v1" }], rowCount: 1 };
         if (/FROM public\.sofia_conversation_state/.test(sql)) return { rows: [{ leadLevel: "B" }], rowCount: 1 };
         if (/SELECT instructions,knowledge_base/.test(sql)) return { rows: [{ instructions: "Responde con amabilidad.", knowledgeBase: "Horario comercial: 9 a 5.", model: "gpt-6-luna", enabled: options.agentEnabled ?? true }], rowCount: 1 };
         if (/FROM public\.conversations/.test(sql)) return { rows: [{ contactId: CONTACT_ID }], rowCount: 1 };
         if (/FROM public\.messages/.test(sql)) return { rows: [{ direction: "inbound", senderType: "client", content: options.transcriptContent ?? "¿Puedo ir mañana?", createdAt: new Date("2026-12-03T12:00:00.000Z") }], rowCount: 1 };
+        if (/FROM public\.contacts/.test(sql)) return { rows: [{ preferredLanguage: "en" }], rowCount: 1 };
         if (/FROM public\.facts/.test(sql)) return { rows: [{ key: "purchase_timeline", value: "esta semana" }], rowCount: 1 };
         if (/FROM public\.objectives/.test(sql)) return { rows: [], rowCount: 0 };
         return { rows: [], rowCount: null };

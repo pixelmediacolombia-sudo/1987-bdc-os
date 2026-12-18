@@ -15,6 +15,7 @@ test("builds a reviewed reply draft using synthetic context and the selected Ope
     dealerName: "Dealer de prueba",
     sofiaPolicy: { downPaymentRanges: { suv: { min: 4321 } } },
     sofiaLeadLevel: "B",
+    preferredLanguage: "en",
     transcript: [{ direction: "inbound", senderType: "client", content: "¿Puedo ir mañana?", createdAt: "2026-12-03T12:00:00.000Z" }],
     activeFacts: { purchase_timeline: "esta semana" },
     objectives: [{ objectiveType: "purchase_timeline", asked: true, answered: true, skipped: false }],
@@ -32,6 +33,8 @@ test("builds a reviewed reply draft using synthetic context and the selected Ope
     assert.match(request.messages[0]?.content ?? "", /Dealer de prueba/);
     assert.match(request.messages[0]?.content ?? "", /4321/);
     assert.match(request.messages[0]?.content ?? "", /Nivel de lead calculado por Sofia: B/);
+    assert.match(request.messages[0]?.content ?? "", /idioma que el cliente pida explícitamente/i);
+    assert.match(request.messages[0]?.content ?? "", /Idioma preferido registrado del contacto: en/);
     assert.match(request.messages[1]?.content ?? "", /esta semana/);
     assert.match(request.messages[1]?.content ?? "", /¿Puedo ir mañana\?/);
   } finally { globalThis.fetch = originalFetch; }

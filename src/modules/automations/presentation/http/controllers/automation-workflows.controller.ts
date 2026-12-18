@@ -394,20 +394,31 @@ export class AutomationWorkflowsController {
         const definition = asRecord(row.draft_definition);
         const nodes = definition && Array.isArray(definition.nodes) ? definition.nodes.map(asRecord) : [];
         const effects = nodes.filter((node) => node && !["trigger.event", "condition.if", "condition.switch", "flow.wait", "flow.end"].includes(String(node.type)));
-        const supportedActions = new Set(["conversation.evaluate_messages", "conversation.classify_intent", "opportunity.update_stage", "opportunity.assign", "appointment.update_status", "contact.manage_tag", "contact.update_field", "conversation.assign", "conversation.update_read_status", "task.create", "notification.create", "message.send"]);
+        const supportedActions = new Set(["conversation.evaluate_messages", "conversation.classify_intent", "opportunity.update_stage", "opportunity.assign", "appointment.update_status", "contact.manage_tag", "contact.update_field", "conversation.assign", "conversation.assign_round_robin", "conversation.update_read_status", "task.create", "notification.create", "message.send"]);
         if (!effects.some((node) => node && supportedActions.has(String(node.type))) || effects.some((node) => !node || !supportedActions.has(String(node.type)))) {
           return { kind: "unsupported" as const };
         }
         if (!this.aiClassificationEnabled && effects.some((node) => node?.type === "conversation.classify_intent")) return { kind: "aiDisabled" as const };
         if (!this.messageDeliveryEnabled && effects.some((node) => node?.type === "message.send")) return { kind: "providerDisabled" as const };
         for (const node of effects) {
+          if (node?.type === "conversation.assign_round_robin") {
+            const ids = asRecord(node.config)?.advisorIds;
+            if (!Array.isArray(ids)) return { kind: "invalidAssignee" as const };
+            const members = await client.query<{ id: string }>(
+              `SELECT m.user_id::text AS id FROM public.user_tenant_memberships m JOIN public.app_users u ON u.id=m.user_id
+               WHERE m.tenant_id=$1::uuid AND m.user_id=ANY($2::uuid[]) AND m.role='advisor' AND u.account_type='user' AND u.status='active'`,
+              [dealerId, ids],
+            );
+            if (members.rows.length !== ids.length) return { kind: "invalidAssignee" as const };
+            continue;
+          }
           if (!node || (node.type !== "conversation.assign" && node.type !== "opportunity.assign" && node.type !== "task.create" && node.type !== "notification.create")) continue;
           const assigneeField = node.type === "notification.create" ? "recipientUserId" : "assignedUserId";
           const config = asRecord(node.config);
           if (!config || !(assigneeField in config) || config[assigneeField] === null) continue;
           const assignee = await client.query(
             `SELECT 1 FROM public.user_tenant_memberships AS m JOIN public.app_users AS u ON u.id=m.user_id
-              WHERE m.tenant_id=$1::uuid AND m.user_id=$2::uuid AND u.account_type='user' AND u.status='active'`,
+              WHERE m.tenant_id=$1::uuid AND m.user_id=$2::uuid AND m.role='advisor' AND u.account_type='user' AND u.status='active'`,
             [dealerId, config[assigneeField]],
           );
           if (assignee.rowCount !== 1) return { kind: "invalidAssignee" as const };
@@ -573,7 +584,7 @@ export class AutomationWorkflowsController {
         const trigger = definition.nodes.find((node) => node.type === "trigger.event");
         if (!trigger || trigger.config.eventType !== eventType) return { kind: "trigger" as const, triggerType: trigger?.config.eventType ?? null };
 
-        const allowedNodes = new Set(["trigger.event", "condition.if", "condition.switch", "flow.wait", "flow.end", "contact.manage_tag", "contact.update_field", "task.create", "notification.create", "conversation.evaluate_messages", "conversation.assign", "conversation.update_read_status", "message.send"]);
+        const allowedNodes = new Set(["trigger.event", "condition.if", "condition.switch", "flow.wait", "flow.end", "contact.manage_tag", "contact.update_field", "task.create", "notification.create", "conversation.evaluate_messages", "conversation.assign", "conversation.assign_round_robin", "conversation.update_read_status", "message.send"]);
         const unsupported = definition.nodes.find((node) => !allowedNodes.has(node.type));
         if (unsupported?.type === "conversation.classify_intent") return { kind: "ai" as const };
         if (unsupported) return { kind: "unsupported" as const, nodeType: unsupported.type };

@@ -1,6 +1,7 @@
 import express, { type Request, type Response } from "express";
 import type { Pool } from "pg";
 import { UUID, type InboxConversationRow, dealerUser, withTenant, isMember } from "../contacts.route-helpers";
+import { isTenantAdvisor } from "@/features/identity/application/tenant-membership.service";
 
 
 
@@ -14,6 +15,7 @@ export class ConversationListController {
       const dealerId = typeof request.query.dealerId === "string" ? request.query.dealerId : "";
       if (!UUID.test(dealerId)) { response.status(400).json({ error: "Selecciona un dealer válido." }); return; }
       if (!await isMember(this.pool, user.id, dealerId)) { response.status(403).json({ error: "No tienes acceso a este dealer." }); return; }
+      const advisorId = await isTenantAdvisor(this.pool, user.id, dealerId) ? user.id : null;
       const search = typeof request.query.search === "string" ? request.query.search.trim().slice(0, 120) : "";
       const channel = typeof request.query.channel === "string" ? request.query.channel.trim().toLowerCase() : "";
       const unreadOnly = request.query.unreadOnly === "true";
@@ -24,7 +26,7 @@ export class ConversationListController {
       const limit = Number.isInteger(rawLimit) ? Math.min(Math.max(rawLimit, 1), 100) : 50;
       const offset = Number.isInteger(rawOffset) ? Math.max(rawOffset, 0) : 0;
       const result = await withTenant(this.pool, dealerId, async (client) => {
-        const filter = `cv.tenant_id = $1::uuid
+        const filter = `cv.tenant_id = $1::uuid AND ($7::uuid IS NULL OR cv.assigned_user_id=$7::uuid)
           AND ($2 = '' OR c.display_name ILIKE '%' || $2 || '%' OR c.phone ILIKE '%' || $2 || '%'
             OR c.email ILIKE '%' || $2 || '%' OR lm.content ILIKE '%' || $2 || '%')
           AND (NOT $4::boolean OR cv.read_at IS NULL)
@@ -39,8 +41,8 @@ export class ConversationListController {
                  LEFT JOIN LATERAL (SELECT m.content FROM public.messages AS m
                    WHERE m.tenant_id = cv.tenant_id AND m.conversation_id = cv.id
                    ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS lm ON true
-                WHERE ${filter}`,
-              [dealerId, search, channel, unreadOnly],
+                WHERE ${filter.replaceAll('$7', '$5')}`,
+              [dealerId, search, channel, unreadOnly, advisorId],
             )
           : await client.query<{ total: number }>(
               `SELECT COUNT(*)::int AS total FROM public.conversations AS cv
@@ -48,11 +50,12 @@ export class ConversationListController {
                   AND EXISTS (SELECT 1 FROM public.contacts AS c
                     WHERE c.id = cv.contact_id AND c.tenant_id = cv.tenant_id)
                   AND ($2::boolean = false OR cv.read_at IS NULL)
-                  AND ($3::text[] IS NULL OR lower(cv.channel) = ANY($3::text[]))`,
+                  AND ($3::text[] IS NULL OR lower(cv.channel) = ANY($3::text[]))
+                  AND ($4::uuid IS NULL OR cv.assigned_user_id=$4::uuid)`,
               [dealerId, unreadOnly, channel
                 ? channel === "facebook" || channel === "messenger" ? ["facebook", "fb", "messenger"]
                   : channel === "instagram" ? ["instagram", "ig"] : ["whatsapp"]
-                : null],
+                : null, advisorId],
             );
         const rowProjection = `SELECT cv.id::text AS id, cv.tenant_id::text AS "dealerId", cv.contact_id::text AS "contactId",
                   c.display_name AS "contactName", c.phone, cv.channel, cv.owner, cv.state,
@@ -74,13 +77,14 @@ export class ConversationListController {
                SELECT cv.id, cv.tenant_id, cv.contact_id, cv.channel, cv.owner, cv.state,
                       cv.last_activity, cv.assigned_user_id, cv.read_at
                  FROM public.conversations AS cv WHERE cv.tenant_id = $1::uuid
+                   AND ($4::uuid IS NULL OR cv.assigned_user_id=$4::uuid)
                 ORDER BY cv.last_activity DESC NULLS LAST, cv.id DESC LIMIT $2 OFFSET $3
              ) ${rowProjection} FROM page AS cv ${detailJoins} ${rowOrder}`
           : `${rowProjection} FROM public.conversations AS cv ${detailJoins}
              WHERE ${filter} ${rowOrder} LIMIT $5 OFFSET $6`;
         const rows = await client.query<InboxConversationRow>(rowSql, defaultPage
-          ? [dealerId, limit, offset]
-          : [dealerId, search, channel, unreadOnly, limit, offset]);
+          ? [dealerId, limit, offset, advisorId]
+          : [dealerId, search, channel, unreadOnly, limit, offset, advisorId]);
         return { conversations: rows.rows, total: count.rows[0]?.total ?? 0, limit, offset };
       });
       response.status(200).json(result);
@@ -99,7 +103,7 @@ export class ConversationListController {
           `SELECT u.id::text AS id, u.display_name AS "displayName"
              FROM public.user_tenant_memberships AS m
              JOIN public.app_users AS u ON u.id = m.user_id
-            WHERE m.tenant_id = $1::uuid AND u.account_type = 'user' AND u.status = 'active'
+            WHERE m.tenant_id = $1::uuid AND m.role = 'advisor' AND u.account_type = 'user' AND u.status = 'active'
             ORDER BY lower(u.display_name), lower(u.email)`, [dealerId],
         );
         return result.rows;

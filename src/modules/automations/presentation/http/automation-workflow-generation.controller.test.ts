@@ -34,7 +34,7 @@ function harness(options: { member?: boolean; generated?: unknown; enabled?: boo
     connect: async () => ({
       query: async (sql: string) => {
         if (/INSERT|UPDATE|DELETE/i.test(sql)) writes += 1;
-        if (/user_tenant_memberships/.test(sql)) return { rows: [], rowCount: member ? 1 : 0 };
+        if (/user_tenant_memberships/.test(sql)) return { rows: member ? [{ role: "manager" }] : [], rowCount: member ? 1 : 0 };
         if (/FROM public\.tenants/.test(sql)) return { rows: [], rowCount: 1 };
         return { rows: [], rowCount: null };
       },

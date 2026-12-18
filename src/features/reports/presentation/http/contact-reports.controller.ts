@@ -1,6 +1,7 @@
 import type { Request, Response } from "express";
 import type { Pool } from "pg";
 import { UUID, dealerUser, isMember, withTenant } from "@/features/contacts/presentation/http/contacts.route-helpers";
+import { isTenantAdvisor } from "@/features/identity/application/tenant-membership.service";
 
 const CHANNELS = new Set(["messenger", "facebook", "instagram", "whatsapp"]);
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
@@ -39,6 +40,8 @@ export class ContactReportsController {
       if (days < 1 || days > 366) { response.status(400).json({ error: "El período debe tener entre 1 y 366 días." }); return; }
       if (channel && !CHANNELS.has(channel)) { response.status(400).json({ error: "El canal seleccionado no es válido." }); return; }
       if (assignedUserId && !UUID.test(assignedUserId)) { response.status(400).json({ error: "El responsable seleccionado no es válido." }); return; }
+      const advisorId = await isTenantAdvisor(this.pool, user.id, dealerId) ? user.id : null;
+      if (advisorId && assignedUserId && assignedUserId !== advisorId) { response.status(403).json({ error: "Solo puedes consultar tus propios reportes." }); return; }
 
       const report = await withTenant(this.pool, dealerId, async (client) => {
         const tenant = await client.query<{ timeZone: string | null }>(
@@ -59,18 +62,17 @@ export class ContactReportsController {
         const currentEnd = bounds.rows[0]!.untilAt;
         const previousStart = bounds.rows[0]!.previousFromAt;
         const previousEnd = bounds.rows[0]!.previousUntilAt;
+        const conversationMatch = (alias: string) => `($4::text='' OR ($4 IN ('messenger','facebook') AND lower(${alias}.channel) IN ('messenger','facebook','fb'))
+          OR ($4='instagram' AND lower(${alias}.channel) IN ('instagram','ig'))
+          OR ($4='whatsapp' AND lower(${alias}.channel)='whatsapp'))
+          AND ($5::uuid IS NULL OR ${alias}.assigned_user_id=$5::uuid)`;
         const filterSql = [
           "c.tenant_id=$1::uuid AND c.created_at >= $2 AND c.created_at < $3",
-          "AND ($4::text='' OR EXISTS (SELECT 1 FROM public.conversations AS fc",
+          "AND ($4::text='' AND $5::uuid IS NULL OR EXISTS (SELECT 1 FROM public.conversations AS fc",
           "WHERE fc.tenant_id=c.tenant_id AND fc.contact_id=c.id",
-          "AND (($4='messenger' AND lower(fc.channel) IN ('messenger','facebook','fb'))",
-          "OR ($4='facebook' AND lower(fc.channel) IN ('messenger','facebook','fb'))",
-          "OR ($4='instagram' AND lower(fc.channel) IN ('instagram','ig'))",
-          "OR ($4='whatsapp' AND lower(fc.channel)='whatsapp'))))",
-          "AND ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM public.conversations AS fa",
-          "WHERE fa.tenant_id=c.tenant_id AND fa.contact_id=c.id AND fa.assigned_user_id=$5::uuid))",
+          `AND ${conversationMatch('fc')}))`,
         ].join(" ");
-        const selectedAssignee = assignedUserId || null;
+        const selectedAssignee = advisorId || assignedUserId || null;
         const currentArgs = [dealerId, currentStart, currentEnd, channel, selectedAssignee];
         const summaryResult = await client.query<{
           newContacts: number; withConversation: number; reachable: number;
@@ -103,14 +105,14 @@ export class ContactReportsController {
         const channels = await client.query<{ channel: string; contacts: number }>(
           "SELECT " + CHANNEL_SQL + " AS channel, COUNT(DISTINCT c.id)::int AS contacts " +
           "FROM public.contacts AS c JOIN public.conversations AS cv ON cv.tenant_id=c.tenant_id AND cv.contact_id=c.id " +
-          "WHERE " + filterSql + " GROUP BY 1 ORDER BY contacts DESC, channel",
+          "WHERE " + filterSql + " AND " + conversationMatch('cv') + " GROUP BY 1 ORDER BY contacts DESC, channel",
           currentArgs,
         );
         const assignees = await client.query<{ id: string; name: string }>(
           "SELECT u.id::text AS id, u.display_name AS name " +
           "FROM public.user_tenant_memberships AS m JOIN public.app_users AS u ON u.id=m.user_id AND u.status='active' " +
-          "WHERE m.tenant_id=$1::uuid ORDER BY lower(u.display_name), u.id",
-          [dealerId],
+          "WHERE m.tenant_id=$1::uuid AND ($2::uuid IS NULL OR m.user_id=$2::uuid) ORDER BY lower(u.display_name), u.id",
+          [dealerId, advisorId],
         );
         const recentContacts = await client.query<{
           id: string; name: string; source: "manual" | "meta"; consentState: string; createdAt: Date; channels: string[];
@@ -119,7 +121,7 @@ export class ContactReportsController {
           "CASE WHEN c.provider_contact_id LIKE 'manual:%' THEN 'manual' ELSE 'meta' END AS source, " +
           "c.consent_state AS \"consentState\", c.created_at AS \"createdAt\", " +
           "COALESCE(array_agg(DISTINCT " + CHANNEL_SQL + ") FILTER (WHERE cv.channel IS NOT NULL), ARRAY[]::text[]) AS channels " +
-          "FROM public.contacts AS c LEFT JOIN public.conversations AS cv ON cv.tenant_id=c.tenant_id AND cv.contact_id=c.id " +
+          "FROM public.contacts AS c LEFT JOIN public.conversations AS cv ON cv.tenant_id=c.tenant_id AND cv.contact_id=c.id AND " + conversationMatch('cv') + " " +
           "WHERE " + filterSql + " GROUP BY c.id ORDER BY c.created_at DESC, c.id DESC LIMIT 8",
           currentArgs,
         );
@@ -129,7 +131,7 @@ export class ContactReportsController {
         };
         return {
           period: { from, to, timeZone, previousFrom, previousTo },
-          filters: { dealerId, channel, assignedUserId },
+          filters: { dealerId, channel, assignedUserId: selectedAssignee ?? '' },
           summary: {
             newContacts: summary.newContacts,
             previousPeriodContacts: previousCount.rows[0]?.count ?? 0,

@@ -80,7 +80,7 @@ test("CRM replies persist by dealer, identify the sender, and prevent duplicate 
          VALUES ($1, $2, $3, $4, $5, 'es', 'unknown')`,
         [contactIds[index], tenantId, `provider-contact-${contactIds[index]}`, `CRM Reply Contact ${index + 1}`, `+1 555 02${index}00`],
       );
-      await fixture.query("INSERT INTO public.conversations (id, tenant_id, contact_id, provider_conversation_id, channel, state) VALUES ($1, $2, $3, $4, 'messenger', 'open')", [conversationIds[index], tenantId, contactIds[index], `provider-conversation-${conversationIds[index]}`]);
+      await fixture.query("INSERT INTO public.conversations (id, tenant_id, contact_id, provider_conversation_id, channel, state, assigned_user_id) VALUES ($1, $2, $3, $4, 'messenger', 'open', $5)", [conversationIds[index], tenantId, contactIds[index], `provider-conversation-${conversationIds[index]}`, userIds[index]]);
       await fixture.query("INSERT INTO public.user_tenant_memberships (user_id, tenant_id) VALUES ($1, $2)", [userIds[index], tenantId]);
       await fixture.query("COMMIT");
       await fixture.query("INSERT INTO public.app_sessions (user_id, token_hash, expires_at) VALUES ($1, $2, now() + interval '10 minutes')", [userIds[index], tokenHashes[index]]);

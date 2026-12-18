@@ -92,7 +92,7 @@ test("local API tokens enforce every available scope and dealer isolation", { sk
         await fixture.query("INSERT INTO public.conversation_agents (tenant_id,name,instructions,model,created_by_user_id,updated_by_user_id) VALUES ($1,$2,'Synthetic instructions','gpt-test',$3,$3)", [tenantId, `Agent ${index + 1}`, userId]);
         await fixture.query("INSERT INTO public.dealer_meta_connection_modes (tenant_id,state) VALUES ($1,'simulated')", [tenantId]);
         await fixture.query("INSERT INTO public.crm_inbound_webhook_settings (tenant_id,enabled,token_hash) VALUES ($1,false,$2)", [tenantId, sha(`webhook-secret-${index}`)]);
-        await fixture.query("INSERT INTO public.user_tenant_memberships (user_id,tenant_id) VALUES ($1,$2)", [userId, tenantId]);
+        await fixture.query("INSERT INTO public.user_tenant_memberships (user_id,tenant_id,role) VALUES ($1,$2,'manager')", [userId, tenantId]);
       }
       await fixture.query("INSERT INTO public.app_sessions (user_id,token_hash,expires_at) VALUES ($1,$2,now()+interval '10 minutes')", [userId, sha(sessionToken)]);
       await fixture.query("COMMIT");
