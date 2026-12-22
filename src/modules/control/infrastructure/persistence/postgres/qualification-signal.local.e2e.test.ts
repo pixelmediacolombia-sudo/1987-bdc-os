@@ -23,6 +23,9 @@ test("local CAPI completion persists and delivers only enabled dealer events", {
   const tenantIds = [randomUUID(), randomUUID(), randomUUID()];
   const contactIds = tenantIds.map(() => randomUUID());
   const ledgerIds = tenantIds.map(() => randomUUID());
+  const conversationIds = tenantIds.map(() => randomUUID());
+  const messageIds = tenantIds.map(() => randomUUID());
+  const touchpointIds = tenantIds.map(() => randomUUID());
   const datasets = tenantIds.map((_, index) => `local-capi-dataset-${index + 1}`);
   const secrets = tenantIds.map((_, index) => `local-capi-secret-${index + 1}`);
   const repository = new PostgresQualificationSignalRepository(runtimePool);
@@ -67,8 +70,26 @@ test("local CAPI completion persists and delivers only enabled dealer events", {
            VALUES ($1, $2, $3, 'budget', true, true, now())`,
           [ledgerIds[index], tenantId, contactIds[index]],
         );
+        await fixture.query(
+          `INSERT INTO public.conversations (id,tenant_id,contact_id,provider_conversation_id,channel)
+           VALUES ($1,$2,$3,$4,'whatsapp')`,
+          [conversationIds[index], tenantId, contactIds[index], `capi-conversation-${index}`],
+        );
+        await fixture.query(
+          `INSERT INTO public.messages (id,tenant_id,conversation_id,external_id,direction,sender_type,content,status)
+           VALUES ($1,$2,$3,$4,'inbound','client','Synthetic source','received')`,
+          [messageIds[index], tenantId, conversationIds[index], `capi-source-${index}`],
+        );
+        await fixture.query(
+          `INSERT INTO public.marketing_touchpoints
+           (id,tenant_id,contact_id,conversation_id,message_id,provider_message_id,channel,ctwa_clid,ad_id)
+           VALUES ($1,$2,$3,$4,$5,$6,'whatsapp',$7,$8)`,
+          [touchpointIds[index], tenantId, contactIds[index], conversationIds[index], messageIds[index],
+            `capi-source-${index}`, `local-click-${index + 1}`, `local-ad-${index + 1}`],
+        );
         await repository.enqueueWithinTransaction(fixture, {
           tenantId, providerContactId: `capi-local:${contactIds[index]}`, ledgerEntryId: ledgerIds[index]!,
+          sourceExternalId: `capi-source-${index}`,
         });
         await fixture.query("COMMIT");
       } catch (error) {

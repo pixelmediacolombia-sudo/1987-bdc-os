@@ -24,6 +24,7 @@ import { ensureAutomationEngine } from "@/modules/automations/infrastructure/per
 import { ensureAutomationWebhookDeliveries } from "@/modules/automations/infrastructure/persistence/postgres/automation-webhook-deliveries.migration";
 import { ensureCrmInboundWebhookTables } from "@/modules/webhooks/infrastructure/persistence/postgres/crm-inbound-webhooks.migration";
 import { ensureConversationAgents } from "@/modules/conversation-agents/infrastructure/persistence/postgres/conversation-agents.migration";
+import { ensureMarketingAttribution } from "@/modules/webhooks/infrastructure/persistence/postgres/marketing-attribution.migration";
 
 async function main(): Promise<void> {
   const config = loadAppConfig();
@@ -49,6 +50,7 @@ async function main(): Promise<void> {
     await ensureMemoryTables(pool);
     await ensureDecisionLogsTable(pool);
     await ensureQualificationSignalTables(pool);
+    await ensureMarketingAttribution(pool);
     await ensureConversationAiShadowTables(pool);
     await ensureInternalDiagnosticAuditTable(pool);
     const sharedDealerActivated = await ensureSharedDealerPolicy(pool);

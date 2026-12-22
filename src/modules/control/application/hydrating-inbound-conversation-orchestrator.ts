@@ -136,6 +136,7 @@ export class HydratingInboundConversationOrchestrator implements InboundConversa
             answered: true,
             qualificationCompleted: true,
             emitQualificationSignal: qualificationSignalEnabledForTenant,
+            ...(input.messages.at(-1)?.externalId ? { sourceExternalId: input.messages.at(-1)!.externalId } : {}),
           },
         );
       }

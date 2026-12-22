@@ -22,7 +22,9 @@ export type InboundMessage = {
   email?: string;
   ctwaClid?: string;
   ctwaSourceId?: string;
+  ctwaCampaignId?: string;
   ctwaCapturedAt?: string;
+  providerOccurredAt?: string;
   channel: string;
   content: string;
   semanticHash: string;

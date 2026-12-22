@@ -3,6 +3,7 @@ import type { JsonObject } from "@/modules/webhooks/domain/inbound-webhook-event
 export type CtwaAttribution = {
   ctwaClid?: string;
   sourceId?: string;
+  campaignId?: string;
 };
 
 function asObject(value: unknown): JsonObject | undefined {
@@ -55,9 +56,14 @@ export function extractCtwaAttribution(payload: JsonObject): CtwaAttribution {
     "data.message.referral.source_id",
     "data.message.referral.sourceId",
   ]);
+  const campaignId = stringAt(payload, [
+    "campaign_id", "campaignId", "referral.campaign_id", "referral.campaignId",
+    "message.referral.campaign_id", "data.message.referral.campaign_id",
+  ]);
 
   return {
     ...(ctwaClid ? { ctwaClid } : {}),
     ...(sourceId ? { sourceId } : {}),
+    ...(campaignId ? { campaignId } : {}),
   };
 }

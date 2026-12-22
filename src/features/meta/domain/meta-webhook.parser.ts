@@ -21,6 +21,7 @@ function buildMessage(input: {
   rawBody: Buffer;
   signature: string;
   payload: JsonObject;
+  attributionPayload?: JsonObject;
   timestamp?: number;
 }): InboundWebhookEvent {
   const providerMessageId = text(input.message.mid) ?? text(input.message.id);
@@ -42,7 +43,12 @@ function buildMessage(input: {
         return kind && url ? [{ kind, url, ...(text(payload?.caption) ? { caption: text(payload?.caption) } : {}) }] : [];
       })
     : [];
-  const ctwa = extractCtwaAttribution(input.payload);
+  const ctwa = extractCtwaAttribution(input.attributionPayload ?? input.payload);
+  const rawTimestamp = input.message.timestamp ?? input.timestamp;
+  const timestampSeconds = Number(rawTimestamp);
+  const providerOccurredAt = Number.isFinite(timestampSeconds) && timestampSeconds > 946684800
+    && timestampSeconds < Date.now() / 1000 + 86400
+    ? new Date(timestampSeconds * 1000).toISOString() : undefined;
   const inboundMessage: InboundMessage = {
     externalId,
     ...(providerMessageId ? { providerMessageId } : {}),
@@ -54,7 +60,9 @@ function buildMessage(input: {
     ...(attachments.length ? { attachments } : {}),
     ...(ctwa.ctwaClid ? { ctwaClid: ctwa.ctwaClid } : {}),
     ...(ctwa.sourceId ? { ctwaSourceId: ctwa.sourceId } : {}),
-    ...((ctwa.ctwaClid || ctwa.sourceId) ? { ctwaCapturedAt: new Date().toISOString() } : {}),
+    ...(ctwa.campaignId ? { ctwaCampaignId: ctwa.campaignId } : {}),
+    ...(providerOccurredAt ? { providerOccurredAt } : {}),
+    ...((ctwa.ctwaClid || ctwa.sourceId || ctwa.campaignId) ? { ctwaCapturedAt: providerOccurredAt ?? new Date().toISOString() } : {}),
   };
   const isEcho = input.message.is_echo === true;
   const humanInterruption = isEcho ? {
@@ -103,7 +111,7 @@ export function parseMetaWebhookPayload(
         const senderId = text(object(event?.sender)?.id);
         const recipientId = text(object(event?.recipient)?.id) ?? entryId;
         if (!event || !message || !senderId) continue;
-        parsed.push(buildMessage({ accountId: entryId, channel, senderId, recipientId, message, rawBody, signature, payload: root as JsonObject }));
+        parsed.push(buildMessage({ accountId: entryId, channel, senderId, recipientId, message, rawBody, signature, payload: root as JsonObject, attributionPayload: { message, referral: object(event.referral) ?? object(message.referral) }, timestamp: typeof event.timestamp === "number" ? event.timestamp : undefined }));
       }
     } else if (objectType === "whatsapp_business_account") {
       for (const rawChange of Array.isArray(entry.changes) ? entry.changes : []) {
@@ -122,8 +130,9 @@ export function parseMetaWebhookPayload(
           };
           const channelContext = object(value.context);
           const recipientId = text(channelContext?.phone_number_id) ?? accountId;
-          const combinedPayload = { ...root, referral: object(message.referral) } as JsonObject;
-          parsed.push(buildMessage({ accountId, channel: "whatsapp", senderId, recipientId, message: normalized, rawBody, signature, payload: combinedPayload }));
+          // Attribution belongs to this message, never to another message in the batch.
+          const combinedPayload: JsonObject = { message, referral: object(message.referral) };
+          parsed.push(buildMessage({ accountId, channel: "whatsapp", senderId, recipientId, message: normalized, rawBody, signature, payload: root as JsonObject, attributionPayload: combinedPayload }));
         }
       }
     }

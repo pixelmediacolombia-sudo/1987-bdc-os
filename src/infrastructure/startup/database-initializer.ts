@@ -28,6 +28,7 @@ import { ensureAutomationWebhookDeliveries } from "@/modules/automations/infrast
 import { ensureCrmInboundWebhookTables } from "@/modules/webhooks/infrastructure/persistence/postgres/crm-inbound-webhooks.migration";
 import { ensureConversationAgents } from "@/modules/conversation-agents/infrastructure/persistence/postgres/conversation-agents.migration";
 import { ensureDealerPolicyOverrides } from "@/modules/control/infrastructure/persistence/postgres/dealer-policy-overrides.migration";
+import { ensureMarketingAttribution } from "@/modules/webhooks/infrastructure/persistence/postgres/marketing-attribution.migration";
 
 export async function initializeDatabase(pool: Pool, runtimeRole = "bdc"): Promise<void> {
   await ensureWebhookTables(pool);
@@ -55,6 +56,7 @@ export async function initializeDatabase(pool: Pool, runtimeRole = "bdc"): Promi
   console.info(`[SharedDealerPolicy] baseline=shared_dealer_v1 dealer_overrides=versioned migrated=${sharedDealerActivated}`);
   await ensureDecisionLogsTable(pool);
   await ensureQualificationSignalTables(pool, runtimeRole);
+  await ensureMarketingAttribution(pool, runtimeRole);
   await ensureMetaMessagingTables(pool, runtimeRole);
   await ensureConversationAiShadowTables(pool);
   await ensureInternalDiagnosticAuditTable(pool);

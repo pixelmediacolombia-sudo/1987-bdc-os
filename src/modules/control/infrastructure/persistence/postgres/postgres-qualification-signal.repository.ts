@@ -13,8 +13,8 @@ type ContactSignalRow = {
   id: string;
   phone: string | null;
   email: string | null;
-  ctwa_clid: string | null;
 };
+type SourceMessageRow = { message_id: string; touchpoint_id: string | null; ctwa_clid: string | null };
 
 type DealerMetaRow = {
   dealer_document: string;
@@ -40,7 +40,7 @@ export class PostgresQualificationSignalRepository implements QualificationCompl
 
   async enqueueWithinTransaction(client: PoolClient, input: QualificationCompletion): Promise<void> {
     const contact = await client.query<ContactSignalRow>(
-      `SELECT id::text AS id, phone, email, ctwa_clid
+      `SELECT id::text AS id, phone, email
          FROM public.contacts
         WHERE tenant_id = $1 AND provider_contact_id = $2
         LIMIT 1`,
@@ -87,9 +87,26 @@ export class PostgresQualificationSignalRepository implements QualificationCompl
     );
     const eventTime = completion.rows[0]?.qualification_completed_at ?? new Date();
     const eventName = this.metaCapiEventName || dealerRow.meta_event_name?.trim() || "LeadSubmitted";
-    const eventStatus = hasMetaCapiAttribution(contactRow.ctwa_clid)
-      ? "pending"
-      : "skipped_no_attribution";
+    const sourceRows = input.sourceExternalId ? (await client.query<SourceMessageRow>(
+      `SELECT m.id::text AS message_id, touchpoint.id::text AS touchpoint_id, touchpoint.ctwa_clid
+         FROM public.messages m
+         JOIN public.conversations cv ON cv.id=m.conversation_id AND cv.tenant_id=m.tenant_id
+         LEFT JOIN public.marketing_touchpoints touchpoint
+           ON touchpoint.tenant_id=m.tenant_id AND touchpoint.message_id=m.id
+        WHERE m.tenant_id=$1 AND cv.contact_id=$2 AND m.external_id=$3 AND m.direction='inbound'
+        ORDER BY m.created_at,m.id LIMIT 2`,
+      [input.tenantId, contactRow.id, input.sourceExternalId],
+    )).rows : [];
+    const source = sourceRows.length === 1 ? sourceRows[0] : undefined;
+    const attributionStatus = !input.sourceExternalId ? "source_missing"
+      : sourceRows.length > 1 ? "source_ambiguous"
+      : !source ? "source_message_missing"
+      : !source.touchpoint_id ? "organic"
+      : hasMetaCapiAttribution(source.ctwa_clid) ? "verified_click" : "referral_without_click";
+    const eventStatus = attributionStatus === "verified_click" ? "pending"
+      : attributionStatus === "organic" || attributionStatus === "referral_without_click"
+        ? "skipped_no_attribution" : "needs_attribution_review";
+    const reviewReason = eventStatus === "needs_attribution_review" ? attributionStatus : null;
     const payload = buildMetaCapiPayload({
       eventName,
       eventId: input.ledgerEntryId,
@@ -98,7 +115,7 @@ export class PostgresQualificationSignalRepository implements QualificationCompl
       contactId: contactRow.id,
       phone: contactRow.phone ?? undefined,
       email: contactRow.email ?? undefined,
-      ctwaClid: contactRow.ctwa_clid ?? undefined,
+      ctwaClid: attributionStatus === "verified_click" ? source?.ctwa_clid ?? undefined : undefined,
       objectivesAnswered: Number.parseInt(answered.rows[0]?.count ?? "0", 10),
       ...(sofia.rows[0]?.lead_level ? { leadLevel: sofia.rows[0].lead_level } : {}),
       ...(sofia.rows[0]?.push_accepted === null || sofia.rows[0]?.push_accepted === undefined ? {} : { pushAccepted: sofia.rows[0].push_accepted }),
@@ -107,19 +124,13 @@ export class PostgresQualificationSignalRepository implements QualificationCompl
 
     await client.query(
       `INSERT INTO public.capi_events
-         (dealer_id, contact_id, ledger_entry_id, event_name, event_id, event_time, payload_sent, status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)
-       ON CONFLICT (dealer_id, event_id) DO UPDATE SET
-         status = CASE
-           WHEN capi_events.status IN ('pending', 'skipped_no_attribution') THEN EXCLUDED.status
-           ELSE capi_events.status
-         END,
-         payload_sent = CASE
-           WHEN capi_events.status IN ('pending', 'skipped_no_attribution') THEN EXCLUDED.payload_sent
-           ELSE capi_events.payload_sent
-         END,
-         updated_at = now()`,
-      [input.tenantId, contactRow.id, input.ledgerEntryId, eventName, input.ledgerEntryId, eventTime, JSON.stringify(payload), eventStatus],
+         (dealer_id, contact_id, ledger_entry_id, event_name, event_id, event_time, payload_sent,
+          status, source_message_id, touchpoint_id, attribution_status, attribution_review_reason)
+       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9::uuid, $10::uuid, $11, $12)
+       ON CONFLICT (dealer_id, event_id) DO NOTHING`,
+      [input.tenantId, contactRow.id, input.ledgerEntryId, eventName, input.ledgerEntryId, eventTime,
+        JSON.stringify(payload), eventStatus, source?.message_id ?? null, source?.touchpoint_id ?? null,
+        attributionStatus, reviewReason],
     );
   }
 
@@ -135,6 +146,14 @@ export class PostgresQualificationSignalRepository implements QualificationCompl
     try {
       await client.query("BEGIN");
       await this.setTenantContext(client, dealerId);
+      await client.query(
+        `UPDATE public.capi_events SET status='needs_attribution_review',
+          attribution_status='legacy_unverified', attribution_review_reason='legacy_event_without_message_link',
+          updated_at=now()
+         WHERE dealer_id=$1 AND status='pending'
+           AND (source_message_id IS NULL OR touchpoint_id IS NULL)`,
+        [dealerId],
+      );
       const envConfig = findMetaCapiEnvConfig(dealerId, this.metaCapiDealers);
       const claimToken = randomUUID();
       const candidates = await client.query<{
@@ -155,6 +174,8 @@ export class PostgresQualificationSignalRepository implements QualificationCompl
             WHERE e.dealer_id = $1
               AND t.qualification_signal_enabled = true
               AND e.status = 'pending'
+              AND e.source_message_id IS NOT NULL AND e.touchpoint_id IS NOT NULL
+              AND e.attribution_status IN ('verified_click','human_reviewed_click')
               AND e.next_attempt_at <= now()
                AND (e.claimed_at IS NULL OR e.claimed_at < now() - interval '60 seconds')
             ORDER BY e.created_at

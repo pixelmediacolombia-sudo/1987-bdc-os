@@ -4,6 +4,7 @@ export type QualificationCompletion = {
   tenantId: string;
   providerContactId: string;
   ledgerEntryId: string;
+  sourceExternalId?: string;
 };
 
 export interface QualificationCompletionPort {

@@ -14,6 +14,8 @@ export type ObjectiveState = {
   qualificationCompletedAt?: Date;
   /** Allows tenant-level signal flags to persist completion without enqueueing delivery. */
   emitQualificationSignal?: boolean;
+  /** Provider message that caused this completion, not the contact's first ad click. */
+  sourceExternalId?: string;
 };
 
 export type ObjectiveActionDecision = {
@@ -134,6 +136,7 @@ export class QuestionLedgerService {
             tenantId: normalizedTenantId,
             providerContactId: normalizedContactId,
             ledgerEntryId,
+            ...(fields.sourceExternalId ? { sourceExternalId: fields.sourceExternalId } : {}),
           });
         }
       }

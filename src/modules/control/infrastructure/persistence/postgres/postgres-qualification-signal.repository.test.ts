@@ -36,5 +36,5 @@ test("an environment credential cannot bypass a disabled tenant CAPI flag", asyn
 
   assert.equal(event, undefined);
   assert.ok(statements.includes("COMMIT"));
-  assert.equal(statements.some((sql) => sql.startsWith("UPDATE public.capi_events")), false);
+  assert.equal(statements.some((sql) => sql.includes("SET claim_token")), false);
 });

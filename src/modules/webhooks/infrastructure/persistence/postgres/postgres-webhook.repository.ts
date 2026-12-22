@@ -260,13 +260,37 @@ export class PostgresWebhookRepository implements WebhookRepository {
       message.channel,
     );
 
-    const insertedMessage = await client.query(
+    const insertedMessage = await client.query<{ id: string }>(
       `INSERT INTO public.messages
          (tenant_id, conversation_id, external_id, direction, sender_type, content, semantic_hash, status)
-       VALUES ($1, $2, $3, 'inbound', 'client', $4, $5, 'received')
-       ON CONFLICT DO NOTHING`,
+       SELECT $1, $2, $3, 'inbound', 'client', $4, $5, 'received'
+       WHERE NOT EXISTS (
+         SELECT 1 FROM public.messages
+         WHERE tenant_id=$1 AND conversation_id=$2 AND external_id=$3 AND direction='inbound'
+       )
+       ON CONFLICT DO NOTHING RETURNING id::text AS id`,
       [tenantId, conversation.id, message.externalId, message.content, message.semanticHash],
     );
+
+    if (message.ctwaClid || message.ctwaSourceId || message.ctwaCampaignId) {
+      const messageId = insertedMessage.rows[0]?.id ?? (await client.query<{ id: string }>(
+        `SELECT id::text AS id FROM public.messages
+         WHERE tenant_id=$1 AND conversation_id=$2 AND external_id=$3 AND direction='inbound'
+         ORDER BY created_at,id LIMIT 1`,
+        [tenantId, conversation.id, message.externalId],
+      )).rows[0]?.id;
+      if (!messageId) throw new Error("Meta attribution source message was not persisted");
+      await client.query(
+        `INSERT INTO public.marketing_touchpoints
+          (tenant_id, contact_id, conversation_id, message_id, provider_message_id, channel,
+           ctwa_clid, ad_id, campaign_id, occurred_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+         ON CONFLICT DO NOTHING`,
+        [tenantId, contact.rows[0].id, conversation.id, messageId, message.externalId,
+          message.channel.toLowerCase(), message.ctwaClid ?? null, message.ctwaSourceId ?? null,
+          message.ctwaCampaignId ?? null, message.providerOccurredAt ?? null],
+      );
+    }
 
     await client.query(
       `UPDATE public.conversations

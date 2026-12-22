@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS public.capi_events (
   event_time TIMESTAMPTZ NOT NULL,
   payload_sent JSONB NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending'
-    CHECK (status IN ('pending', 'sent', 'failed', 'abandoned')),
+    CHECK (status IN ('pending', 'sent', 'failed', 'abandoned', 'skipped_no_attribution', 'needs_attribution_review')),
   attempts INT NOT NULL DEFAULT 0,
   last_error TEXT,
   fbtrace_id TEXT,
@@ -48,7 +48,7 @@ ALTER TABLE public.capi_events
   DROP CONSTRAINT IF EXISTS capi_events_status_check;
 ALTER TABLE public.capi_events
   ADD CONSTRAINT capi_events_status_check
-  CHECK (status IN ('pending', 'sent', 'failed', 'abandoned', 'skipped_no_attribution'));
+  CHECK (status IN ('pending', 'sent', 'failed', 'abandoned', 'skipped_no_attribution', 'needs_attribution_review'));
 
 ALTER TABLE public.capi_events
   ADD COLUMN IF NOT EXISTS next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now(),
