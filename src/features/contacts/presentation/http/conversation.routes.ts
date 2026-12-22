@@ -4,11 +4,13 @@ import type { ConversationReplySender } from "@/features/contacts/application/co
 import { createConversationListRouter } from "./conversation-list.routes";
 import { createConversationMessageRouter } from "./conversation-messages.routes";
 import { createConversationWorkflowRouter } from "./conversation-workflow.routes";
+import { createCommercialQualificationRouter } from "./commercial-qualification.routes";
 
 export function createConversationRouter(pool: Pool, replySender?: ConversationReplySender): express.Router {
   const router = express.Router();
   router.use(createConversationListRouter(pool));
   router.use(createConversationMessageRouter(pool, replySender));
   router.use(createConversationWorkflowRouter(pool));
+  router.use(createCommercialQualificationRouter(pool));
   return router;
 }

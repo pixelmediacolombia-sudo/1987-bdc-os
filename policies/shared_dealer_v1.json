@@ -1,5 +1,6 @@
 {
   "version": "shared_dealer_v1",
+  "commercialQualification": { "requireBdcReview": true },
   "downPayment": { "min": null, "max": null, "currency": "USD" },
   "quietHours": { "enabled": false, "start": null, "end": null },
   "humanHandoff": { "enabled": true, "triggers": ["stop_ai", "consent_denied", "customer_requests_human"] },

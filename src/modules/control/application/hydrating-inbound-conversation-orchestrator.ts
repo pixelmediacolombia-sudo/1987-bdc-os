@@ -58,8 +58,6 @@ export class HydratingInboundConversationOrchestrator implements InboundConversa
     const qualificationFlowEnabledForTenant = Boolean(
       this.qualificationFlow && tenantFlags.qualificationFlowEnabled,
     );
-    const qualificationSignalEnabledForTenant =
-      this.qualificationSignalEnabled && tenantFlags.qualificationSignalEnabled;
 
     if (sofiaEnabledForTenant && this.sofia) {
       const dealerName = context.tenant.dealerName ?? this.sofia.dealerName;
@@ -126,20 +124,9 @@ export class HydratingInboundConversationOrchestrator implements InboundConversa
         hardRuleFailure: result.hardRuleFailure,
         ...(result.response ? { lastResponse: result.response } : {}),
       });
-      if (this.qualificationLedger && result.leadLevel === "A" && !result.hardRuleFailure && result.contactCaptured) {
-        await this.qualificationLedger.updateObjectiveState(
-          input.tenantId,
-          input.contactId,
-          "qualification_completed",
-          {
-            asked: true,
-            answered: true,
-            qualificationCompleted: true,
-            emitQualificationSignal: qualificationSignalEnabledForTenant,
-            ...(input.messages.at(-1)?.externalId ? { sourceExternalId: input.messages.at(-1)!.externalId } : {}),
-          },
-        );
-      }
+      // Sofia's A/B/C level is conversational guidance. Only a separate BDC
+      // commercial review may advance the commercial state; PO-M03 owns any
+      // later CAPI signal from that state.
       let handoffFailed = false;
       if (
         handoffRequested &&

@@ -75,6 +75,7 @@ export class QualificationSignalWorker {
       if (this.nodeEnv === "production" && event.testEventCode) {
         throw new QualificationDeliveryError("meta_test_event_code must be null in production", 400);
       }
+      assertAllowedMetaPayload(event.payloadSent);
       const result = await this.metaProvider.send({
         datasetId: event.datasetId,
         accessToken: event.accessToken ?? this.cryptor.decrypt(event.encryptedAccessToken!),
@@ -96,6 +97,23 @@ export class QualificationSignalWorker {
     return true;
   }
 
+}
+
+function assertAllowedMetaPayload(payload: Record<string, unknown>): void {
+  const data = Array.isArray(payload.data) ? payload.data[0] : undefined;
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    throw new QualificationDeliveryError("Meta CAPI payload is invalid", 400);
+  }
+  const custom = (data as Record<string, unknown>).custom_data;
+  if (!custom || typeof custom !== "object" || Array.isArray(custom)
+      || Object.keys(custom).some((key) => !["dealer", "objectives_answered", "lead_source"].includes(key))) {
+    throw new QualificationDeliveryError("Meta CAPI payload includes unsupported custom data", 400);
+  }
+  const user = (data as Record<string, unknown>).user_data;
+  if (!user || typeof user !== "object" || Array.isArray(user)
+      || Object.keys(user).some((key) => !["external_id", "ph", "em", "ctwa_clid"].includes(key))) {
+    throw new QualificationDeliveryError("Meta CAPI payload includes unsupported user data", 400);
+  }
 }
 
 function isRetryable(error: unknown): boolean {

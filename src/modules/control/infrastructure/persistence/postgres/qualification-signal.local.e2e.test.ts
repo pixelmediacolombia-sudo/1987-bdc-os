@@ -47,7 +47,6 @@ test("local CAPI completion persists and delivers only enabled dealer events", {
     for (const [index, tenantId] of tenantIds.entries()) {
       await fixture.query("BEGIN");
       try {
-        await fixture.query("SET LOCAL ROLE bdc");
         await fixture.query("SELECT set_config('app.tenant_id', $1, true)", [tenantId]);
         await fixture.query(
           `INSERT INTO public.tenants
@@ -86,6 +85,14 @@ test("local CAPI completion persists and delivers only enabled dealer events", {
            VALUES ($1,$2,$3,$4,$5,$6,'whatsapp',$7,$8)`,
           [touchpointIds[index], tenantId, contactIds[index], conversationIds[index], messageIds[index],
             `capi-source-${index}`, `local-click-${index + 1}`, `local-ad-${index + 1}`],
+        );
+        await fixture.query(
+          `INSERT INTO public.commercial_qualification
+            (tenant_id,contact_id,status,reason_code,rule_version,policy_version,source_message_id,
+             specific_request,purchase_window,intent_confirmed,contact_reachable,revision)
+           VALUES ($1,$2,'ready_to_advance','bdc_confirmed','commercial_qualification_v1',
+                   'shared_dealer_v1',$3,'Synthetic vehicle request','this_month',true,true,1)`,
+          [tenantId, contactIds[index], messageIds[index]],
         );
         await repository.enqueueWithinTransaction(fixture, {
           tenantId, providerContactId: `capi-local:${contactIds[index]}`, ledgerEntryId: ledgerIds[index]!,
@@ -132,8 +139,8 @@ test("local CAPI completion persists and delivers only enabled dealer events", {
     for (const tenantId of tenantIds) {
       await fixture.query("BEGIN");
       try {
-        await fixture.query("SET LOCAL ROLE bdc");
         await fixture.query("SELECT set_config('app.tenant_id', $1, true)", [tenantId]);
+        await fixture.query("DELETE FROM public.commercial_qualification WHERE tenant_id = $1", [tenantId]);
         await fixture.query("DELETE FROM public.tenants WHERE dealer_id = $1", [tenantId]);
         await fixture.query("COMMIT");
       } catch (error) {

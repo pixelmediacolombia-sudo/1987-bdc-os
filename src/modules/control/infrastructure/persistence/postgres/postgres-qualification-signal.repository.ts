@@ -25,11 +25,6 @@ type DealerMetaRow = {
   meta_event_name: string | null;
   meta_test_event_code: string | null;
 };
-type SofiaSignalRow = {
-  lead_level: "A" | "B" | "C";
-  push_accepted: boolean | null;
-  has_trade_in: boolean | null;
-};
 
 export class PostgresQualificationSignalRepository implements QualificationCompletionPort, QualificationSignalRepository {
   constructor(
@@ -59,18 +54,6 @@ export class PostgresQualificationSignalRepository implements QualificationCompl
     const dealerRow = dealer.rows[0];
     if (!dealerRow) throw new Error("Qualification completion dealer was not found");
     if (!dealerRow.qualification_signal_enabled) return;
-
-    const sofia = await client.query<SofiaSignalRow>(
-      `SELECT lead_level, push_accepted, has_trade_in
-         FROM public.sofia_conversation_state
-        WHERE tenant_id = $1 AND contact_id = $2
-        LIMIT 1`,
-      [input.tenantId, contactRow.id],
-    );
-    // Sofia level C is intentionally excluded from both the qualification
-    // signal and its operational tag. A missing Sofia row preserves the
-    // existing Ticket 8.5 compatibility path until Sofia is enabled.
-    if (sofia.rows[0]?.lead_level === "C") return;
 
     const answered = await client.query<{ count: string }>(
       `SELECT COUNT(*)::text AS count
@@ -117,9 +100,6 @@ export class PostgresQualificationSignalRepository implements QualificationCompl
       email: contactRow.email ?? undefined,
       ctwaClid: attributionStatus === "verified_click" ? source?.ctwa_clid ?? undefined : undefined,
       objectivesAnswered: Number.parseInt(answered.rows[0]?.count ?? "0", 10),
-      ...(sofia.rows[0]?.lead_level ? { leadLevel: sofia.rows[0].lead_level } : {}),
-      ...(sofia.rows[0]?.push_accepted === null || sofia.rows[0]?.push_accepted === undefined ? {} : { pushAccepted: sofia.rows[0].push_accepted }),
-      ...(sofia.rows[0]?.has_trade_in === null || sofia.rows[0]?.has_trade_in === undefined ? {} : { hasTradeIn: sofia.rows[0].has_trade_in }),
     });
 
     await client.query(
@@ -171,6 +151,9 @@ export class PostgresQualificationSignalRepository implements QualificationCompl
                 t.meta_capi_enabled
              FROM public.capi_events AS e
              JOIN public.tenants AS t ON t.dealer_id = e.dealer_id
+             JOIN public.commercial_qualification AS cq
+               ON cq.tenant_id=e.dealer_id AND cq.contact_id=e.contact_id
+              AND cq.status='ready_to_advance' AND cq.source_message_id=e.source_message_id
             WHERE e.dealer_id = $1
               AND t.qualification_signal_enabled = true
               AND e.status = 'pending'

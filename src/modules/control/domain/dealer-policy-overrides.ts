@@ -1,6 +1,7 @@
 import type { PolicyPack } from "@/modules/memory/domain/hydrated-context";
 
 export type DealerPolicyOverrides = {
+  commercialQualification?: { requireBdcReview?: boolean };
   downPayment?: { min?: number | null; max?: number | null };
   vehicleDownPayments?: {
     sedan?: { min?: number | null; target?: number | null };
@@ -18,7 +19,7 @@ export type ActiveDealerPolicyOverride = {
   overrides: DealerPolicyOverrides;
 };
 
-const ALLOWED_ROOT_KEYS = new Set(["downPayment", "vehicleDownPayments", "quietHours", "responseSlaMinutes"]);
+const ALLOWED_ROOT_KEYS = new Set(["downPayment", "vehicleDownPayments", "quietHours", "responseSlaMinutes", "commercialQualification"]);
 const TIME_PATTERN = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 const MAX_DOWN_PAYMENT_USD = 100_000;
 const VEHICLE_KEYS = new Set(["sedan", "suv", "truck", "other"]);
@@ -37,6 +38,14 @@ export function normalizeDealerPolicyOverrides(input: unknown): DealerPolicyOver
     if (!ALLOWED_ROOT_KEYS.has(key)) throw new DealerPolicyValidationError("No se permite sobrescribir la regla " + key + ".");
   }
   const normalized: DealerPolicyOverrides = {};
+  if (input.commercialQualification !== undefined) {
+    if (!isRecord(input.commercialQualification)
+        || Object.keys(input.commercialQualification).some((key) => key !== "requireBdcReview")
+        || typeof input.commercialQualification.requireBdcReview !== "boolean") {
+      throw new DealerPolicyValidationError("La revisión BDC debe indicarse como activa o inactiva.");
+    }
+    normalized.commercialQualification = { requireBdcReview: input.commercialQualification.requireBdcReview };
+  }
   if (input.responseSlaMinutes !== undefined) {
     if (!Number.isInteger(input.responseSlaMinutes) || (input.responseSlaMinutes as number) < 1 || (input.responseSlaMinutes as number) > 1440) {
       throw new DealerPolicyValidationError("El plazo de respuesta debe estar entre 1 y 1440 minutos.");
@@ -187,6 +196,7 @@ export function applyDealerPolicyOverrides(baseline: PolicyPack, input: unknown,
   return {
     ...baseline,
     version: version ? baseline.version + "+dealer-" + version : baseline.version,
+    commercialQualification: { requireBdcReview: overrides.commercialQualification?.requireBdcReview ?? baseline.commercialQualification?.requireBdcReview ?? true },
     downPayment,
     quietHours,
     ...(sofia ? { sofia } : {}),

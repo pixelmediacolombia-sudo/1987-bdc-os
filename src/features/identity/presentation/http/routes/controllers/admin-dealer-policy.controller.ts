@@ -182,6 +182,7 @@ function policySummary(policy: PolicyPack, customNames: string[] = [], responseS
       other: customNames.map((name) => ({ name, ...range(normalizeVehicleCategoryKey(name)) })),
     },
     quietHours: { enabled: policy.quietHours.enabled, start: policy.quietHours.start, end: policy.quietHours.end },
+    commercialQualification: { requireBdcReview: policy.commercialQualification?.requireBdcReview ?? true },
     responseSlaMinutes: responseSlaMinutes ?? null,
   };
 }

@@ -12,6 +12,7 @@ export type TenantFeatureFlags = {
 
 export type PolicyPack = {
   version: string;
+  commercialQualification?: { requireBdcReview: boolean };
   downPayment: {
     min: number | null;
     max: number | null;
