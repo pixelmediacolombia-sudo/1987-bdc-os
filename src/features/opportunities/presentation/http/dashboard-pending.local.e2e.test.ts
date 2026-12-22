@@ -4,6 +4,7 @@ import test from "node:test";
 import type { Request, Response } from "express";
 import { Pool } from "pg";
 import { OpportunitiesController } from "./controllers/opportunities.controller";
+import { ensureConversationResponseCycles } from "@/features/contacts/infrastructure/persistence/postgres/conversation-response-cycles.migration";
 
 const localE2E = process.env.DASHBOARD_PENDING_E2E === "1" && Boolean(process.env.DATABASE_URL);
 
@@ -17,6 +18,8 @@ test("reading, automation and reassignment keep a human reply pending", { skip: 
   const policyId = randomUUID();
   const token = randomBytes(32).toString("base64url");
   const tokenHash = createHash("sha256").update(token).digest("hex");
+  const advisorToken = randomBytes(32).toString("base64url");
+  const advisorTokenHash = createHash("sha256").update(advisorToken).digest("hex");
   const messageIds: string[] = [];
   try {
     await pool.query("INSERT INTO public.app_users (id,email,display_name,account_type,status) VALUES ($1,$2,'Advisor QA','user','active')", [userId, `pending-${userId}@example.test`]);
@@ -34,6 +37,7 @@ test("reading, automation and reassignment keep a human reply pending", { skip: 
     );
     await pool.query("INSERT INTO public.dealer_policy_active (tenant_id,version_id) VALUES ($1,$2)", [dealerId, policyId]);
     await pool.query("INSERT INTO public.app_sessions (user_id,token_hash,expires_at) VALUES ($1,$2,now()+interval '10 minutes')", [managerId, tokenHash]);
+    await pool.query("INSERT INTO public.app_sessions (user_id,token_hash,expires_at) VALUES ($1,$2,now()+interval '10 minutes')", [userId, advisorTokenHash]);
     await pool.query(
       `INSERT INTO public.contacts (id,tenant_id,provider_contact_id,display_name,preferred_language,consent_state)
        VALUES ($1,$2,$3,'Waiting client','es','unknown')`, [contactId, dealerId, `pending:${contactId}`],
@@ -48,12 +52,17 @@ test("reading, automation and reassignment keep a human reply pending", { skip: 
       messageIds.push(id);
       await pool.query(
         `INSERT INTO public.messages (id,tenant_id,conversation_id,direction,sender_type,sender_user_id,content,status,created_at)
-         VALUES ($1,$2,$3,$4,$5,$6,'Synthetic message',$7,now()-($8::int*interval '1 minute'))`,
-        [id, dealerId, conversationId, direction, senderType, senderUserId, status, minutesAgo],
+         VALUES ($1,$2,$3,$4,$5,$6,$9,$7,now()-($8::int*interval '1 minute'))`,
+        [id, dealerId, conversationId, direction, senderType, senderUserId, status, minutesAgo, `Synthetic message ${minutesAgo}`],
       );
+      return id;
     };
+    const cycles = async () => (await pool.query<{
+      opening_message_id: string; last_inbound_message_id: string; closing_message_id: string | null;
+      opened_at: Date; last_inbound_at: Date; closed_at: Date | null;
+    }>("SELECT opening_message_id,last_inbound_message_id,closing_message_id,opened_at,last_inbound_at,closed_at FROM public.conversation_response_cycles WHERE tenant_id=$1 AND conversation_id=$2 ORDER BY opened_at", [dealerId, conversationId])).rows;
     const controller = new OpportunitiesController(pool);
-    const dashboard = async () => {
+    const dashboard = async (sessionToken = token) => {
       let status = 200;
       let body: any;
       const response = {
@@ -61,32 +70,57 @@ test("reading, automation and reassignment keep a human reply pending", { skip: 
         status(value: number) { status = value; return this; },
         json(value: unknown) { body = value; return this; },
       } as unknown as Response;
-      const request = { headers: { cookie: `bdc_os_session=${token}` }, query: { dealerId } } as unknown as Request;
+      const request = { headers: { cookie: `bdc_os_session=${sessionToken}` }, query: { dealerId } } as unknown as Request;
       await controller.getDashboard(request, response);
       assert.equal(status, 200, JSON.stringify(body));
-      return body as { metrics: { unreadConversations: number; pendingResponses: number }; attention: Array<{ id: string; waitingSince: string; dueAt: string | null; assignedUserName: string | null; consentState: string }> };
+      return body as { metrics: { unreadConversations: number; pendingResponses: number }; attention: Array<{ id: string; waitingSince: string; lastInboundAt: string; dueAt: string | null; summary: string; assignedUserName: string | null; consentState: string }> };
     };
-    await addMessage("inbound", "client", null, "received", 5);
+    const firstInboundId = await addMessage("inbound", "client", null, "received", 52);
     const first = await dashboard();
     assert.equal(first.metrics.unreadConversations, 0);
     assert.equal(first.metrics.pendingResponses, 1);
+    assert.equal((await dashboard(advisorToken)).metrics.pendingResponses, 0);
     const waitingSince = first.attention[0]?.waitingSince;
+    assert.equal((await cycles())[0]?.opening_message_id, firstInboundId);
     assert.equal(new Date(first.attention[0]!.dueAt!).getTime() - new Date(waitingSince!).getTime(), 45 * 60_000);
-    await addMessage("outbound", "automation", null, "sent", 4);
+    await addMessage("outbound", "automation", null, "sent", 42);
     assert.equal((await dashboard()).metrics.pendingResponses, 1);
+    const reminderId = await addMessage("inbound", "client", null, "received", 12);
+    const repeated = await dashboard();
+    assert.equal(new Date(repeated.attention[0]!.waitingSince).toISOString(), new Date(waitingSince!).toISOString());
+    assert.equal(new Date(repeated.attention[0]!.dueAt!).getTime(), new Date(waitingSince!).getTime() + 45 * 60_000);
+    assert.ok(new Date(repeated.attention[0]!.lastInboundAt).getTime() > new Date(waitingSince!).getTime());
+    assert.equal(repeated.attention[0]!.summary, "Synthetic message 12");
+    assert.equal((await cycles())[0]?.last_inbound_message_id, reminderId);
+    assert.equal((await cycles())[0]?.opening_message_id, firstInboundId);
     await pool.query("UPDATE public.conversations SET assigned_user_id=$2 WHERE id=$1", [conversationId, userId]);
     const reassigned = await dashboard();
     assert.equal(reassigned.metrics.pendingResponses, 1);
+    assert.equal((await dashboard(advisorToken)).metrics.pendingResponses, 1);
     assert.equal(new Date(reassigned.attention[0]!.waitingSince).toISOString(), new Date(waitingSince!).toISOString());
     assert.equal(reassigned.attention[0]?.assignedUserName, "Advisor QA");
     await pool.query("UPDATE public.contacts SET consent_state='denied' WHERE id=$1", [contactId]);
     assert.equal((await dashboard()).attention[0]?.consentState, "denied");
-    await addMessage("outbound", "agent", userId, "sent", 3);
-    assert.equal((await dashboard()).metrics.pendingResponses, 0);
-    await addMessage("inbound", "client", null, "received", 2);
+    // A draft created before the customer's message still closes the wait when sent.
+    const draftId = await addMessage("outbound", "agent", userId, "pending", 60);
     assert.equal((await dashboard()).metrics.pendingResponses, 1);
+    await pool.query("UPDATE public.messages SET status='sent' WHERE id=$1", [draftId]);
+    assert.equal((await dashboard()).metrics.pendingResponses, 0);
+    assert.equal((await cycles())[0]?.closing_message_id, draftId);
+    assert.ok((await cycles())[0]?.closed_at);
+    assert.ok(Math.abs((await cycles())[0]!.closed_at!.getTime() - new Date(waitingSince!).getTime() - 52 * 60_000) < 10_000);
+    await ensureConversationResponseCycles(pool);
+    assert.equal((await dashboard()).metrics.pendingResponses, 0);
+    assert.equal((await cycles()).length, 1);
+    const nextInboundId = await addMessage("inbound", "client", null, "received", 2);
+    const nextCycle = await dashboard();
+    assert.equal(nextCycle.metrics.pendingResponses, 1);
+    assert.ok(new Date(nextCycle.attention[0]!.waitingSince).getTime() > new Date(waitingSince!).getTime());
+    assert.equal((await cycles()).length, 2);
+    assert.equal((await cycles())[1]?.opening_message_id, nextInboundId);
   } finally {
     await pool.query("DELETE FROM public.app_sessions WHERE token_hash=$1", [tokenHash]);
+    await pool.query("DELETE FROM public.app_sessions WHERE token_hash=$1", [advisorTokenHash]);
     await pool.query("DELETE FROM public.messages WHERE id = ANY($1::uuid[])", [messageIds]);
     await pool.query("DELETE FROM public.conversations WHERE id=$1", [conversationId]);
     await pool.query("DELETE FROM public.contacts WHERE id=$1", [contactId]);

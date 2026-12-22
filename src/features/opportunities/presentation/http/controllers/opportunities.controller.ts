@@ -34,28 +34,24 @@ export class OpportunitiesController {
           SELECT cv.id::text AS id, c.id::text AS "contactId",
             COALESCE(NULLIF(c.display_name,''), c.phone, c.email, 'Contacto sin nombre') AS name,
             cv.channel, cv.last_activity AS "lastActivity", inbound.content AS summary,
-            inbound.created_at AS "waitingSince",
-            inbound.created_at + ((policy.overrides->>'responseSlaMinutes')::int * interval '1 minute') AS "dueAt",
+            inbound.created_at AS "lastInboundAt",
+            cycle.opened_at AS "waitingSince",
+            cycle.opened_at + ((policy.overrides->>'responseSlaMinutes')::int * interval '1 minute') AS "dueAt",
             assignee.display_name AS "assignedUserName",
             c.consent_state AS "consentState"
           FROM public.conversations cv
+          JOIN public.conversation_response_cycles cycle
+            ON cycle.tenant_id=cv.tenant_id AND cycle.conversation_id=cv.id AND cycle.closed_at IS NULL
           JOIN public.contacts c ON c.id=cv.contact_id AND c.tenant_id=cv.tenant_id
           JOIN LATERAL (
             SELECT m.id,m.created_at,m.content FROM public.messages m
             WHERE m.tenant_id=cv.tenant_id AND m.conversation_id=cv.id AND m.direction='inbound'
             ORDER BY m.created_at DESC,m.id DESC LIMIT 1
           ) inbound ON true
-          LEFT JOIN LATERAL (
-            SELECT m.id,m.created_at FROM public.messages m
-            WHERE m.tenant_id=cv.tenant_id AND m.conversation_id=cv.id AND m.direction='outbound'
-              AND m.sender_user_id IS NOT NULL AND m.status='sent'
-            ORDER BY m.created_at DESC,m.id DESC LIMIT 1
-          ) human_reply ON true
           LEFT JOIN public.app_users assignee ON assignee.id=cv.assigned_user_id AND assignee.status='active'
           LEFT JOIN public.dealer_policy_active active_policy ON active_policy.tenant_id=cv.tenant_id
           LEFT JOIN public.dealer_policy_versions policy ON policy.id=active_policy.version_id AND policy.tenant_id=cv.tenant_id
           WHERE cv.tenant_id=$1::uuid AND cv.state='open' AND ($2::uuid IS NULL OR cv.assigned_user_id=$2::uuid)
-            AND (human_reply.id IS NULL OR (human_reply.created_at,human_reply.id) < (inbound.created_at,inbound.id))
         ) SELECT *, count(*) OVER()::int AS "pendingResponses" FROM pending
           ORDER BY "waitingSince" ASC,id ASC LIMIT 8`, [dealerId, advisorId]);
         const activities = await client.query(`SELECT id::text AS id, category, action, summary, created_at AS "createdAt" FROM public.admin_audit_events WHERE target_tenant_id=$1::uuid AND category IN ('contacts','opportunities') AND ($2::uuid IS NULL OR actor_user_id=$2::uuid) ORDER BY created_at DESC LIMIT 5`, [dealerId, advisorId]);

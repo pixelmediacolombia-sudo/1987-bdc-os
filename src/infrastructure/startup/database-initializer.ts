@@ -10,6 +10,7 @@ import { ensureInternalDiagnosticAuditTable } from "@/presentation/http/internal
 import { ensureIdentityTables } from "@/features/identity/infrastructure/persistence/postgres/identity.migration";
 import { ensureConversationWorkflowColumns } from "@/features/contacts/infrastructure/persistence/postgres/conversation-workflow.migration";
 import { ensureConversationMessageDelivery } from "@/features/contacts/infrastructure/persistence/postgres/conversation-messages.migration";
+import { ensureConversationResponseCycles } from "@/features/contacts/infrastructure/persistence/postgres/conversation-response-cycles.migration";
 import { ensureAdminAuditTable } from "@/features/identity/infrastructure/persistence/postgres/admin-audit.migration";
 import { ensureAdminControls } from "@/features/identity/infrastructure/persistence/postgres/admin-controls.migration";
 import { ensureTenantRowLevelSecurity } from "@/features/identity/infrastructure/persistence/postgres/tenant-rls.migration";
@@ -33,6 +34,7 @@ export async function initializeDatabase(pool: Pool, runtimeRole = "bdc"): Promi
   await ensureIdentityTables(pool);
   await ensureConversationWorkflowColumns(pool);
   await ensureConversationMessageDelivery(pool);
+  await ensureConversationResponseCycles(pool);
   await ensureAdminAuditTable(pool);
   await ensureAdminControls(pool, runtimeRole);
   await ensureOpportunitiesTable(pool);
