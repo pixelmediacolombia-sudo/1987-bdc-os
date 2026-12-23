@@ -37,8 +37,12 @@ export class OpportunitiesController {
             inbound.created_at AS "lastInboundAt",
             cycle.opened_at AS "waitingSince",
             cycle.opened_at + ((policy.overrides->>'responseSlaMinutes')::int * interval '1 minute') AS "dueAt",
+            cv.assigned_user_id::text AS "assignedUserId",
             assignee.display_name AS "assignedUserName",
-            c.consent_state AS "consentState"
+            c.consent_state AS "consentState",
+            appointment.status AS "appointmentStatus",
+            appointment.starts_at AS "appointmentStartsAt",
+            appointment.title AS "appointmentTitle"
           FROM public.conversations cv
           JOIN public.conversation_response_cycles cycle
             ON cycle.tenant_id=cv.tenant_id AND cycle.conversation_id=cv.id AND cycle.closed_at IS NULL
@@ -49,11 +53,24 @@ export class OpportunitiesController {
             ORDER BY m.created_at DESC,m.id DESC LIMIT 1
           ) inbound ON true
           LEFT JOIN public.app_users assignee ON assignee.id=cv.assigned_user_id AND assignee.status='active'
+          LEFT JOIN LATERAL (
+            SELECT a.status,a.starts_at,a.title FROM public.appointments a
+            WHERE a.tenant_id=cv.tenant_id AND a.contact_id=cv.contact_id
+              AND a.status IN ('scheduled','confirmed','no_show')
+            ORDER BY a.starts_at DESC,a.id DESC LIMIT 1
+          ) appointment ON true
           LEFT JOIN public.dealer_policy_active active_policy ON active_policy.tenant_id=cv.tenant_id
           LEFT JOIN public.dealer_policy_versions policy ON policy.id=active_policy.version_id AND policy.tenant_id=cv.tenant_id
           WHERE cv.tenant_id=$1::uuid AND cv.state='open' AND ($2::uuid IS NULL OR cv.assigned_user_id=$2::uuid)
         ) SELECT *, count(*) OVER()::int AS "pendingResponses" FROM pending
-          ORDER BY "waitingSince" ASC,id ASC LIMIT 8`, [dealerId, advisorId]);
+          ORDER BY CASE
+            WHEN "consentState"='denied' THEN 0
+            WHEN "dueAt" < now() THEN 1
+            WHEN "assignedUserId" IS NULL THEN 2
+            WHEN "appointmentStatus"='no_show' THEN 3
+            WHEN "appointmentStatus" IN ('scheduled','confirmed') THEN 4
+            ELSE 5
+          END, "waitingSince" ASC,id ASC LIMIT 8`, [dealerId, advisorId]);
         const activities = await client.query(`SELECT id::text AS id, category, action, summary, created_at AS "createdAt" FROM public.admin_audit_events WHERE target_tenant_id=$1::uuid AND category IN ('contacts','opportunities') AND ($2::uuid IS NULL OR actor_user_id=$2::uuid) ORDER BY created_at DESC LIMIT 5`, [dealerId, advisorId]);
         return { metrics: { ...counts.rows[0], pendingResponses: attention.rows[0]?.pendingResponses ?? 0 }, attention: attention.rows.map(({ pendingResponses: _count, ...row }) => row), activities: activities.rows };
       });

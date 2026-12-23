@@ -4,6 +4,7 @@ import test from "node:test";
 import type { Request, Response } from "express";
 import { Pool } from "pg";
 import { OpportunitiesController } from "./controllers/opportunities.controller";
+import { ensureAppointmentsTables } from "@/features/appointments/infrastructure/persistence/postgres/appointments.migration";
 import { ensureConversationResponseCycles } from "@/features/contacts/infrastructure/persistence/postgres/conversation-response-cycles.migration";
 
 const localE2E = process.env.DASHBOARD_PENDING_E2E === "1" && Boolean(process.env.DATABASE_URL);
@@ -22,6 +23,7 @@ test("reading, automation and reassignment keep a human reply pending", { skip: 
   const advisorTokenHash = createHash("sha256").update(advisorToken).digest("hex");
   const messageIds: string[] = [];
   try {
+    await ensureAppointmentsTables(pool);
     await pool.query("INSERT INTO public.app_users (id,email,display_name,account_type,status) VALUES ($1,$2,'Advisor QA','user','active')", [userId, `pending-${userId}@example.test`]);
     await pool.query("INSERT INTO public.app_users (id,email,display_name,account_type,status) VALUES ($1,$2,'Manager QA','user','active')", [managerId, `pending-manager-${managerId}@example.test`]);
     await pool.query(
@@ -73,7 +75,7 @@ test("reading, automation and reassignment keep a human reply pending", { skip: 
       const request = { headers: { cookie: `bdc_os_session=${sessionToken}` }, query: { dealerId } } as unknown as Request;
       await controller.getDashboard(request, response);
       assert.equal(status, 200, JSON.stringify(body));
-      return body as { metrics: { unreadConversations: number; pendingResponses: number }; attention: Array<{ id: string; waitingSince: string; lastInboundAt: string; dueAt: string | null; summary: string; assignedUserName: string | null; consentState: string }> };
+      return body as { metrics: { unreadConversations: number; pendingResponses: number }; attention: Array<{ id: string; waitingSince: string; lastInboundAt: string; dueAt: string | null; summary: string; assignedUserId: string | null; assignedUserName: string | null; consentState: string; appointmentStatus: string | null; appointmentTitle: string | null }> };
     };
     const firstInboundId = await addMessage("inbound", "client", null, "received", 52);
     const first = await dashboard();
@@ -99,6 +101,31 @@ test("reading, automation and reassignment keep a human reply pending", { skip: 
     assert.equal((await dashboard(advisorToken)).metrics.pendingResponses, 1);
     assert.equal(new Date(reassigned.attention[0]!.waitingSince).toISOString(), new Date(waitingSince!).toISOString());
     assert.equal(reassigned.attention[0]?.assignedUserName, "Advisor QA");
+    assert.equal(reassigned.attention[0]?.assignedUserId, userId);
+    const appointmentId = randomUUID();
+    await pool.query("INSERT INTO public.appointments (id,tenant_id,contact_id,assigned_user_id,title,starts_at,ends_at,status,created_by_user_id) VALUES ($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5,now()-interval '1 day',now()-interval '23 hours','no_show',$4::uuid)",
+      [appointmentId, dealerId, contactId, userId, "Visita QA"]);
+    const withAppointment = await dashboard();
+    assert.equal(withAppointment.attention[0]?.appointmentStatus, "no_show");
+    assert.equal(withAppointment.attention[0]?.appointmentTitle, "Visita QA");
+    assert.equal(new Date(withAppointment.attention[0]!.waitingSince).toISOString(), new Date(waitingSince!).toISOString());
+    const priorityContactId = randomUUID();
+    const priorityConversationId = randomUUID();
+    const priorityMessageId = randomUUID();
+    await pool.query("INSERT INTO public.contacts (id,tenant_id,provider_contact_id,display_name,preferred_language,consent_state) VALUES ($1,$2,$3,'Blocked client','es','denied')",
+      [priorityContactId, dealerId, `pending:${priorityContactId}`]);
+    await pool.query("INSERT INTO public.conversations (id,tenant_id,contact_id,provider_conversation_id,channel,state,read_at) VALUES ($1,$2,$3,$4,'whatsapp','open',now())",
+      [priorityConversationId, dealerId, priorityContactId, `pending:${priorityConversationId}`]);
+    await pool.query("INSERT INTO public.messages (id,tenant_id,conversation_id,direction,sender_type,content,status,created_at) VALUES ($1,$2,$3,'inbound','client','Opt-out QA','received',now()-interval '1 minute')",
+      [priorityMessageId, dealerId, priorityConversationId]);
+    const ranked = await dashboard();
+    assert.equal(ranked.metrics.pendingResponses, 2);
+    assert.equal(ranked.attention[0]?.id, priorityConversationId);
+    assert.equal(ranked.attention[0]?.consentState, "denied");
+    assert.equal(ranked.attention[1]?.id, conversationId);
+    await pool.query("DELETE FROM public.messages WHERE id=$1", [priorityMessageId]);
+    await pool.query("DELETE FROM public.conversations WHERE id=$1", [priorityConversationId]);
+    await pool.query("DELETE FROM public.contacts WHERE id=$1", [priorityContactId]);
     await pool.query("UPDATE public.contacts SET consent_state='denied' WHERE id=$1", [contactId]);
     assert.equal((await dashboard()).attention[0]?.consentState, "denied");
     // A draft created before the customer's message still closes the wait when sent.
