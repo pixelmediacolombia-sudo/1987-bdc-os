@@ -32,6 +32,8 @@ import { ensureMarketingAttribution } from "@/modules/webhooks/infrastructure/pe
 import { ensureCommercialQualification } from "@/modules/control/infrastructure/persistence/postgres/commercial-qualification.migration";
 import { ensureCommercialSignalLedger } from "@/modules/control/infrastructure/persistence/postgres/commercial-signal-ledger.migration";
 import { ensureCommercialSignalRoutes } from "@/modules/control/infrastructure/persistence/postgres/commercial-signal-routes.migration";
+import { ensureInventoryTables } from "@/features/inventory/infrastructure/persistence/postgres/inventory.migration";
+import { ensureInventoryDemandTables } from "@/features/inventory/infrastructure/persistence/postgres/inventory-demand.migration";
 
 export async function initializeDatabase(pool: Pool, runtimeRole = "bdc"): Promise<void> {
   await ensureWebhookTables(pool);
@@ -63,6 +65,8 @@ export async function initializeDatabase(pool: Pool, runtimeRole = "bdc"): Promi
   await ensureCommercialQualification(pool, runtimeRole);
   await ensureCommercialSignalLedger(pool, runtimeRole);
   await ensureCommercialSignalRoutes(pool, runtimeRole);
+  await ensureInventoryTables(pool, runtimeRole);
+  await ensureInventoryDemandTables(pool, runtimeRole);
   await ensureMetaMessagingTables(pool, runtimeRole);
   await ensureConversationAiShadowTables(pool);
   await ensureInternalDiagnosticAuditTable(pool);

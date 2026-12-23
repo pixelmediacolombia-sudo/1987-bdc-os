@@ -1,6 +1,7 @@
 import type { Pool } from "pg";
+import { quotePostgresIdentifier } from "@/infrastructure/database/postgres-identifier";
 
-export async function ensureInventoryDemandTables(pool: Pool): Promise<void> {
+export async function ensureInventoryDemandTables(pool: Pool, runtimeRole = "bdc"): Promise<void> {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS public.inventory_demand (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -25,6 +26,6 @@ export async function ensureInventoryDemandTables(pool: Pool): Promise<void> {
     CREATE POLICY inventory_demand_tenant ON public.inventory_demand FOR ALL TO PUBLIC
       USING (tenant_id=NULLIF(current_setting('app.tenant_id',true),'')::uuid)
       WITH CHECK (tenant_id=NULLIF(current_setting('app.tenant_id',true),'')::uuid);
-    GRANT SELECT,INSERT,UPDATE ON public.inventory_demand TO bdc;
+    GRANT SELECT,INSERT,UPDATE ON public.inventory_demand TO ${quotePostgresIdentifier(runtimeRole)};
   `);
 }
