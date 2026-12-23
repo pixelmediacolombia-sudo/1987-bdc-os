@@ -16,6 +16,7 @@ function context(overrides: Partial<NonNullable<Parameters<typeof automationMess
     source_created_at: new Date(),
     source_content: "Quiero más información",
     newer_inbound: false,
+    human_outbound: false,
     ...overrides,
   };
 }
@@ -26,6 +27,10 @@ test("allows a current, consented message in the matching Meta conversation", ()
 
 test("suppresses a delivery when the source message is no longer current", () => {
   assert.equal(automationMessageDeliverySuppressionReason(delivery, context({ newer_inbound: true })), "client_replied_after_trigger");
+});
+
+test("suppresses an automatic reply after a human response was sent", () => {
+  assert.equal(automationMessageDeliverySuppressionReason(delivery, context({ human_outbound: true })), "human_took_over");
 });
 
 test("suppresses opt-outs, missing consent, expired windows and unavailable provider IDs", () => {

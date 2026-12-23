@@ -29,6 +29,7 @@ type DeliveryContext = {
   source_created_at: Date | string | null;
   source_content: string | null;
   newer_inbound: boolean;
+  human_outbound: boolean;
 };
 
 export class AutomationMessageDeliveryWorker {
@@ -82,7 +83,11 @@ export class AutomationMessageDeliveryWorker {
               ct.provider_contact_id,src.created_at AS source_created_at,src.content AS source_content,
               EXISTS (SELECT 1 FROM public.messages later WHERE later.tenant_id=cv.tenant_id
                 AND later.conversation_id=cv.id AND later.direction='inbound'
-                AND later.id<>src.id AND later.created_at>=src.created_at) AS newer_inbound
+                AND later.id<>src.id AND later.created_at>=src.created_at) AS newer_inbound,
+              EXISTS (SELECT 1 FROM public.messages human_reply WHERE human_reply.tenant_id=cv.tenant_id
+                AND human_reply.conversation_id=cv.id AND human_reply.direction='outbound'
+                AND human_reply.sender_type='agent' AND human_reply.status='sent'
+                AND human_reply.created_at>=src.created_at) AS human_outbound
          FROM public.automation_message_deliveries d
          JOIN public.conversations cv ON cv.tenant_id=d.tenant_id AND cv.id=d.conversation_id
          JOIN public.contacts ct ON ct.tenant_id=d.tenant_id AND ct.id=d.contact_id
@@ -160,6 +165,7 @@ export function automationMessageDeliverySuppressionReason(delivery: Pick<Delive
   if (context.consent_state !== "granted") return "consent_not_granted";
   if (!context.provider_contact_id || context.provider_contact_id.startsWith("manual:")) return "provider_contact_id_unavailable";
   if (context.newer_inbound) return "client_replied_after_trigger";
+  if (context.human_outbound) return "human_took_over";
   if (/^(?:STOP|SALIR|CANCELAR|BAJA|PARAR|UNSUBSCRIBE|QUIT|END)[.!\s]*$/i.test(context.source_content?.trim() ?? "")) return "opt_out";
   if (Date.now() - new Date(context.source_created_at).getTime() > 24 * 60 * 60 * 1000) return "messaging_window_expired";
   return undefined;

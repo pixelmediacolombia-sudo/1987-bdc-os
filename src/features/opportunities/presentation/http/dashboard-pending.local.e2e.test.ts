@@ -4,6 +4,7 @@ import test from "node:test";
 import type { Request, Response } from "express";
 import { Pool } from "pg";
 import { OpportunitiesController } from "./controllers/opportunities.controller";
+import { ConversationListController } from "@/features/contacts/presentation/http/controllers/conversation-list.controller";
 import { ensureAppointmentsTables } from "@/features/appointments/infrastructure/persistence/postgres/appointments.migration";
 import { ensureConversationResponseCycles } from "@/features/contacts/infrastructure/persistence/postgres/conversation-response-cycles.migration";
 
@@ -77,11 +78,26 @@ test("reading, automation and reassignment keep a human reply pending", { skip: 
       assert.equal(status, 200, JSON.stringify(body));
       return body as { metrics: { unreadConversations: number; pendingResponses: number }; attention: Array<{ id: string; waitingSince: string; lastInboundAt: string; dueAt: string | null; summary: string; assignedUserId: string | null; assignedUserName: string | null; consentState: string; appointmentStatus: string | null; appointmentTitle: string | null }> };
     };
+    const listController = new ConversationListController(pool);
+    const focusedList = async (sessionToken: string, selectedConversationId: string, scopeId = dealerId) => {
+      let status = 200; let body: any;
+      const response = { headersSent: false, status(value: number) { status=value; return this; },
+        json(value: unknown) { body=value; return this; } } as unknown as Response;
+      const request = { headers: { cookie: `bdc_os_session=${sessionToken}` },
+        query: { dealerId: scopeId, conversationId: selectedConversationId } } as unknown as Request;
+      await listController.getConversations(request,response);
+      return { status, body };
+    };
     const firstInboundId = await addMessage("inbound", "client", null, "received", 52);
     const first = await dashboard();
     assert.equal(first.metrics.unreadConversations, 0);
     assert.equal(first.metrics.pendingResponses, 1);
     assert.equal((await dashboard(advisorToken)).metrics.pendingResponses, 0);
+    assert.equal((await focusedList(advisorToken,conversationId)).body.total,0,
+      "unassigned conversations remain outside advisor scope");
+    assert.equal((await focusedList(token,conversationId)).body.conversations[0]?.id,conversationId);
+    assert.equal((await focusedList(token,randomUUID())).body.total,0);
+    assert.equal((await focusedList(token,conversationId,randomUUID())).status,403);
     const waitingSince = first.attention[0]?.waitingSince;
     assert.equal((await cycles())[0]?.opening_message_id, firstInboundId);
     assert.equal(new Date(first.attention[0]!.dueAt!).getTime() - new Date(waitingSince!).getTime(), 45 * 60_000);
@@ -99,6 +115,7 @@ test("reading, automation and reassignment keep a human reply pending", { skip: 
     const reassigned = await dashboard();
     assert.equal(reassigned.metrics.pendingResponses, 1);
     assert.equal((await dashboard(advisorToken)).metrics.pendingResponses, 1);
+    assert.equal((await focusedList(advisorToken,conversationId)).body.conversations[0]?.id,conversationId);
     assert.equal(new Date(reassigned.attention[0]!.waitingSince).toISOString(), new Date(waitingSince!).toISOString());
     assert.equal(reassigned.attention[0]?.assignedUserName, "Advisor QA");
     assert.equal(reassigned.attention[0]?.assignedUserId, userId);

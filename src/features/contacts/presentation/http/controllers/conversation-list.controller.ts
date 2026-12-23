@@ -19,6 +19,10 @@ export class ConversationListController {
       const search = typeof request.query.search === "string" ? request.query.search.trim().slice(0, 120) : "";
       const channel = typeof request.query.channel === "string" ? request.query.channel.trim().toLowerCase() : "";
       const unreadOnly = request.query.unreadOnly === "true";
+      const conversationId = typeof request.query.conversationId === "string" ? request.query.conversationId : "";
+      if (conversationId && !UUID.test(conversationId)) {
+        response.status(400).json({ error: "Selecciona una conversación válida." }); return;
+      }
       if (channel && !["messenger", "instagram", "whatsapp", "facebook"].includes(channel)) {
         response.status(400).json({ error: "El canal seleccionado no es válido." }); return;
       }
@@ -26,6 +30,24 @@ export class ConversationListController {
       const limit = Number.isInteger(rawLimit) ? Math.min(Math.max(rawLimit, 1), 100) : 50;
       const offset = Number.isInteger(rawOffset) ? Math.max(rawOffset, 0) : 0;
       const result = await withTenant(this.pool, dealerId, async (client) => {
+        if (conversationId) {
+          const focused = await client.query<InboxConversationRow>(`
+            SELECT cv.id::text AS id, cv.tenant_id::text AS "dealerId", cv.contact_id::text AS "contactId",
+              c.display_name AS "contactName", c.phone, cv.channel, cv.owner, cv.state,
+              cv.last_activity AS "lastActivity", lm.content AS "lastMessage", lm.direction AS "lastDirection",
+              cv.assigned_user_id::text AS "assignedUserId", assignee.display_name AS "assignedUserName",
+              (cv.read_at IS NOT NULL) AS "isRead"
+            FROM public.conversations cv
+            JOIN public.contacts c ON c.tenant_id=cv.tenant_id AND c.id=cv.contact_id
+            LEFT JOIN public.app_users assignee ON assignee.id=cv.assigned_user_id AND assignee.status='active'
+            LEFT JOIN LATERAL (SELECT m.content,m.direction FROM public.messages m
+              WHERE m.tenant_id=cv.tenant_id AND m.conversation_id=cv.id
+              ORDER BY m.created_at DESC,m.id DESC LIMIT 1) lm ON true
+            WHERE cv.tenant_id=$1::uuid AND cv.id=$2::uuid
+              AND ($3::uuid IS NULL OR cv.assigned_user_id=$3::uuid) LIMIT 1`,
+            [dealerId,conversationId,advisorId]);
+          return { conversations: focused.rows, total: focused.rowCount ?? 0, limit: 1, offset: 0 };
+        }
         const filter = `cv.tenant_id = $1::uuid AND ($7::uuid IS NULL OR cv.assigned_user_id=$7::uuid)
           AND ($2 = '' OR c.display_name ILIKE '%' || $2 || '%' OR c.phone ILIKE '%' || $2 || '%'
             OR c.email ILIKE '%' || $2 || '%' OR lm.content ILIKE '%' || $2 || '%')
