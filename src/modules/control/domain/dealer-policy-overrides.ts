@@ -11,6 +11,8 @@ export type DealerPolicyOverrides = {
   };
   quietHours?: { enabled?: boolean; start?: string | null; end?: string | null };
   responseSlaMinutes?: number;
+  bdcAbandonedAfterMinutes?: number;
+  bdcEscalateAfterMinutes?: number;
 };
 
 export type ActiveDealerPolicyOverride = {
@@ -19,7 +21,7 @@ export type ActiveDealerPolicyOverride = {
   overrides: DealerPolicyOverrides;
 };
 
-const ALLOWED_ROOT_KEYS = new Set(["downPayment", "vehicleDownPayments", "quietHours", "responseSlaMinutes", "commercialQualification"]);
+const ALLOWED_ROOT_KEYS = new Set(["downPayment", "vehicleDownPayments", "quietHours", "responseSlaMinutes", "bdcAbandonedAfterMinutes", "bdcEscalateAfterMinutes", "commercialQualification"]);
 const TIME_PATTERN = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 const MAX_DOWN_PAYMENT_USD = 100_000;
 const VEHICLE_KEYS = new Set(["sedan", "suv", "truck", "other"]);
@@ -51,6 +53,13 @@ export function normalizeDealerPolicyOverrides(input: unknown): DealerPolicyOver
       throw new DealerPolicyValidationError("El plazo de respuesta debe estar entre 1 y 1440 minutos.");
     }
     normalized.responseSlaMinutes = input.responseSlaMinutes as number;
+  }
+  for (const [key, label] of [["bdcAbandonedAfterMinutes", "abandono"], ["bdcEscalateAfterMinutes", "escalación"]] as const) {
+    if (input[key] === undefined) continue;
+    if (!Number.isInteger(input[key]) || (input[key] as number) < 1 || (input[key] as number) > 10080) {
+      throw new DealerPolicyValidationError("El umbral de " + label + " debe estar entre 1 y 10080 minutos.");
+    }
+    normalized[key] = input[key] as number;
   }
   if (input.vehicleDownPayments !== undefined) {
     if (!isRecord(input.vehicleDownPayments)) throw new DealerPolicyValidationError("Los rangos por vehículo no son válidos.");

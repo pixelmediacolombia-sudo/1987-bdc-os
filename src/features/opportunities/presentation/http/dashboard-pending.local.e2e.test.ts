@@ -76,7 +76,7 @@ test("reading, automation and reassignment keep a human reply pending", { skip: 
       const request = { headers: { cookie: `bdc_os_session=${sessionToken}` }, query: { dealerId } } as unknown as Request;
       await controller.getDashboard(request, response);
       assert.equal(status, 200, JSON.stringify(body));
-      return body as { metrics: { unreadConversations: number; pendingResponses: number }; attention: Array<{ id: string; waitingSince: string; lastInboundAt: string; dueAt: string | null; summary: string; assignedUserId: string | null; assignedUserName: string | null; consentState: string; appointmentStatus: string | null; appointmentTitle: string | null }> };
+      return body as { metrics: { unreadConversations: number; pendingResponses: number }; attention: Array<{ id: string; waitingSince: string; lastInboundAt: string; dueAt: string | null; summary: string; assignedUserId: string | null; assignedUserName: string | null; consentState: string; appointmentStatus: string | null; appointmentTitle: string | null; priorNoShowAt: string | null }> };
     };
     const listController = new ConversationListController(pool);
     const focusedList = async (sessionToken: string, selectedConversationId: string, scopeId = dealerId) => {
@@ -126,6 +126,16 @@ test("reading, automation and reassignment keep a human reply pending", { skip: 
     assert.equal(withAppointment.attention[0]?.appointmentStatus, "no_show");
     assert.equal(withAppointment.attention[0]?.appointmentTitle, "Visita QA");
     assert.equal(new Date(withAppointment.attention[0]!.waitingSince).toISOString(), new Date(waitingSince!).toISOString());
+    assert.equal(withAppointment.attention[0]?.priorNoShowAt, null);
+    const laterAppointmentId = randomUUID();
+    await pool.query("INSERT INTO public.appointments (id,tenant_id,contact_id,assigned_user_id,title,starts_at,ends_at,status,created_by_user_id) VALUES ($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5,now()+interval '1 day',now()+interval '25 hours','scheduled',$4::uuid)",
+      [laterAppointmentId, dealerId, contactId, userId, "Nueva visita QA"]);
+    const withNewAppointment = await dashboard();
+    assert.equal(withNewAppointment.attention[0]?.appointmentStatus, "scheduled");
+    assert.equal(withNewAppointment.attention[0]?.appointmentTitle, "Nueva visita QA");
+    assert.ok(withNewAppointment.attention[0]?.priorNoShowAt);
+    assert.ok(new Date(withNewAppointment.attention[0]!.priorNoShowAt!).getTime() < Date.now());
+    assert.equal(new Date((await dashboard(advisorToken)).attention[0]!.priorNoShowAt!).getTime(), new Date(withNewAppointment.attention[0]!.priorNoShowAt!).getTime());
     const priorityContactId = randomUUID();
     const priorityConversationId = randomUUID();
     const priorityMessageId = randomUUID();

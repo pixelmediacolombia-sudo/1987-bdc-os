@@ -37,7 +37,7 @@ export class AdminDealerPolicyController {
         currentVersion: active?.version ?? 0,
         currentOverrides,
         baseline: policySummary(baseline),
-        effective: policySummary(applyDealerPolicyOverrides(baseline, currentOverrides, active?.version), currentOverrides.vehicleDownPayments?.other?.map((entry) => entry.name), currentOverrides.responseSlaMinutes),
+        effective: policySummary(applyDealerPolicyOverrides(baseline, currentOverrides, active?.version), currentOverrides.vehicleDownPayments?.other?.map((entry) => entry.name), currentOverrides.responseSlaMinutes, currentOverrides.bdcAbandonedAfterMinutes, currentOverrides.bdcEscalateAfterMinutes),
         history: history.rows,
         canEdit: !this.allowDealerMembers || await isTenantManager(this.pool, admin.id, dealerId),
       });
@@ -72,7 +72,7 @@ export class AdminDealerPolicyController {
          VALUES ($1, $2, $3, $4::jsonb) RETURNING id::text`, [dealerId, admin.id, active?.version ?? 0, JSON.stringify(overrides)],
       );
       await client.query("COMMIT");
-      response.json({ previewId: preview.rows[0]?.id, expectedVersion: active?.version ?? 0, baseline: policySummary(await this.baseline()), proposed: policySummary(proposed, overrides.vehicleDownPayments?.other?.map((entry) => entry.name), overrides.responseSlaMinutes), overrides });
+      response.json({ previewId: preview.rows[0]?.id, expectedVersion: active?.version ?? 0, baseline: policySummary(await this.baseline()), proposed: policySummary(proposed, overrides.vehicleDownPayments?.other?.map((entry) => entry.name), overrides.responseSlaMinutes, overrides.bdcAbandonedAfterMinutes, overrides.bdcEscalateAfterMinutes), overrides });
     } catch {
       await client.query("ROLLBACK").catch(() => undefined);
       response.status(500).json({ error: "No pudimos preparar la vista previa." });
@@ -105,6 +105,8 @@ export class AdminDealerPolicyController {
         applyDealerPolicyOverrides(await this.baseline(), overrides, version),
         overrides.vehicleDownPayments?.other?.map((entry) => entry.name),
         overrides.responseSlaMinutes,
+        overrides.bdcAbandonedAfterMinutes,
+        overrides.bdcEscalateAfterMinutes,
       );
       const inserted = await client.query<{ id: string }>(
         `INSERT INTO public.dealer_policy_versions (tenant_id, version, base_policy_version, overrides, created_by)
@@ -170,7 +172,7 @@ export class AdminDealerPolicyController {
   }
 }
 
-function policySummary(policy: PolicyPack, customNames: string[] = [], responseSlaMinutes?: number) {
+function policySummary(policy: PolicyPack, customNames: string[] = [], responseSlaMinutes?: number, bdcAbandonedAfterMinutes?: number, bdcEscalateAfterMinutes?: number) {
   const ranges = policy.sofia?.downPaymentRanges ?? {};
   const range = (key: string) => ({ min: ranges[key]?.min ?? null, target: ranges[key]?.max ?? null });
   return {
@@ -184,5 +186,7 @@ function policySummary(policy: PolicyPack, customNames: string[] = [], responseS
     quietHours: { enabled: policy.quietHours.enabled, start: policy.quietHours.start, end: policy.quietHours.end },
     commercialQualification: { requireBdcReview: policy.commercialQualification?.requireBdcReview ?? true },
     responseSlaMinutes: responseSlaMinutes ?? null,
+    bdcAbandonedAfterMinutes: bdcAbandonedAfterMinutes ?? null,
+    bdcEscalateAfterMinutes: bdcEscalateAfterMinutes ?? null,
   };
 }

@@ -29,6 +29,18 @@ test("dealer overrides reject protected groups, invalid ranges, and incomplete e
   assert.equal(normalizeDealerPolicyOverrides({ responseSlaMinutes: 30 }).responseSlaMinutes, 30);
 });
 
+test("BDC thresholds are optional, positive integer dealer values", () => {
+  assert.deepEqual(normalizeDealerPolicyOverrides({}), {});
+  assert.deepEqual(normalizeDealerPolicyOverrides({ bdcAbandonedAfterMinutes: 45, bdcEscalateAfterMinutes: 90 }), {
+    bdcAbandonedAfterMinutes: 45, bdcEscalateAfterMinutes: 90,
+  });
+  for (const field of ["bdcAbandonedAfterMinutes", "bdcEscalateAfterMinutes"] as const) {
+    for (const value of [0, -1, 10081, 1.5, "30", null]) {
+      assert.throws(() => normalizeDealerPolicyOverrides({ [field]: value }), DealerPolicyValidationError);
+    }
+  }
+});
+
 test("dealer quiet hours support overnight schedules", () => {
   const effective = applyDealerPolicyOverrides(baseline, { quietHours: { enabled: true, start: "22:30", end: "06:15" } });
   assert.equal(effective.quietHours.start, "22:30");

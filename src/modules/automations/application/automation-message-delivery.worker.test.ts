@@ -40,6 +40,11 @@ test("suppresses opt-outs, missing consent, expired windows and unavailable prov
   assert.equal(automationMessageDeliverySuppressionReason(delivery, context({ provider_contact_id: null })), "provider_contact_id_unavailable");
 });
 
+test("suppresses a pending delivery after dealer opt-out or human takeover", () => {
+  assert.equal(automationMessageDeliverySuppressionReason(delivery, context({ consent_state: "denied" })), "consent_not_granted");
+  assert.equal(automationMessageDeliverySuppressionReason(delivery, context({ conversation_state: "paused" })), "conversation_closed");
+});
+
 test("suppresses closed conversations and changed channels", () => {
   assert.equal(automationMessageDeliverySuppressionReason(delivery, context({ conversation_state: "closed" })), "conversation_closed");
   assert.equal(automationMessageDeliverySuppressionReason(delivery, context({ conversation_channel: "whatsapp" })), "channel_changed");

@@ -37,12 +37,15 @@ export class OpportunitiesController {
             inbound.created_at AS "lastInboundAt",
             cycle.opened_at AS "waitingSince",
             cycle.opened_at + ((policy.overrides->>'responseSlaMinutes')::int * interval '1 minute') AS "dueAt",
+            (policy.overrides->>'bdcAbandonedAfterMinutes')::int AS "bdcAbandonedAfterMinutes",
+            (policy.overrides->>'bdcEscalateAfterMinutes')::int AS "bdcEscalateAfterMinutes",
             cv.assigned_user_id::text AS "assignedUserId",
             assignee.display_name AS "assignedUserName",
             c.consent_state AS "consentState",
             appointment.status AS "appointmentStatus",
             appointment.starts_at AS "appointmentStartsAt",
-            appointment.title AS "appointmentTitle"
+            appointment.title AS "appointmentTitle",
+            appointment."priorNoShowAt"
           FROM public.conversations cv
           JOIN public.conversation_response_cycles cycle
             ON cycle.tenant_id=cv.tenant_id AND cycle.conversation_id=cv.id AND cycle.closed_at IS NULL
@@ -54,7 +57,13 @@ export class OpportunitiesController {
           ) inbound ON true
           LEFT JOIN public.app_users assignee ON assignee.id=cv.assigned_user_id AND assignee.status='active'
           LEFT JOIN LATERAL (
-            SELECT a.status,a.starts_at,a.title FROM public.appointments a
+            SELECT a.status,a.starts_at,a.title,
+              CASE WHEN a.status IN ('scheduled','confirmed') THEN (
+                SELECT MAX(missed.starts_at) FROM public.appointments missed
+                WHERE missed.tenant_id=a.tenant_id AND missed.contact_id=a.contact_id
+                  AND missed.status='no_show' AND missed.starts_at<a.starts_at
+              ) ELSE NULL END AS "priorNoShowAt"
+            FROM public.appointments a
             WHERE a.tenant_id=cv.tenant_id AND a.contact_id=cv.contact_id
               AND a.status IN ('scheduled','confirmed','no_show')
             ORDER BY a.starts_at DESC,a.id DESC LIMIT 1
@@ -65,7 +74,9 @@ export class OpportunitiesController {
         ) SELECT *, count(*) OVER()::int AS "pendingResponses" FROM pending
           ORDER BY CASE
             WHEN "consentState"='denied' THEN 0
+            WHEN "waitingSince" + ("bdcEscalateAfterMinutes" * interval '1 minute') <= now() THEN 1
             WHEN "dueAt" < now() THEN 1
+            WHEN "waitingSince" + ("bdcAbandonedAfterMinutes" * interval '1 minute') <= now() THEN 2
             WHEN "assignedUserId" IS NULL THEN 2
             WHEN "appointmentStatus"='no_show' THEN 3
             WHEN "appointmentStatus" IN ('scheduled','confirmed') THEN 4

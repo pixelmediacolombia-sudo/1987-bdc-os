@@ -130,13 +130,15 @@ test("dealer users can edit their profile and policy without crossing dealer bou
     assert.equal(response.status, 403);
 
     response = await fetch(base + "/dealer/policies/" + tenantA + "/preview", {
-      method: "POST", headers, body: JSON.stringify({ overrides: { vehicleDownPayments: { sedan: { min: 2500, target: 3000 } }, responseSlaMinutes: 45 } }),
+      method: "POST", headers, body: JSON.stringify({ overrides: { vehicleDownPayments: { sedan: { min: 2500, target: 3000 } }, responseSlaMinutes: 45, bdcAbandonedAfterMinutes: 60, bdcEscalateAfterMinutes: 120 } }),
     });
     assert.equal(response.status, 200);
-    const preview = await response.json() as { previewId: string; expectedVersion: number; proposed: { vehicleDownPayments: { sedan: { min: number; target: number } } } };
+    const preview = await response.json() as { previewId: string; expectedVersion: number; proposed: { vehicleDownPayments: { sedan: { min: number; target: number } }; bdcAbandonedAfterMinutes: number; bdcEscalateAfterMinutes: number } };
     assert.equal(preview.expectedVersion, 1);
     assert.equal(preview.proposed.vehicleDownPayments.sedan.min, 2500);
     assert.equal(preview.proposed.vehicleDownPayments.sedan.target, 3000);
+    assert.equal(preview.proposed.bdcAbandonedAfterMinutes, 60);
+    assert.equal(preview.proposed.bdcEscalateAfterMinutes, 120);
 
     response = await fetch(base + "/dealer/policies/" + tenantA, {
       method: "PUT", headers, body: JSON.stringify({ previewId: preview.previewId }),
@@ -147,10 +149,12 @@ test("dealer users can edit their profile and policy without crossing dealer bou
 
     response = await fetch(base + "/dealer/policies/" + tenantA, { headers });
     assert.equal(response.status, 200);
-    const restored = await response.json() as { currentVersion: number; currentOverrides: { vehicleDownPayments: { sedan: { min: number; target: number } }; responseSlaMinutes: number }; history: Array<{ version: number; created_by_name: string }> };
+    const restored = await response.json() as { currentVersion: number; currentOverrides: { vehicleDownPayments: { sedan: { min: number; target: number } }; responseSlaMinutes: number; bdcAbandonedAfterMinutes: number; bdcEscalateAfterMinutes: number }; history: Array<{ version: number; created_by_name: string }> };
     assert.equal(restored.currentVersion, 2);
     assert.deepEqual(restored.currentOverrides.vehicleDownPayments.sedan, { min: 2500, target: 3000 });
     assert.equal(restored.currentOverrides.responseSlaMinutes, 45);
+    assert.equal(restored.currentOverrides.bdcAbandonedAfterMinutes, 60);
+    assert.equal(restored.currentOverrides.bdcEscalateAfterMinutes, 120);
     assert.equal(restored.history[0]?.version, 2);
     assert.equal(restored.history[0]?.created_by_name, "Policy self-service user");
     assert.equal(restored.history[1]?.version, 1);
