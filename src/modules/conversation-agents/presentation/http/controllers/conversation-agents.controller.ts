@@ -1,6 +1,7 @@
 import express, { type Request, type Response } from "express";
 import type { Pool } from "pg";
 import { dealerUser, isMember, UUID, withTenant } from "@/features/contacts/presentation/http/contacts.route-helpers";
+import { isTenantAdvisor, isTenantManager } from "@/features/identity/application/tenant-membership.service";
 import type { PolicyPackProviderPort } from "@/modules/memory/application/ports/policy-pack.provider.port";
 import { sofiaPolicyFromPolicyPack, type SofiaLeadLevel, type SofiaPolicy } from "@/modules/decisions/domain/sofia-conversation";
 
@@ -35,6 +36,7 @@ export class ConversationAgentsController {
   async getModels(request: Request, response: Response): Promise<void> {
     const access = await this.authorize(request, response, this.queryDealerId(request));
     if (!access) return;
+    if (access.role !== "manager") { response.status(403).json({ error: "Solo el gestor puede configurar asistentes." }); return; }
     if (!this.enabled) { response.status(404).json({ error: "Esta función todavía no está habilitada." }); return; }
     response.json({ models: this.allowedModels, providerConfigured: Boolean(this.draftGenerator) });
   }
@@ -42,10 +44,16 @@ export class ConversationAgentsController {
   async listAgents(request: Request, response: Response): Promise<void> {
     try {
       const dealerId = this.queryDealerId(request);
-      if (!await this.authorize(request, response, dealerId)) return;
+      const access = await this.authorize(request, response, dealerId);
+      if (!access) return;
       if (!this.enabled) { response.status(404).json({ error: "Esta función todavía no está habilitada." }); return; }
       const agents = await withTenant(this.pool, dealerId, async (client) => (await client.query<AgentRow>(
-        `SELECT ${FIELDS} FROM public.conversation_agents WHERE tenant_id=$1::uuid ORDER BY lower(name),id`, [dealerId],
+        access.role === "manager"
+          ? `SELECT ${FIELDS} FROM public.conversation_agents WHERE tenant_id=$1::uuid ORDER BY lower(name),id`
+          : `SELECT id::text AS id,name,''::text AS instructions,model,''::text AS "knowledgeBase",
+                    enabled,created_at AS "createdAt",updated_at AS "updatedAt"
+               FROM public.conversation_agents WHERE tenant_id=$1::uuid AND enabled=true ORDER BY lower(name),id`,
+        [dealerId],
       )).rows);
       response.json({ agents });
     } catch { if (!response.headersSent) response.status(500).json({ error: "No pudimos cargar los asistentes." }); }
@@ -57,6 +65,7 @@ export class ConversationAgentsController {
       if (!access) { response.status(400).json({ error: "Revisa los datos del asistente." }); return; }
       const principal = await this.authorize(request, response, access.dealerId);
       if (!principal) return;
+      if (principal.role !== "manager") { response.status(403).json({ error: "Solo el gestor puede configurar asistentes." }); return; }
       access.userId = principal.userId;
       if (!this.enabled) { response.status(404).json({ error: "Esta función todavía no está habilitada." }); return; }
       if (!this.allowedModels.includes(access.model)) { response.status(422).json({ error: "Selecciona un modelo permitido." }); return; }
@@ -79,6 +88,7 @@ export class ConversationAgentsController {
       if (!access || !UUID.test(agentId)) { response.status(400).json({ error: "Revisa los datos del asistente." }); return; }
       const principal = await this.authorize(request, response, access.dealerId);
       if (!principal) return;
+      if (principal.role !== "manager") { response.status(403).json({ error: "Solo el gestor puede configurar asistentes." }); return; }
       access.userId = principal.userId;
       if (!this.enabled) { response.status(404).json({ error: "Esta función todavía no está habilitada." }); return; }
       if (!this.allowedModels.includes(access.model)) { response.status(422).json({ error: "Selecciona un modelo permitido." }); return; }
@@ -115,7 +125,10 @@ export class ConversationAgentsController {
         if (!agent.enabled) return { kind: "agentDisabled" as const };
         if (!this.allowedModels.includes(agent.model)) return { kind: "modelInvalid" as const };
         const conversation = (await client.query<{ contactId: string }>(
-          `SELECT contact_id::text AS "contactId" FROM public.conversations WHERE tenant_id=$1::uuid AND id=$2::uuid AND state='open'`, [dealerId, conversationId],
+          `SELECT contact_id::text AS "contactId" FROM public.conversations
+            WHERE tenant_id=$1::uuid AND id=$2::uuid AND state='open'
+              AND ($3::uuid IS NULL OR assigned_user_id=$3::uuid)`,
+          [dealerId, conversationId, access.role === "advisor" ? access.userId : null],
         )).rows[0];
         if (!conversation) return { kind: "conversationMissing" as const };
         const tenant = (await client.query<{ dealerName: string | null; policyVersion: string }>(
@@ -171,12 +184,15 @@ export class ConversationAgentsController {
     }
   }
 
-  private async authorize(request: Request, response: Response, dealerId: string): Promise<{ userId: string } | undefined> {
+  private async authorize(request: Request, response: Response, dealerId: string): Promise<{ userId: string; role: "manager" | "advisor" } | undefined> {
     const user = await dealerUser(this.pool, request, response);
     if (!user) return undefined;
     if (!UUID.test(dealerId)) { response.status(400).json({ error: "El dealer no es válido." }); return undefined; }
     if (!await isMember(this.pool, user.id, dealerId)) { response.status(403).json({ error: "No tienes acceso a este dealer." }); return undefined; }
-    return { userId: user.id };
+    if (await isTenantManager(this.pool, user.id, dealerId)) return { userId: user.id, role: "manager" };
+    if (await isTenantAdvisor(this.pool, user.id, dealerId)) return { userId: user.id, role: "advisor" };
+    response.status(403).json({ error: "Esta función requiere un asesor o gestor del dealer." });
+    return undefined;
   }
 
   private queryDealerId(request: Request): string {

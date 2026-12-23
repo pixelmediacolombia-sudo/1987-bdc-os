@@ -26,6 +26,7 @@ import { ensureCrmInboundWebhookTables } from "@/modules/webhooks/infrastructure
 import { ensureConversationAgents } from "@/modules/conversation-agents/infrastructure/persistence/postgres/conversation-agents.migration";
 import { ensureMarketingAttribution } from "@/modules/webhooks/infrastructure/persistence/postgres/marketing-attribution.migration";
 import { ensureCommercialQualification } from "@/modules/control/infrastructure/persistence/postgres/commercial-qualification.migration";
+import { ensureCommercialSignalLedger } from "@/modules/control/infrastructure/persistence/postgres/commercial-signal-ledger.migration";
 
 async function main(): Promise<void> {
   const config = loadAppConfig();
@@ -53,6 +54,7 @@ async function main(): Promise<void> {
     await ensureQualificationSignalTables(pool);
     await ensureMarketingAttribution(pool);
     await ensureCommercialQualification(pool);
+    await ensureCommercialSignalLedger(pool);
     await ensureConversationAiShadowTables(pool);
     await ensureInternalDiagnosticAuditTable(pool);
     const sharedDealerActivated = await ensureSharedDealerPolicy(pool);

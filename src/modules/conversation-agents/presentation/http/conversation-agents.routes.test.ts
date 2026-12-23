@@ -13,7 +13,7 @@ const AGENT_ID = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 const CONVERSATION_ID = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
 const CONTACT_ID = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
 
-function harness(options: { member?: boolean; agentEnabled?: boolean; dealerId?: string; transcriptContent?: string; providerDraft?: string } = {}) {
+function harness(options: { member?: boolean; role?: "manager" | "advisor"; assigned?: boolean; agentEnabled?: boolean; dealerId?: string; transcriptContent?: string; providerDraft?: string } = {}) {
   let generateCalls = 0;
   const mutations: string[] = [];
   const member = options.member ?? true;
@@ -21,13 +21,19 @@ function harness(options: { member?: boolean; agentEnabled?: boolean; dealerId?:
   const pool = {
     query: async () => ({ rows: [{ id: USER_ID, email: "qa@example.test", display_name: "QA", account_type: "user" }], rowCount: 1 }),
     connect: async () => ({
-      query: async (sql: string) => {
+      query: async (sql: string, values?: unknown[]) => {
         if (/^\s*(INSERT|UPDATE|DELETE)\b/i.test(sql)) mutations.push(sql);
-        if (/user_tenant_memberships/.test(sql)) return { rows: member ? [{ role: "manager" }] : [], rowCount: member ? 1 : 0 };
+        if (/user_tenant_memberships/.test(sql)) {
+          const matchesRole = !sql.includes("role='manager'") && !sql.includes("role='advisor'")
+            || sql.includes(`role='${options.role ?? "manager"}'`);
+          return { rows: member && matchesRole ? [{ role: options.role ?? "manager" }] : [], rowCount: member && matchesRole ? 1 : 0 };
+        }
         if (/FROM public\.tenants/.test(sql)) return { rows: [{ dealerName: "Dealer de prueba", policyVersion: "shared_dealer_v1" }], rowCount: 1 };
+        if (/FROM public\.conversation_agents/.test(sql) && /SELECT id::text AS id,name/.test(sql)) return { rows: [{ id: AGENT_ID, name: "Agente QA", instructions: options.role === "advisor" ? "" : "Reglas internas", model: "gpt-6-luna", knowledgeBase: options.role === "advisor" ? "" : "Conocimiento interno", enabled: true }], rowCount: 1 };
         if (/FROM public\.sofia_conversation_state/.test(sql)) return { rows: [{ leadLevel: "B" }], rowCount: 1 };
         if (/SELECT instructions,knowledge_base/.test(sql)) return { rows: [{ instructions: "Responde con amabilidad.", knowledgeBase: "Horario comercial: 9 a 5.", model: "gpt-6-luna", enabled: options.agentEnabled ?? true }], rowCount: 1 };
-        if (/FROM public\.conversations/.test(sql)) return { rows: [{ contactId: CONTACT_ID }], rowCount: 1 };
+        if (/FROM public\.conversations/.test(sql)) return options.role === "advisor" && options.assigned === false && values?.[2] === USER_ID
+          ? { rows: [], rowCount: 0 } : { rows: [{ contactId: CONTACT_ID }], rowCount: 1 };
         if (/FROM public\.messages/.test(sql)) return { rows: [{ direction: "inbound", senderType: "client", content: options.transcriptContent ?? "¿Puedo ir mañana?", createdAt: new Date("2026-12-03T12:00:00.000Z") }], rowCount: 1 };
         if (/FROM public\.contacts/.test(sql)) return { rows: [{ preferredLanguage: "en" }], rowCount: 1 };
         if (/FROM public\.facts/.test(sql)) return { rows: [{ key: "purchase_timeline", value: "esta semana" }], rowCount: 1 };
@@ -105,6 +111,43 @@ test("generates a draft from the tenant conversation memory without sending it",
     });
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { draft: "Claro, ¿qué horario te funciona?", model: "gpt-6-luna" });
+    assert.equal(h.calls(), 1);
+  } finally { await new Promise<void>((resolve, reject) => h.server.close((error) => error ? reject(error) : resolve())); }
+});
+test("PO-A01 blocks an unassigned advisor before any conversation context reaches the model", async () => {
+  const h = harness({ role: "advisor", assigned: false });
+  const base = await start(h.server);
+  try {
+    const response = await fetch(`${base}/auth/conversation-agents/${AGENT_ID}/draft`, {
+      method: "POST", headers: { "content-type": "application/json", cookie: "bdc_os_session=test-session" },
+      body: JSON.stringify({ dealerId: DEALER_ID, conversationId: CONVERSATION_ID, confirmExternalProcessing: true }),
+    });
+    assert.equal(response.status, 404, JSON.stringify(await response.json()));
+    assert.equal(h.calls(), 0);
+    const agents = await fetch(`${base}/auth/conversation-agents?dealerId=${DEALER_ID}`, { headers: { cookie: "bdc_os_session=test-session" } });
+    assert.equal(agents.status, 200);
+    const listed = await agents.json() as { agents: Array<{ instructions: string; knowledgeBase: string }> };
+    assert.equal(listed.agents[0]?.instructions, "");
+    assert.equal(listed.agents[0]?.knowledgeBase, "");
+    const models = await fetch(`${base}/auth/conversation-agents/models?dealerId=${DEALER_ID}`, { headers: { cookie: "bdc_os_session=test-session" } });
+    assert.equal(models.status, 403);
+    const create = await fetch(`${base}/auth/conversation-agents`, {
+      method: "POST", headers: { "content-type": "application/json", cookie: "bdc_os_session=test-session" },
+      body: JSON.stringify({ dealerId: DEALER_ID, name: "Asesor nuevo", instructions: "Reglas", model: "gpt-6-luna", knowledgeBase: "" }),
+    });
+    assert.equal(create.status, 403);
+    assert.deepEqual(h.mutations(), []);
+  } finally { await new Promise<void>((resolve, reject) => h.server.close((error) => error ? reject(error) : resolve())); }
+});
+test("PO-A01 lets an assigned advisor prepare a draft", async () => {
+  const h = harness({ role: "advisor", assigned: true });
+  const base = await start(h.server);
+  try {
+    const response = await fetch(`${base}/auth/conversation-agents/${AGENT_ID}/draft`, {
+      method: "POST", headers: { "content-type": "application/json", cookie: "bdc_os_session=test-session" },
+      body: JSON.stringify({ dealerId: DEALER_ID, conversationId: CONVERSATION_ID, confirmExternalProcessing: true }),
+    });
+    assert.equal(response.status, 200, JSON.stringify(await response.json()));
     assert.equal(h.calls(), 1);
   } finally { await new Promise<void>((resolve, reject) => h.server.close((error) => error ? reject(error) : resolve())); }
 });

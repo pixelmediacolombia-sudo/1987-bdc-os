@@ -51,6 +51,7 @@ export class ContactDirectoryController {
         const where = `c.tenant_id = $1::uuid
           AND ($2 = '' OR c.display_name ILIKE '%' || $2 || '%' OR c.phone ILIKE '%' || $2 || '%' OR c.email ILIKE '%' || $2 || '%' OR c.provider_contact_id ILIKE '%' || $2 || '%')
           AND ($3 = '' OR EXISTS (SELECT 1 FROM public.conversations AS fc WHERE fc.tenant_id = c.tenant_id AND fc.contact_id = c.id
+            AND ($7::uuid IS NULL OR fc.assigned_user_id=$7::uuid)
             AND (($3 = 'facebook' AND lower(fc.channel) IN ('facebook', 'fb', 'messenger'))
               OR ($3 = 'instagram' AND lower(fc.channel) IN ('instagram', 'ig')) OR lower(fc.channel) = $3)))
           AND ($4 = '' OR c.consent_state = $4)
