@@ -1,4 +1,5 @@
 import express, { type Request, type Response } from "express";
+import { listAvailableInventory, type AvailableInventoryUnit } from "@/features/inventory/application/inventory-availability.service";
 import type { Pool } from "pg";
 import { dealerUser, isMember, UUID, withTenant } from "@/features/contacts/presentation/http/contacts.route-helpers";
 import { isTenantAdvisor, isTenantManager } from "@/features/identity/application/tenant-membership.service";
@@ -15,6 +16,7 @@ export type ConversationAgentDraftInput = {
   transcript: Array<{ direction: string; senderType: string; content: string; createdAt: string }>;
   activeFacts: Record<string, string>;
   objectives: Array<{ objectiveType: string; asked: boolean; answered: boolean; skipped: boolean }>;
+  inventoryProposal?: { requested: string; alternatives: string[]; budgetUsd: number; condition?: "new" | "used"; candidates: Array<{ vin: string; year: number; make: string; model: string; trim: string | null; priceCents: number; condition: string }> };
 };
 export type DraftGenerator = (model: string, input: ConversationAgentDraftInput) => Promise<string>;
 type AgentRow = { id: string; name: string; instructions: string; model: string; knowledgeBase: string; enabled: boolean; createdAt: Date | string; updatedAt: Date | string };
@@ -111,6 +113,8 @@ export class ConversationAgentsController {
       const dealerId = typeof body?.dealerId === "string" ? body.dealerId : "";
       const conversationId = typeof body?.conversationId === "string" ? body.conversationId : "";
       if (body?.confirmExternalProcessing !== true) { response.status(400).json({ error: "Confirma el envío del contexto a OpenAI para continuar." }); return; }
+      const criteria = body?.inventoryProposal === undefined ? undefined : parseInventoryProposalCriteria(body.inventoryProposal);
+      if (body?.inventoryProposal !== undefined && !criteria) { response.status(400).json({ error: "Revisa los criterios de la propuesta." }); return; }
       const access = await this.authorize(request, response, dealerId);
       if (!access) return;
       if (!this.enabled) { response.status(404).json({ error: "Esta función todavía no está habilitada." }); return; }
@@ -176,7 +180,20 @@ export class ConversationAgentsController {
       if (!this.policyPackProvider) { response.status(503).json({ error: "La configuración de Sofia no está disponible para este dealer." }); return; }
       if (!reserveDraftAttempt(`${dealerId}:${access.userId}`)) { response.status(429).json({ error: "Alcanzaste el límite local de borradores. Espera un minuto e inténtalo de nuevo." }); return; }
       const policyPack = await this.policyPackProvider.load(context.policyVersion, dealerId);
-      const draft = (await this.draftGenerator(context.model, { ...context.input, sofiaPolicy: sofiaPolicyFromPolicyPack(policyPack) })).trim();
+      const sofiaPolicy = sofiaPolicyFromPolicyPack(policyPack);
+      if (criteria) {
+        const candidates = filterInventoryProposalCandidates(await listAvailableInventory(this.pool, dealerId), criteria);
+        if (!candidates.length) { response.json({ options: [], model: context.model }); return; }
+        const selection = await this.draftGenerator(context.model, { ...context.input, sofiaPolicy,
+          inventoryProposal: { ...criteria, candidates: candidates.map(({ unit }) => ({ vin: unit.vin, year: unit.year,
+            make: unit.make, model: unit.model, trim: unit.trim, priceCents: unit.priceCents, condition: unit.condition })) },
+        });
+        const selected = parseInventoryProposalSelection(selection, candidates);
+        if (!selected) { response.status(502).json({ error: "SofIA no devolvió una selección válida. Inténtalo de nuevo." }); return; }
+        response.json({ options: selected, model: context.model });
+        return;
+      }
+      const draft = (await this.draftGenerator(context.model, { ...context.input, sofiaPolicy })).trim();
       if (!draft || draft.length > 2000) { response.status(502).json({ error: "OpenAI devolvió un borrador vacío o demasiado largo." }); return; }
       response.json({ draft, model: context.model });
     } catch (error) {
@@ -226,3 +243,50 @@ function record(value: unknown): Record<string, unknown> | undefined {
 }
 
 function isUniqueViolation(error: unknown): boolean { return record(error)?.code === "23505"; }
+
+type InventoryProposalCriteria = { requested: string; alternatives: string[]; budgetUsd: number; condition?: "new" | "used" };
+type InventoryProposalCandidate = { unit: AvailableInventoryUnit; reason: "solicitado" | "alternativa" };
+
+function parseInventoryProposalCriteria(value: unknown): InventoryProposalCriteria | undefined {
+  const body = record(value);
+  if (!body || Object.keys(body).some((key) => !["requested", "alternatives", "budgetUsd", "condition"].includes(key))) return undefined;
+  const requested = typeof body.requested === "string" ? body.requested.trim() : "";
+  const alternatives = body.alternatives;
+  const budgetUsd = body.budgetUsd;
+  const condition = body.condition;
+  if (!requested || requested.length > 80 || !Array.isArray(alternatives) || alternatives.length > 5
+    || alternatives.some((name) => typeof name !== "string" || !name.trim() || name.length > 80)
+    || typeof budgetUsd !== "number" || !Number.isFinite(budgetUsd) || budgetUsd <= 0 || budgetUsd > 10_000_000
+    || (condition !== undefined && condition !== "new" && condition !== "used")) return undefined;
+  return { requested, alternatives: alternatives.map((name: string) => name.trim()), budgetUsd, condition: condition as "new" | "used" | undefined };
+}
+
+function filterInventoryProposalCandidates(units: AvailableInventoryUnit[], criteria: InventoryProposalCriteria): InventoryProposalCandidate[] {
+  const names = [criteria.requested, ...criteria.alternatives].map((name) => name.toLocaleLowerCase("es"));
+  return units.flatMap((unit) => {
+    const model = unit.model.toLocaleLowerCase("es");
+    const full = `${unit.make} ${unit.model}`.toLocaleLowerCase("es");
+    const rank = names.findIndex((name) => name === model || name === full);
+    if (rank < 0 || unit.currency !== "USD" || unit.priceCents > Math.round(criteria.budgetUsd * 100)
+      || (criteria.condition && unit.condition !== criteria.condition)) return [];
+    return [{ unit, rank, reason: rank === 0 ? "solicitado" as const : "alternativa" as const }];
+  }).sort((left, right) => left.rank - right.rank || left.unit.priceCents - right.unit.priceCents)
+    .slice(0, 12).map(({ unit, reason }) => ({ unit, reason }));
+}
+
+function parseInventoryProposalSelection(value: string, candidates: InventoryProposalCandidate[]): InventoryProposalCandidate[] | undefined {
+  let parsed: unknown;
+  try { parsed = JSON.parse(value); } catch { return undefined; }
+  const vins = record(parsed)?.vins;
+  if (!Array.isArray(vins) || vins.length > 3 || vins.some((vin) => typeof vin !== "string")) return undefined;
+  const allowed = new Map(candidates.map((candidate) => [candidate.unit.vin, candidate]));
+  const unique = new Set<string>();
+  const result: InventoryProposalCandidate[] = [];
+  for (const vin of vins as string[]) {
+    const candidate = allowed.get(vin);
+    if (!candidate || unique.has(vin)) return undefined;
+    unique.add(vin);
+    result.push(candidate);
+  }
+  return result;
+}

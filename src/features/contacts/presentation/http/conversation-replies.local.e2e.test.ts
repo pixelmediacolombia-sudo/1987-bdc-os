@@ -11,6 +11,7 @@ import { ensureConversationWorkflowColumns } from "@/features/contacts/infrastru
 import { ensureConversationMessageDelivery } from "@/features/contacts/infrastructure/persistence/postgres/conversation-messages.migration";
 import { ensureWebhookTables } from "@/modules/webhooks/infrastructure/persistence/postgres/webhooks.migration";
 import { MetaGraphApiError } from "@/features/meta/infrastructure/meta-graph-api.client";
+import { ensureAppointmentsTables } from "@/features/appointments/infrastructure/persistence/postgres/appointments.migration";
 import { ensureInventoryTables } from "@/features/inventory/infrastructure/persistence/postgres/inventory.migration";
 import { importInventoryFeed } from "@/features/inventory/application/import-inventory-feed";
 import { listAvailableInventory } from "@/features/inventory/application/inventory-availability.service";
@@ -32,6 +33,7 @@ test("CRM replies persist by dealer, identify the sender, and prevent duplicate 
     await ensureConversationWorkflowColumns(migrationPool);
     await ensureConversationMessageDelivery(migrationPool);
     await ensureInventoryTables(migrationPool);
+    await ensureAppointmentsTables(migrationPool);
     await ensureTenantRowLevelSecurity(migrationPool);
   } finally { await migrationPool.end(); }
 
@@ -153,6 +155,9 @@ test("CRM replies persist by dealer, identify the sender, and prevent duplicate 
     const sendWithProof = (clientMessageId: string, inventoryProof: typeof proof) => request(port, 0,
       `/auth/conversations/${conversationIds[0]}/messages?dealerId=${tenantIds[0]}`,
       { method: "POST", body: JSON.stringify({ clientMessageId, content: "La Mazda QA está disponible", inventoryProof }) });
+    const appointmentId = randomUUID();
+    await fixture.query("INSERT INTO public.appointments (id,tenant_id,contact_id,assigned_user_id,title,starts_at,ends_at,status,created_by_user_id) VALUES ($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5,now()+interval '1 day',now()+interval '1 day 1 hour','confirmed',$4::uuid)",
+      [appointmentId, tenantIds[0], contactIds[0], userIds[0], "Visita del comprador QA"]);
     const verifiedSend = await sendWithProof(randomUUID(), proof);
     assert.equal(verifiedSend.status, 201);
     const callsAfterVerified = providerCalls.length;
@@ -165,6 +170,8 @@ test("CRM replies persist by dealer, identify the sender, and prevent duplicate 
     const cutSource = await sendWithProof(randomUUID(), proof);
     assert.equal(cutSource.status, 409);
     assert.equal(providerCalls.length, callsAfterVerified);
+    const preservedAppointment = await fixture.query<{ status: string; title: string }>("SELECT status,title FROM public.appointments WHERE id=$1::uuid", [appointmentId]);
+    assert.deepEqual(preservedAppointment.rows, [{ status: "confirmed", title: "Visita del comprador QA" }], "the inventory reply leaves the existing appointment intact");
 
     const dealerFeed = { dealerId: tenantIds[1], sourceId: "manager-file", snapshotComplete: true, units: [unit] };
     const managerImport = await request(port, 1, `/auth/inventory/import?dealerId=${tenantIds[1]}`,

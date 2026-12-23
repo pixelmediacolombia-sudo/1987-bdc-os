@@ -28,6 +28,17 @@ function harness(options: { member?: boolean; role?: "manager" | "advisor"; assi
             || sql.includes(`role='${options.role ?? "manager"}'`);
           return { rows: member && matchesRole ? [{ role: options.role ?? "manager" }] : [], rowCount: member && matchesRole ? 1 : 0 };
         }
+        if (/FROM public\.inventory_units/.test(sql)) {
+          const now = new Date();
+          const row = (vin: string, make: string, model: string, priceCents: string) => ({
+            vin, sourceId: "qa", branchCode: "QA", stockNumber: vin, year: 2024, make, model,
+            trim: null, condition: "used", priceCents, currency: "USD", mileage: 1000,
+            promotionalTerms: null, status: "available", sourceUpdatedAt: now, listingUrl: null,
+            photoUrls: [], rowVersion: 1, confirmedVersion: 1, sourceState: "active", lastConfirmedAt: now,
+          });
+          return { rows: [row("RAV4-VIN", "Toyota", "RAV4", "2600000"),
+            row("CX5-VIN", "Mazda", "CX-5", "2100000"), row("CRV-VIN", "Honda", "CR-V", "2150000")], rowCount: 3 };
+        }
         if (/FROM public\.tenants/.test(sql)) return { rows: [{ dealerName: "Dealer de prueba", policyVersion: "shared_dealer_v1" }], rowCount: 1 };
         if (/FROM public\.conversation_agents/.test(sql) && /SELECT id::text AS id,name/.test(sql)) return { rows: [{ id: AGENT_ID, name: "Agente QA", instructions: options.role === "advisor" ? "" : "Reglas internas", model: "gpt-6-luna", knowledgeBase: options.role === "advisor" ? "" : "Conocimiento interno", enabled: true }], rowCount: 1 };
         if (/FROM public\.sofia_conversation_state/.test(sql)) return { rows: [{ leadLevel: "B" }], rowCount: 1 };
@@ -50,6 +61,7 @@ function harness(options: { member?: boolean; role?: "manager" | "advisor"; assi
     assert.deepEqual(input.sofiaPolicy.downPaymentRanges, { suv: { min: 4321 } });
     assert.equal(input.sofiaLeadLevel, "B");
     assert.equal(input.transcript[0]?.content, options.transcriptContent ?? "¿Puedo ir mañana?");
+    if (options.providerDraft?.startsWith("{\"vins\"")) assert.deepEqual((input as typeof input & { inventoryProposal: { candidates: Array<{ vin: string }> } }).inventoryProposal.candidates.map((candidate) => candidate.vin), ["CX5-VIN", "CRV-VIN"]);
     return options.providerDraft ?? "Claro, ¿qué horario te funciona?";
   };
   const policyProvider = {
@@ -191,5 +203,38 @@ test("limits conversation-agent generation to five drafts per dealer and user pe
     });
     assert.equal(limited.status, 429);
     assert.equal(h.calls(), 5);
+  } finally { await new Promise<void>((resolve, reject) => h.server.close((error) => error ? reject(error) : resolve())); }
+});
+
+test("PO-S01 lets SofIA select only verified budget-matching dealer units for advisor review", async () => {
+  const h = harness({ role: "advisor", assigned: true, providerDraft: JSON.stringify({ vins: ["CX5-VIN", "CRV-VIN"] }) });
+  const base = await start(h.server);
+  try {
+    const response = await fetch(`${base}/auth/conversation-agents/${AGENT_ID}/draft`, {
+      method: "POST", headers: { "content-type": "application/json", cookie: "bdc_os_session=test-session" },
+      body: JSON.stringify({ dealerId: DEALER_ID, conversationId: CONVERSATION_ID, confirmExternalProcessing: true,
+        inventoryProposal: { requested: "RAV4", alternatives: ["CX-5", "CR-V"], budgetUsd: 22000, condition: "used" } }),
+    });
+    assert.equal(response.status, 200);
+    const result = await response.json() as { options: Array<{ unit: { vin: string; proof: { priceCents: number } }; reason: string }> };
+    assert.deepEqual(result.options.map((option) => [option.unit.vin, option.reason, option.unit.proof.priceCents]),
+      [["CX5-VIN", "alternativa", 2100000], ["CRV-VIN", "alternativa", 2150000]]);
+    assert.equal(h.calls(), 1);
+    assert.deepEqual(h.mutations(), []);
+  } finally { await new Promise<void>((resolve, reject) => h.server.close((error) => error ? reject(error) : resolve())); }
+});
+
+test("PO-S01 rejects model hallucinations instead of returning unverified inventory", async () => {
+  const h = harness({ providerDraft: JSON.stringify({ vins: ["RAV4-VIN"] }) });
+  const base = await start(h.server);
+  try {
+    const response = await fetch(`${base}/auth/conversation-agents/${AGENT_ID}/draft`, {
+      method: "POST", headers: { "content-type": "application/json", cookie: "bdc_os_session=test-session" },
+      body: JSON.stringify({ dealerId: DEALER_ID, conversationId: CONVERSATION_ID, confirmExternalProcessing: true,
+        inventoryProposal: { requested: "RAV4", alternatives: ["CX-5"], budgetUsd: 22000 } }),
+    });
+    assert.equal(response.status, 502);
+    assert.equal(h.calls(), 1);
+    assert.deepEqual(h.mutations(), []);
   } finally { await new Promise<void>((resolve, reject) => h.server.close((error) => error ? reject(error) : resolve())); }
 });
