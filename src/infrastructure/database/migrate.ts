@@ -29,6 +29,7 @@ import { ensureCommercialQualification } from "@/modules/control/infrastructure/
 import { ensureCommercialSignalLedger } from "@/modules/control/infrastructure/persistence/postgres/commercial-signal-ledger.migration";
 import { ensureCommercialSignalRoutes } from "@/modules/control/infrastructure/persistence/postgres/commercial-signal-routes.migration";
 import { ensureInventoryTables } from "@/features/inventory/infrastructure/persistence/postgres/inventory.migration";
+import { ensureInventoryDemandTables } from "@/features/inventory/infrastructure/persistence/postgres/inventory-demand.migration";
 
 async function main(): Promise<void> {
   const config = loadAppConfig();
@@ -59,6 +60,7 @@ async function main(): Promise<void> {
     await ensureCommercialSignalLedger(pool);
     await ensureCommercialSignalRoutes(pool);
     await ensureInventoryTables(pool);
+    await ensureInventoryDemandTables(pool);
     await ensureConversationAiShadowTables(pool);
     await ensureInternalDiagnosticAuditTable(pool);
     const sharedDealerActivated = await ensureSharedDealerPolicy(pool);
