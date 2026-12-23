@@ -11,6 +11,9 @@ import { ensureConversationWorkflowColumns } from "@/features/contacts/infrastru
 import { ensureConversationMessageDelivery } from "@/features/contacts/infrastructure/persistence/postgres/conversation-messages.migration";
 import { ensureWebhookTables } from "@/modules/webhooks/infrastructure/persistence/postgres/webhooks.migration";
 import { MetaGraphApiError } from "@/features/meta/infrastructure/meta-graph-api.client";
+import { ensureInventoryTables } from "@/features/inventory/infrastructure/persistence/postgres/inventory.migration";
+import { importInventoryFeed } from "@/features/inventory/application/import-inventory-feed";
+import { listAvailableInventory } from "@/features/inventory/application/inventory-availability.service";
 
 const localE2E = process.env.CRM_REPLIES_E2E === "1" && Boolean(process.env.DATABASE_URL);
 
@@ -28,6 +31,7 @@ test("CRM replies persist by dealer, identify the sender, and prevent duplicate 
     await ensureAdminAuditTable(migrationPool);
     await ensureConversationWorkflowColumns(migrationPool);
     await ensureConversationMessageDelivery(migrationPool);
+    await ensureInventoryTables(migrationPool);
     await ensureTenantRowLevelSecurity(migrationPool);
   } finally { await migrationPool.end(); }
 
@@ -81,7 +85,8 @@ test("CRM replies persist by dealer, identify the sender, and prevent duplicate 
         [contactIds[index], tenantId, `provider-contact-${contactIds[index]}`, `CRM Reply Contact ${index + 1}`, `+1 555 02${index}00`],
       );
       await fixture.query("INSERT INTO public.conversations (id, tenant_id, contact_id, provider_conversation_id, channel, state, assigned_user_id) VALUES ($1, $2, $3, $4, 'messenger', 'open', $5)", [conversationIds[index], tenantId, contactIds[index], `provider-conversation-${conversationIds[index]}`, userIds[index]]);
-      await fixture.query("INSERT INTO public.user_tenant_memberships (user_id, tenant_id) VALUES ($1, $2)", [userIds[index], tenantId]);
+      await fixture.query("INSERT INTO public.user_tenant_memberships (user_id, tenant_id, role) VALUES ($1, $2, $3)",
+        [userIds[index], tenantId, index === 1 ? "manager" : "advisor"]);
       await fixture.query("COMMIT");
       await fixture.query("INSERT INTO public.app_sessions (user_id, token_hash, expires_at) VALUES ($1, $2, now() + interval '10 minutes')", [userIds[index], tokenHashes[index]]);
     }
@@ -138,6 +143,44 @@ test("CRM replies persist by dealer, identify the sender, and prevent duplicate 
     const blockedRetry = await send(0, uncertainKey, "uncertain delivery");
     assert.equal(blockedRetry.status, 409);
     assert.equal(providerCalls.length, callCountAfterUncertainty, "an uncertain delivery is never resent automatically");
+
+    const unit = { vin: "1HGCM82633A004352", branchCode: "QA", stockNumber: "QA-014", year: 2024,
+      make: "Mazda", model: "CX-5", condition: "used", priceCents: 2090000, currency: "USD",
+      mileage: 18000, status: "available", sourceUpdatedAt: "2026-12-22T15:00:00Z", photoUrls: [], photosApproved: false };
+    const inventoryFeed = (current: typeof unit) => ({ dealerId: tenantIds[0], sourceId: "qa-file", snapshotComplete: true, units: [current] });
+    await importInventoryFeed(apiPool, inventoryFeed(unit));
+    const proof = (await listAvailableInventory(apiPool, tenantIds[0]!))[0]!.proof;
+    const sendWithProof = (clientMessageId: string, inventoryProof: typeof proof) => request(port, 0,
+      `/auth/conversations/${conversationIds[0]}/messages?dealerId=${tenantIds[0]}`,
+      { method: "POST", body: JSON.stringify({ clientMessageId, content: "La Mazda QA está disponible", inventoryProof }) });
+    const verifiedSend = await sendWithProof(randomUUID(), proof);
+    assert.equal(verifiedSend.status, 201);
+    const callsAfterVerified = providerCalls.length;
+    await importInventoryFeed(apiPool, inventoryFeed({ ...unit, priceCents: 2100000, sourceUpdatedAt: "2026-12-22T16:00:00Z" }));
+    const priceChanged = await sendWithProof(randomUUID(), proof);
+    assert.equal(priceChanged.status, 409);
+    assert.equal((await priceChanged.json() as { reasonCode: string }).reasonCode, "price_changed");
+    assert.equal(providerCalls.length, callsAfterVerified, "obsolete vehicle proof never reaches the provider");
+    await importInventoryFeed(apiPool, { dealerId: tenantIds[0], sourceId: "qa-file", sourceStatus: "interrupted", units: [] });
+    const cutSource = await sendWithProof(randomUUID(), proof);
+    assert.equal(cutSource.status, 409);
+    assert.equal(providerCalls.length, callsAfterVerified);
+
+    const dealerFeed = { dealerId: tenantIds[1], sourceId: "manager-file", snapshotComplete: true, units: [unit] };
+    const managerImport = await request(port, 1, `/auth/inventory/import?dealerId=${tenantIds[1]}`,
+      { method: "POST", body: JSON.stringify(dealerFeed) });
+    assert.equal(managerImport.status, 200);
+    assert.equal((await managerImport.json() as { result: { inserted: number } }).result.inserted, 1);
+    const advisorImport = await request(port, 0, `/auth/inventory/import?dealerId=${tenantIds[0]}`,
+      { method: "POST", body: JSON.stringify({ ...dealerFeed, dealerId: tenantIds[0] }) });
+    assert.equal(advisorImport.status, 403);
+    const crossDealerImport = await request(port, 1, `/auth/inventory/import?dealerId=${tenantIds[0]}`,
+      { method: "POST", body: JSON.stringify({ ...dealerFeed, dealerId: tenantIds[0] }) });
+    assert.equal(crossDealerImport.status, 403);
+    const managerCut = await request(port, 1,
+      `/auth/inventory/sources/manager-file/interrupt?dealerId=${tenantIds[1]}`, { method: "POST", body: "{}" });
+    assert.equal(managerCut.status, 200);
+    assert.equal((await listAvailableInventory(apiPool, tenantIds[1]!)).length, 0);
 
     const history = await request(port, 0, `/auth/contacts/${contactIds[0]}?dealerId=${tenantIds[0]}`);
     assert.equal(history.status, 200);

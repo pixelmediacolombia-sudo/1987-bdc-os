@@ -4,6 +4,8 @@ import type { ConversationReplySender, ConversationReplyChannel } from "@/featur
 import { MetaGraphApiError } from "@/features/meta/infrastructure/meta-graph-api.client";
 import { UUID, dealerUser, withTenant, isMember, auditContact } from "../contacts.route-helpers";
 import { isTenantAdvisor } from "@/features/identity/application/tenant-membership.service";
+import { parseInventoryOfferProof } from "@/features/inventory/domain/inventory-availability";
+import { revalidateInventoryOffer, revalidateInventoryOfferWithinTransaction } from "@/features/inventory/application/inventory-availability.service";
 
 
 
@@ -20,8 +22,11 @@ export class ConversationMessageController {
         ? request.body as Record<string, unknown> : undefined;
       const clientMessageId = typeof body?.clientMessageId === "string" ? body.clientMessageId : "";
       const content = typeof body?.content === "string" ? body.content.trim() : "";
+      const inventoryProof = body?.inventoryProof === undefined ? undefined : parseInventoryOfferProof(body.inventoryProof);
       if (!UUID.test(dealerId) || !UUID.test(conversationId)) { response.status(400).json({ error: "El dealer o la conversación no es válida." }); return; }
-      if (!UUID.test(clientMessageId) || !content || content.length > 2000 || Object.keys(body ?? {}).some((key) => !["clientMessageId", "content"].includes(key))) {
+      if (!UUID.test(clientMessageId) || !content || content.length > 2000
+          || (body?.inventoryProof !== undefined && !inventoryProof)
+          || Object.keys(body ?? {}).some((key) => !["clientMessageId", "content", "inventoryProof"].includes(key))) {
         response.status(400).json({ error: "Escribe una respuesta válida de hasta 2000 caracteres." }); return;
       }
       if (!await isMember(this.pool, user.id, dealerId)) { response.status(403).json({ error: "No tienes acceso a este dealer." }); return; }
@@ -48,6 +53,10 @@ export class ConversationMessageController {
         if (message?.status === "sent") return { kind: "sent" as const, message };
         if (message?.status === "pending") return { kind: "pending" as const, message };
         if (message?.status === "uncertain") return { kind: "uncertain" as const, message };
+        if (inventoryProof) {
+          const check = await revalidateInventoryOfferWithinTransaction(client, dealerId, inventoryProof);
+          if (!check.valid) return { kind: "inventory_invalid" as const, reasonCode: check.reasonCode };
+        }
         const channel = current.channel.toLowerCase();
         const providerChannel: ConversationReplyChannel | undefined = ["facebook", "fb", "messenger"].includes(channel) ? "FB"
           : ["instagram", "ig"].includes(channel) ? "IG" : channel === "whatsapp" ? "WhatsApp" : undefined;
@@ -75,10 +84,32 @@ export class ConversationMessageController {
       if (reservation.kind === "missing") { response.status(404).json({ error: "No encontramos la conversación en este dealer." }); return; }
       if (reservation.kind === "closed") { response.status(409).json({ error: "La conversación está cerrada." }); return; }
       if (reservation.kind === "unsupported") { response.status(422).json({ error: "Este canal no admite respuestas desde la bandeja." }); return; }
+      if (reservation.kind === "inventory_invalid") { response.status(409).json({ error: "La unidad cambió o no tiene disponibilidad verificada. Revisa el inventario antes de responder.", reasonCode: reservation.reasonCode }); return; }
       if (reservation.kind === "key_conflict") { response.status(409).json({ error: "El identificador de solicitud ya se usó para otro mensaje." }); return; }
       if (reservation.kind === "sent") { response.status(200).json({ message: reservation.message, replayed: true }); return; }
       if (reservation.kind === "pending") { response.status(202).json({ message: reservation.message, replayed: true }); return; }
       if (reservation.kind === "uncertain") { response.status(409).json({ error: "No pudimos confirmar la entrega. Verifica la conversación antes de volver a intentar.", message: reservation.message }); return; }
+
+      if (inventoryProof) {
+        let check: Awaited<ReturnType<typeof revalidateInventoryOffer>>;
+        try { check = await revalidateInventoryOffer(this.pool, dealerId, inventoryProof); }
+        catch {
+          await withTenant(this.pool, dealerId, async (client) => {
+            await client.query("UPDATE public.messages SET status='failed' WHERE tenant_id=$1 AND id=$2 AND status='pending'",
+              [dealerId, reservation.message.id]);
+          }).catch(() => undefined);
+          response.status(503).json({ error: "No pudimos confirmar el inventario. No se envió la respuesta." });
+          return;
+        }
+        if (!check.valid) {
+          await withTenant(this.pool, dealerId, async (client) => {
+            await client.query("UPDATE public.messages SET status='failed' WHERE tenant_id=$1 AND id=$2 AND status='pending'",
+              [dealerId, reservation.message.id]);
+          });
+          response.status(409).json({ error: "La unidad cambió o no tiene disponibilidad verificada. Revisa el inventario antes de responder.", reasonCode: check.reasonCode });
+          return;
+        }
+      }
 
       let delivered: { providerMessageId: string };
       try {

@@ -9,7 +9,7 @@ El archivo UTF-8 contiene `dealerId` (UUID ya existente), `sourceId` (identifica
 ```json
 {
   "dealerId": "11111111-1111-4111-8111-111111111111",
-  "sourceId": "qa-file",
+  "sourceId": "qa-file", "snapshotComplete": true,
   "units": [{
     "vin": "1HGCM82633A004352", "branchCode": "QA", "stockNumber": "QA-014",
     "year": 2024, "make": "Mazda", "model": "CX-5", "trim": "Touring",
@@ -30,6 +30,8 @@ INVENTORY_LOCAL_IMPORT=1 PGSSL=false DATABASE_URL='<base local>' \
   node -r module-alias/register dist/features/inventory/infrastructure/import-local-json.js /ruta/feed.json
 ```
 
-El importador nunca marca vendidas las unidades ausentes en el archivo. El VIN es único dentro del dealer; la misma importación deja la versión intacta, una fila más antigua se rechaza y un fallo parcial conserva las unidades válidas. Devuelve conteos y códigos de filas rechazadas sin registrar datos personales. Una unidad de otra fuente no puede sobrescribirse con el mismo VIN. La tabla y los lotes tienen RLS por dealer.
+El importador nunca marca vendidas las unidades ausentes en el archivo. El VIN es único dentro del dealer; la misma importación deja la versión intacta, una fila más antigua se rechaza y un fallo parcial conserva las unidades válidas. Devuelve conteos y códigos de filas rechazadas sin registrar datos personales. Una unidad de otra fuente no puede sobrescribirse con el mismo VIN. La tabla y los lotes tienen RLS por dealer. `snapshotComplete: true` declara que la fuente confirmó el lote completo; sólo entonces y sin filas rechazadas se renueva la confirmación de disponibilidad. Sin esa declaración, los datos se importan pero no se ofrecen.
+
+Un corte de fuente se representa con `{"dealerId":"...","sourceId":"qa-file","sourceStatus":"interrupted","units":[]}`. No modifica el estado de las unidades; PO-I02 las retira de la oferta mientras dura el corte.
 
 Para conectar una fuente real faltan su propietario/autorización, contrato de estados y precios, sucursales, zona horaria, frecuencia, confirmación de corte, política de fotos y acceso QA. PO-I02 definirá frescura y bloqueo de recomendaciones; este importador todavía no permite ofrecer unidades a compradores.

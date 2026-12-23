@@ -37,7 +37,10 @@ export function createHttpApp(options: HttpAppOptions = {}): Express {
   app.disable("x-powered-by");
   if (options.dashboardRouter) app.use("/mi-dia", options.dashboardRouter);
   app.get("/health", (_req, res) => res.status(200).json({ ok: true }));
-  if (options.identityRouter) app.use("/auth", express.json({ limit: "16kb" }), options.identityRouter);
+  if (options.identityRouter) {
+    app.use("/auth/inventory/import", express.json({ limit: "4mb" }));
+    app.use("/auth", express.json({ limit: "16kb" }), options.identityRouter);
+  }
   if (options.apiRouter) app.use("/api/v1", express.json({ limit: "16kb" }), options.apiRouter);
   if (options.metaOAuth) app.get("/oauth/meta/callback", options.metaOAuth.callback);
   if (options.metaWebhook) app.use("/webhooks/meta", createMetaWebhookRouter(options.metaWebhook.controller, options.metaWebhook.appSecret));

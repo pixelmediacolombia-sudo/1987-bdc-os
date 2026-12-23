@@ -21,6 +21,7 @@ import { createAdminMetaSimulatorRoutes } from "./routes/admin-meta-simulator.ro
 import { createApiAccessTokenManagementRouter } from "./routes/api-access-tokens.routes";
 import { createAttributionReviewRoutes } from "./routes/attribution-review.routes";
 import { createCommercialSignalRoutesRouter } from "@/modules/control/presentation/http/commercial-signal-routes.routes";
+import { createInventoryRouter } from "@/features/inventory/presentation/http/inventory.routes";
 import type { IdentityRouteOptions } from "./routes/route-helpers";
 
 export function createIdentityRouter(pool: Pool, options: IdentityRouteOptions): express.Router {
@@ -40,6 +41,7 @@ export function createIdentityRouter(pool: Pool, options: IdentityRouteOptions):
   router.use(createContactsRouter(pool, options.conversationReplySender));
   router.use(createContactReportsRouter(pool));
   router.use(createOpportunitiesRouter(pool));
+  router.use(createInventoryRouter(pool));
   router.use(createAppointmentsRouter(pool));
   router.use(createTasksRouter(pool));
   router.use(createNotificationsRouter(pool));

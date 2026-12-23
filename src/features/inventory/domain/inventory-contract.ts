@@ -7,7 +7,7 @@ export type InventoryUnit = {
   promotionalTerms: string | null; status: "available" | "reserved" | "sold" | "unavailable";
   sourceUpdatedAt: string; listingUrl: string | null; photoUrls: string[];
 };
-export type InventoryFeed = { dealerId: string; sourceId: string; units: unknown[] };
+export type InventoryFeed = { dealerId: string; sourceId: string; sourceStatus: "confirmed" | "interrupted"; snapshotComplete: boolean; units: unknown[] };
 export type InventoryRowError = { row: number; code: string };
 
 const string = (value: unknown, max = 160): string | undefined =>
@@ -63,7 +63,10 @@ export function parseInventoryFeed(value: unknown): { feed: InventoryFeed; error
   const dealerId = string(raw.dealerId, 36);
   const sourceId = string(raw.sourceId, 100);
   if (!dealerId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(dealerId)
-      || !sourceId || !/^[a-zA-Z0-9_.:-]+$/.test(sourceId) || !Array.isArray(raw.units) || raw.units.length > 10_000) {
+      || !sourceId || !/^[a-zA-Z0-9_.:-]+$/.test(sourceId) || !Array.isArray(raw.units) || raw.units.length > 10_000
+      || (raw.sourceStatus !== undefined && raw.sourceStatus !== "confirmed" && raw.sourceStatus !== "interrupted")
+      || (raw.snapshotComplete !== undefined && typeof raw.snapshotComplete !== "boolean")
+      || (raw.sourceStatus === "interrupted" && raw.units.length !== 0)) {
     throw new Error("invalid_feed");
   }
   const errors: InventoryRowError[] = [];
@@ -75,7 +78,8 @@ export function parseInventoryFeed(value: unknown): { feed: InventoryFeed; error
     if (seen.has(parsed.unit.vin)) { errors.push({ row: index + 1, code: "duplicate_vin_in_feed" }); continue; }
     seen.add(parsed.unit.vin); units.push(parsed.unit);
   }
-  return { feed: { dealerId, sourceId, units: raw.units }, errors, units };
+  return { feed: { dealerId, sourceId, sourceStatus: raw.sourceStatus === "interrupted" ? "interrupted" : "confirmed",
+    snapshotComplete: raw.snapshotComplete === true, units: raw.units }, errors, units };
 }
 
 export const inventoryHash = (value: unknown): string => createHash("sha256").update(JSON.stringify(value)).digest("hex");

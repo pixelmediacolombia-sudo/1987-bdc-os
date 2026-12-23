@@ -4,10 +4,11 @@ import { inventoryHash, parseInventoryFeed, type InventoryRowError } from "@/fea
 
 export type InventoryImportResult = {
   batchId: string; totalRows: number; inserted: number; updated: number;
-  unchanged: number; rejected: number; errors: InventoryRowError[];
+  unchanged: number; rejected: number; confirmationStatus: "confirmed" | "partial" | "interrupted";
+  errors: InventoryRowError[];
 };
 
-export async function importInventoryFeed(pool: Pool, input: unknown): Promise<InventoryImportResult> {
+export async function importInventoryFeed(pool: Pool, input: unknown, actorUserId?: string): Promise<InventoryImportResult> {
   const parsed = parseInventoryFeed(input);
   const { dealerId, sourceId } = parsed.feed;
   const errors = [...parsed.errors];
@@ -53,12 +54,37 @@ export async function importInventoryFeed(pool: Pool, input: unknown): Promise<I
         inserted += 1;
       }
     }
+    const confirmationStatus = parsed.feed.sourceStatus === "interrupted" ? "interrupted"
+      : parsed.feed.snapshotComplete && errors.length === 0 ? "confirmed" : "partial";
+    if (confirmationStatus === "confirmed") {
+      await client.query(`UPDATE public.inventory_units SET row_version=row_version+1,confirmed_version=0,confirmed_at=NULL
+        WHERE tenant_id=$1 AND source_id=$2 AND vin <> ALL($3::text[])`,
+      [dealerId, sourceId, parsed.units.map((unit) => unit.vin)]);
+      await client.query(`UPDATE public.inventory_units SET confirmed_version=row_version,confirmed_at=now()
+        WHERE tenant_id=$1 AND source_id=$2 AND vin=ANY($3::text[])`,
+      [dealerId, sourceId, parsed.units.map((unit) => unit.vin)]);
+      await client.query(`INSERT INTO public.inventory_sources
+        (tenant_id,source_id,state,last_confirmed_at,interrupted_at)
+        VALUES ($1,$2,'active',now(),NULL)
+        ON CONFLICT (tenant_id,source_id) DO UPDATE SET
+          state='active',last_confirmed_at=now(),interrupted_at=NULL,updated_at=now()`,
+      [dealerId, sourceId]);
+    } else if (confirmationStatus === "interrupted") {
+      await client.query(`UPDATE public.inventory_units SET row_version=row_version+1,confirmed_version=0,confirmed_at=NULL
+        WHERE tenant_id=$1 AND source_id=$2`, [dealerId, sourceId]);
+      await client.query(`INSERT INTO public.inventory_sources
+        (tenant_id,source_id,state,interrupted_at)
+        VALUES ($1,$2,'interrupted',now())
+        ON CONFLICT (tenant_id,source_id) DO UPDATE SET
+          state='interrupted',interrupted_at=now(),updated_at=now()`,
+      [dealerId, sourceId]);
+    }
     const batch = await client.query<{ id: string }>(`INSERT INTO public.inventory_import_batches
-      (tenant_id,source_id,feed_hash,total_rows,inserted_rows,updated_rows,unchanged_rows,rejected_rows)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id::text`,
+      (tenant_id,source_id,feed_hash,total_rows,inserted_rows,updated_rows,unchanged_rows,rejected_rows,confirmation_status,imported_by_user_id)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id::text`,
       [dealerId, sourceId, inventoryHash(input), parsed.feed.units.length,
-        inserted, updated, unchanged, errors.length]);
+        inserted, updated, unchanged, errors.length, confirmationStatus, actorUserId ?? null]);
     return { batchId: batch.rows[0]!.id, totalRows: parsed.feed.units.length,
-      inserted, updated, unchanged, rejected: errors.length, errors };
+      inserted, updated, unchanged, rejected: errors.length, confirmationStatus, errors };
   });
 }
