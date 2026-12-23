@@ -31,6 +31,7 @@ import { ensureDealerPolicyOverrides } from "@/modules/control/infrastructure/pe
 import { ensureMarketingAttribution } from "@/modules/webhooks/infrastructure/persistence/postgres/marketing-attribution.migration";
 import { ensureCommercialQualification } from "@/modules/control/infrastructure/persistence/postgres/commercial-qualification.migration";
 import { ensureCommercialSignalLedger } from "@/modules/control/infrastructure/persistence/postgres/commercial-signal-ledger.migration";
+import { ensureCommercialSignalRoutes } from "@/modules/control/infrastructure/persistence/postgres/commercial-signal-routes.migration";
 
 export async function initializeDatabase(pool: Pool, runtimeRole = "bdc"): Promise<void> {
   await ensureWebhookTables(pool);
@@ -61,6 +62,7 @@ export async function initializeDatabase(pool: Pool, runtimeRole = "bdc"): Promi
   await ensureMarketingAttribution(pool, runtimeRole);
   await ensureCommercialQualification(pool, runtimeRole);
   await ensureCommercialSignalLedger(pool, runtimeRole);
+  await ensureCommercialSignalRoutes(pool, runtimeRole);
   await ensureMetaMessagingTables(pool, runtimeRole);
   await ensureConversationAiShadowTables(pool);
   await ensureInternalDiagnosticAuditTable(pool);

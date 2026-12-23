@@ -6,7 +6,7 @@ import { UUID, auditContact, dealerUser, isMember, withTenant } from "../contact
 
 type Scope = {
   contactId: string; assignedUserId: string | null; opportunityAssigneeId: string | null;
-  opportunityStage: string; consentState: string; phone: string | null; email: string | null;
+  opportunityStage: string; channel: string; consentState: string; phone: string | null; email: string | null;
 };
 type Qualification = { status: string; sourceMessageId: string; revision: number };
 type Source = { messageId: string; touchpointId: string | null; ctwaClid: string | null };
@@ -41,6 +41,9 @@ export class CommercialSignalController {
         const scope = await client.query<Scope>(
           `SELECT cv.contact_id::text AS "contactId",cv.assigned_user_id::text AS "assignedUserId",
                   o.assigned_user_id::text AS "opportunityAssigneeId",o.stage AS "opportunityStage",
+                  CASE WHEN lower(cv.channel) IN ('facebook','fb','messenger') THEN 'messenger'
+                    WHEN lower(cv.channel) IN ('instagram','ig') THEN 'instagram'
+                    ELSE lower(cv.channel) END AS channel,
                   c.consent_state AS "consentState",c.phone,c.email
              FROM public.conversations cv
              JOIN public.contacts c ON c.id=cv.contact_id AND c.tenant_id=cv.tenant_id
@@ -51,6 +54,7 @@ export class CommercialSignalController {
         const item = scope.rows[0];
         if (!item || advisor && (item.assignedUserId !== user.id
             || item.opportunityAssigneeId !== null && item.opportunityAssigneeId !== user.id)) return undefined;
+        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [`commercial-route:${dealerId}:${item.channel}:LeadSubmitted`]);
         const qualification = await client.query<Qualification>(
           `SELECT status,source_message_id::text AS "sourceMessageId",revision
              FROM public.commercial_qualification WHERE tenant_id=$1 AND contact_id=$2 FOR SHARE`,
@@ -102,19 +106,20 @@ export class CommercialSignalController {
         const saved = await client.query<Ledger>(
           `INSERT INTO public.commercial_signal_ledger AS ledger
              (tenant_id,opportunity_id,contact_id,source_message_id,touchpoint_id,status,reason_code,
-              rule_version,qualification_revision,compared_by)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+              rule_version,qualification_revision,compared_by,channel)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
            ON CONFLICT (tenant_id,opportunity_id,event_name) DO UPDATE SET
              source_message_id=EXCLUDED.source_message_id,touchpoint_id=EXCLUDED.touchpoint_id,
              status=EXCLUDED.status,reason_code=EXCLUDED.reason_code,rule_version=EXCLUDED.rule_version,
-             qualification_revision=EXCLUDED.qualification_revision,compared_by=EXCLUDED.compared_by,compared_at=now()
+             qualification_revision=EXCLUDED.qualification_revision,compared_by=EXCLUDED.compared_by,
+             channel=EXCLUDED.channel,compared_at=now()
            WHERE ledger.status IN ('excluded','pending','compared')
            RETURNING id::text,opportunity_id::text AS "opportunityId",status,reason_code AS "reasonCode",
              rule_version AS "ruleVersion",source_message_id::text AS "sourceMessageId",
              touchpoint_id::text AS "touchpointId",qualification_revision AS "qualificationRevision",
              compared_at AS "comparedAt"`,
           [dealerId, opportunityId, item.contactId, origin?.messageId ?? null, origin?.touchpointId ?? null,
-            decision.status, decision.reasonCode, COMMERCIAL_SIGNAL_RULE_VERSION, q?.revision ?? null, user.id],
+            decision.status, decision.reasonCode, COMMERCIAL_SIGNAL_RULE_VERSION, q?.revision ?? null, user.id, item.channel],
         );
         const signal = saved.rows[0] ?? current;
         if (!signal) throw new Error("Commercial signal was not persisted");

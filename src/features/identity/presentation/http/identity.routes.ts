@@ -20,6 +20,7 @@ import { createDealerProfileRouter } from "./dealer-profile.routes";
 import { createAdminMetaSimulatorRoutes } from "./routes/admin-meta-simulator.routes";
 import { createApiAccessTokenManagementRouter } from "./routes/api-access-tokens.routes";
 import { createAttributionReviewRoutes } from "./routes/attribution-review.routes";
+import { createCommercialSignalRoutesRouter } from "@/modules/control/presentation/http/commercial-signal-routes.routes";
 import type { IdentityRouteOptions } from "./routes/route-helpers";
 
 export function createIdentityRouter(pool: Pool, options: IdentityRouteOptions): express.Router {
@@ -27,6 +28,7 @@ export function createIdentityRouter(pool: Pool, options: IdentityRouteOptions):
   router.use(createSessionRoutes(pool, options));
   router.use(createApiAccessTokenManagementRouter(pool));
   router.use(createAttributionReviewRoutes(pool));
+  router.use(createCommercialSignalRoutesRouter(pool));
   router.use(createAdminOverviewRoutes(pool, options));
   router.use(createAdminMetaSimulatorRoutes(pool, options));
   router.use(createAdminDealerRoutes(pool, options));

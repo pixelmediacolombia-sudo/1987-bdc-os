@@ -54,6 +54,8 @@ test("PO-M02 keeps commercial status separate from SofIA and records a single re
           await client.query("INSERT INTO public.messages (id,tenant_id,conversation_id,external_id,direction,sender_type,content,status) VALUES ($1,$2,$3,$4,'inbound','client','Mensaje solo del otro asesor','received')", [otherMessage, tenant, otherConversation, `po-a01:${otherMessage}`]);
           await client.query("INSERT INTO public.user_tenant_memberships (user_id,tenant_id,role) VALUES ($1,$2,'advisor')", [user, tenant]);
           await client.query("INSERT INTO public.user_tenant_memberships (user_id,tenant_id,role) VALUES ($1,$2,'advisor'),($3,$2,'manager')", [otherAdvisor, tenant, manager]);
+        } else {
+          await client.query("INSERT INTO public.user_tenant_memberships (user_id,tenant_id,role) VALUES ($1,$2,'manager')", [manager, dealer]);
         }
         await client.query("COMMIT");
       } catch (error) { await client.query("ROLLBACK"); throw error; }
@@ -68,6 +70,27 @@ test("PO-M02 keeps commercial status separate from SofIA and records a single re
     const endpoint = (dealer = tenant) => `http://127.0.0.1:${address.port}/auth/conversations/${conversation}/commercial-qualification?dealerId=${dealer}`;
     const request = (body?: Record<string, unknown>, dealer = tenant) => fetch(endpoint(dealer), { method: body ? "PATCH" : "GET", headers: { cookie: `bdc_os_session=${token}`, ...(body ? { "content-type": "application/json" } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
     const getAs = (path: string, session = token) => fetch(`http://127.0.0.1:${address.port}/auth${path}`, { headers: { cookie: `bdc_os_session=${session}` } });
+    const routeCall = (dealerId: string, emitter: string, expectedVersion: number, method: "POST" | "PUT" = "POST", session = managerToken) => fetch(
+      `http://127.0.0.1:${address.port}/auth/commercial-signal-routes${method === "POST" ? "/preview" : ""}`,
+      { method, headers: { cookie: `bdc_os_session=${session}`, "content-type": "application/json" },
+        body: JSON.stringify({ dealerId, channel: "whatsapp", emitter, expectedVersion }) },
+    );
+    assert.equal((await routeCall(tenant, "ghl", 0, "PUT", token)).status, 403, "advisor cannot stage emitter");
+    const initialRoute = await routeCall(tenant, "ghl", 0);
+    assert.equal(initialRoute.status, 200);
+    assert.deepEqual((await initialRoute.json() as { blockers: string[]; deliveryEnabled: boolean }).blockers, []);
+    const stagedGhl = await routeCall(tenant, "ghl", 0, "PUT");
+    assert.equal(stagedGhl.status, 200);
+    assert.equal((await stagedGhl.json() as { route: { version: number; deliveryEnabled: boolean } }).route.deliveryEnabled, false);
+    assert.equal((await routeCall(tenant, "ghl", 1, "PUT")).status, 200, "same selection is idempotent");
+    assert.equal((await routeCall(tenant, "hgs_direct", 0, "PUT")).status, 409, "stale version cannot switch emitter");
+    const foreignRoute = await routeCall(foreignTenant, "hgs_direct", 0, "PUT");
+    assert.equal(foreignRoute.status, 200);
+    assert.equal((await foreignRoute.json() as { route: { deliveryEnabled: boolean } }).route.deliveryEnabled, false);
+    const dealerRoutes = await getAs(`/commercial-signal-routes?dealerId=${tenant}`, managerToken);
+    assert.deepEqual((await dealerRoutes.json() as { routes: Array<{ selectedEmitter: string }> }).routes.map((route) => route.selectedEmitter), ["ghl"]);
+    const otherRoutes = await getAs(`/commercial-signal-routes?dealerId=${foreignTenant}`, managerToken);
+    assert.deepEqual((await otherRoutes.json() as { routes: Array<{ selectedEmitter: string }> }).routes.map((route) => route.selectedEmitter), ["hgs_direct"]);
     const hiddenChannel = await getAs(`/contacts?dealerId=${tenant}&channel=instagram`);
     assert.equal(hiddenChannel.status, 200);
     assert.equal((await hiddenChannel.json() as { total: number }).total, 0, "advisor search cannot match another advisor's channel for the same contact");
@@ -143,6 +166,10 @@ test("PO-M02 keeps commercial status separate from SofIA and records a single re
     const secondBody = await second.json() as { signal: { id: string; status: string } };
     assert.equal(secondBody.signal.status, "compared");
     assert.notEqual(secondBody.signal.id, firstBody.signal.id, "two eligible opportunities have distinct stable event IDs");
+    const blockedRoute = await routeCall(tenant, "hgs_direct", 1);
+    assert.deepEqual((await blockedRoute.json() as { blockers: string[] }).blockers, ["commercial_signals_unresolved"]);
+    assert.equal((await routeCall(tenant, "hgs_direct", 1, "PUT")).status, 422,
+      "changing the selected emitter with compared events requires reconciliation");
     assert.equal((await compare(opportunityOne, otherToken)).status, 404, "another advisor cannot compare an unassigned conversation");
     assert.equal((await compare(opportunityOne, token, foreignTenant)).status, 403);
     const detail = await request(); assert.equal(detail.status, 200);
@@ -154,6 +181,7 @@ test("PO-M02 keeps commercial status separate from SofIA and records a single re
         "high potential and ready transitions do not emit a Meta event");
       const logicalSignals = await signals.query("SELECT opportunity_id,status FROM public.commercial_signal_ledger WHERE tenant_id=$1 ORDER BY opportunity_id", [tenant]);
       assert.equal(logicalSignals.rowCount, 2);
+      assert.equal((await signals.query("SELECT COUNT(*)::int AS count FROM public.commercial_signal_ledger WHERE tenant_id=$1 AND channel='whatsapp' AND emitter IS NULL", [tenant])).rows[0].count, 2);
       await signals.query("COMMIT");
     } catch (error) { await signals.query("ROLLBACK"); throw error; } finally { signals.release(); }
     const isolated = await apiPool.connect();
