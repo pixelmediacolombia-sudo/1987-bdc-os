@@ -1,8 +1,8 @@
 import type { Pool } from "pg";
 import { quotePostgresIdentifier } from "@/infrastructure/database/postgres-identifier";
 
-// A route is a staged choice until the provider contracts and cutover are approved.
-// No delivery worker reads this table while delivery_enabled remains false.
+// A route remains staged until provider validation and a later approved cutover.
+// The direct worker checks delivery_enabled; the database currently forbids true.
 export async function ensureCommercialSignalRoutes(pool: Pool, runtimeRole = "bdc"): Promise<void> {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS public.commercial_signal_routes (
@@ -28,8 +28,15 @@ export async function ensureCommercialSignalRoutes(pool: Pool, runtimeRole = "bd
       ADD COLUMN IF NOT EXISTS emitter TEXT,
       ADD COLUMN IF NOT EXISTS route_version INT,
       ADD COLUMN IF NOT EXISTS provider_ack_id TEXT,
-      ADD COLUMN IF NOT EXISTS delivery_error TEXT;
-    CREATE INDEX IF NOT EXISTS commercial_signal_route_pending_idx
-      ON public.commercial_signal_ledger (tenant_id,channel,status);
+      ADD COLUMN IF NOT EXISTS delivery_error TEXT,
+      ADD COLUMN IF NOT EXISTS payload_snapshot JSONB,
+      ADD COLUMN IF NOT EXISTS dataset_id_snapshot TEXT,
+      ADD COLUMN IF NOT EXISTS delivery_attempts INT NOT NULL DEFAULT 0,
+      ADD COLUMN IF NOT EXISTS next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      ADD COLUMN IF NOT EXISTS claim_token UUID,
+      ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMPTZ,
+      ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMPTZ;
+    CREATE INDEX IF NOT EXISTS commercial_signal_direct_claim_idx
+      ON public.commercial_signal_ledger (tenant_id,channel,status,next_attempt_at);
   `);
 }

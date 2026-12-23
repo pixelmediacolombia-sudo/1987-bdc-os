@@ -1,7 +1,23 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { findMetaCapiEnvConfig, loadMetaCapiEnvConfig } from "@/modules/control/infrastructure/meta-capi.config";
-import { buildMetaCapiPayload, hasMetaCapiAttribution, hashPhone } from "@/modules/decisions/domain/meta-capi";
+import { buildCommercialLeadPayload, buildMetaCapiPayload, hasMetaCapiAttribution, hashPhone } from "@/modules/decisions/domain/meta-capi";
+
+test("PO-M04-H builds one stable commercial event with only allowed Meta identifiers", () => {
+  const payload = buildCommercialLeadPayload({
+    eventId: "opportunity-signal-id", eventTime: new Date("2026-12-22T15:00:00Z"),
+    dealer: "dealer-qa", contactId: "contact-qa", phone: "+1 571 555 0134",
+    email: " buyer@example.test ", ctwaClid: " click-b ",
+  });
+  assert.equal(payload.data[0].event_id, "opportunity-signal-id");
+  assert.equal(payload.data[0].event_name, "LeadSubmitted");
+  assert.equal(payload.data[0].user_data.ctwa_clid, "click-b");
+  assert.equal(payload.data[0].user_data.ph.length, 64);
+  assert.equal(payload.data[0].user_data.em.length, 64);
+  assert.deepEqual(Object.keys(payload.data[0].custom_data).sort(), ["dealer", "lead_source"]);
+  assert.doesNotMatch(JSON.stringify(payload), /buyer@example|571 555|income|credit|financ/);
+  assert.throws(() => buildCommercialLeadPayload({ eventId: "x", eventTime: new Date(), dealer: "d", contactId: "c", ctwaClid: " " }), /CTWA/);
+});
 
 test("Ticket 8.5 normalizes common US phone formats to the same hash", () => {
   const variants = ["(571) 555-0134", "+1 571 555 0134", "1-571-555-0134", "15715550134"];

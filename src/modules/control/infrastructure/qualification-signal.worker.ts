@@ -99,7 +99,7 @@ export class QualificationSignalWorker {
 
 }
 
-function assertAllowedMetaPayload(payload: Record<string, unknown>): void {
+export function assertAllowedMetaPayload(payload: Record<string, unknown>): void {
   const data = Array.isArray(payload.data) ? payload.data[0] : undefined;
   if (!data || typeof data !== "object" || Array.isArray(data)) {
     throw new QualificationDeliveryError("Meta CAPI payload is invalid", 400);

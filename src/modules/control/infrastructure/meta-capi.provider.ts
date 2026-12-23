@@ -27,6 +27,11 @@ export type MetaCapiDeliveryInput = {
 };
 
 export class MetaCapiProvider {
+  constructor(
+    private readonly graphBaseUrl = "https://graph.facebook.com",
+    private readonly graphVersion = "v21.0",
+  ) {}
+
   async send(input: MetaCapiDeliveryInput): Promise<{ fbtraceId?: string }> {
     const body = {
       ...input.payload,
@@ -35,7 +40,7 @@ export class MetaCapiProvider {
     };
     try {
       const response = await axios.post<{ events_received?: number; fbtrace_id?: string }>(
-        `https://graph.facebook.com/v21.0/${encodeURIComponent(input.datasetId)}/events`,
+        `${this.graphBaseUrl.replace(/\/$/, "")}/${this.graphVersion}/${encodeURIComponent(input.datasetId)}/events`,
         body,
         { headers: { Accept: "application/json", "Content-Type": "application/json" } },
       );

@@ -13,6 +13,7 @@ export type AppConfig = {
   contactMutexTtlMs: number;
   qualificationFlowEnabled: boolean;
   qualificationSignalEnabled: boolean;
+  commercialSignalWorkerEnabled: boolean;
   qualificationSignalPollMs: number;
   metaCapiEventName: string;
   metaCapiDealers: MetaCapiTenantConfig[];
@@ -153,6 +154,7 @@ export function loadAppConfig(): AppConfig {
     contactMutexTtlMs: positiveNumberEnv("CONTACT_MUTEX_TTL_SECONDS", 30) * 1000,
     qualificationFlowEnabled: booleanEnv("QUALIFICATION_FLOW_ENABLED", false),
     qualificationSignalEnabled: booleanEnv("QUALIFICATION_SIGNAL_ENABLED", false),
+    commercialSignalWorkerEnabled: booleanEnv("COMMERCIAL_SIGNAL_WORKER_ENABLED", false),
     qualificationSignalPollMs: positiveNumberEnv("QUALIFICATION_SIGNAL_POLL_MS", 5000),
     metaCapiEventName: metaCapi.eventName,
     metaCapiDealers: metaCapi.dealers,

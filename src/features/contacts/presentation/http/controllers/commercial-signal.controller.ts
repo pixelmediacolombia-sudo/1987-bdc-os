@@ -13,11 +13,55 @@ type Source = { messageId: string; touchpointId: string | null; ctwaClid: string
 type Ledger = {
   id: string; opportunityId: string; status: string; reasonCode: string; ruleVersion: string;
   sourceMessageId: string | null; touchpointId: string | null; qualificationRevision: number | null;
-  comparedAt: Date;
+  comparedAt: Date; emitter: string | null; routeVersion: number | null;
+  deliveryError: string | null; providerAckId: string | null;
 };
+const SIGNAL_FIELDS = `id::text,opportunity_id::text AS "opportunityId",status,reason_code AS "reasonCode",
+  rule_version AS "ruleVersion",source_message_id::text AS "sourceMessageId",
+  touchpoint_id::text AS "touchpointId",qualification_revision AS "qualificationRevision",
+  compared_at AS "comparedAt",emitter,route_version AS "routeVersion",
+  delivery_error AS "deliveryError",provider_ack_id AS "providerAckId"`;
 
 export class CommercialSignalController {
   constructor(private readonly pool: Pool) {}
+
+  async list(request: Request, response: Response): Promise<void> {
+    try {
+      const user = await dealerUser(this.pool, request, response); if (!user) return;
+      const dealerId = typeof request.query.dealerId === "string" ? request.query.dealerId : "";
+      const conversationId = typeof request.params.conversationId === "string" ? request.params.conversationId : "";
+      if (!UUID.test(dealerId) || !UUID.test(conversationId)) {
+        response.status(400).json({ error: "Selecciona una conversación válida." }); return;
+      }
+      if (!await isMember(this.pool, user.id, dealerId)) { response.status(403).json({ error: "No tienes acceso a este dealer." }); return; }
+      const manager = await isTenantManager(this.pool, user.id, dealerId);
+      const advisor = !manager && await isTenantAdvisor(this.pool, user.id, dealerId);
+      if (!manager && !advisor) { response.status(403).json({ error: "No tienes acceso a estas señales." }); return; }
+      const result = await withTenant(this.pool, dealerId, async (client) => {
+        const conversation = await client.query<{ contactId: string }>(
+          `SELECT contact_id::text AS "contactId" FROM public.conversations
+             WHERE tenant_id=$1 AND id=$2 AND ($3::uuid IS NULL OR assigned_user_id=$3::uuid)`,
+          [dealerId, conversationId, advisor ? user.id : null],
+        );
+        const contactId = conversation.rows[0]?.contactId;
+        if (!contactId) return undefined;
+        const signals = await client.query<Ledger>(
+          `SELECT l.id::text AS id,${SIGNAL_FIELDS.replace("id::text,", "")}
+             FROM public.commercial_signal_ledger l
+             JOIN public.opportunities o ON o.id=l.opportunity_id AND o.tenant_id=l.tenant_id
+            WHERE l.tenant_id=$1 AND l.contact_id=$2 AND l.event_name='LeadSubmitted'
+              AND ($3::uuid IS NULL OR o.assigned_user_id=$3::uuid)
+              AND ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM public.messages m
+                WHERE m.id=l.source_message_id AND m.tenant_id=l.tenant_id AND m.conversation_id=$4))
+            ORDER BY l.created_at DESC LIMIT 100`,
+          [dealerId, contactId, advisor ? user.id : null, conversationId],
+        );
+        return signals.rows;
+      });
+      if (!result) { response.status(404).json({ error: "No encontramos esta conversación asignada." }); return; }
+      response.json({ signals: result });
+    } catch { if (!response.headersSent) response.status(500).json({ error: "No pudimos cargar las señales." }); }
+  }
 
   async compare(request: Request, response: Response): Promise<void> {
     try {
@@ -89,10 +133,7 @@ export class CommercialSignalController {
           hasQualifiedLeadForSource: Boolean(priorQualifiedLead?.rowCount),
         });
         const previous = await client.query<Ledger>(
-          `SELECT id::text,opportunity_id::text AS "opportunityId",status,reason_code AS "reasonCode",
-                  rule_version AS "ruleVersion",source_message_id::text AS "sourceMessageId",
-                  touchpoint_id::text AS "touchpointId",qualification_revision AS "qualificationRevision",
-                  compared_at AS "comparedAt"
+          `SELECT ${SIGNAL_FIELDS}
              FROM public.commercial_signal_ledger
             WHERE tenant_id=$1 AND opportunity_id=$2 AND event_name='LeadSubmitted' FOR UPDATE`,
           [dealerId, opportunityId],
@@ -114,10 +155,7 @@ export class CommercialSignalController {
              qualification_revision=EXCLUDED.qualification_revision,compared_by=EXCLUDED.compared_by,
              channel=EXCLUDED.channel,compared_at=now()
            WHERE ledger.status IN ('excluded','pending','compared')
-           RETURNING id::text,opportunity_id::text AS "opportunityId",status,reason_code AS "reasonCode",
-             rule_version AS "ruleVersion",source_message_id::text AS "sourceMessageId",
-             touchpoint_id::text AS "touchpointId",qualification_revision AS "qualificationRevision",
-             compared_at AS "comparedAt"`,
+           RETURNING ${SIGNAL_FIELDS}`,
           [dealerId, opportunityId, item.contactId, origin?.messageId ?? null, origin?.touchpointId ?? null,
             decision.status, decision.reasonCode, COMMERCIAL_SIGNAL_RULE_VERSION, q?.revision ?? null, user.id, item.channel],
         );

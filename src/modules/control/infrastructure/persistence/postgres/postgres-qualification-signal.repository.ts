@@ -14,7 +14,7 @@ type ContactSignalRow = {
   phone: string | null;
   email: string | null;
 };
-type SourceMessageRow = { message_id: string; touchpoint_id: string | null; ctwa_clid: string | null };
+type SourceMessageRow = { message_id: string; touchpoint_id: string | null; ctwa_clid: string | null; channel: string };
 
 type DealerMetaRow = {
   dealer_document: string;
@@ -71,7 +71,9 @@ export class PostgresQualificationSignalRepository implements QualificationCompl
     const eventTime = completion.rows[0]?.qualification_completed_at ?? new Date();
     const eventName = this.metaCapiEventName || dealerRow.meta_event_name?.trim() || "LeadSubmitted";
     const sourceRows = input.sourceExternalId ? (await client.query<SourceMessageRow>(
-      `SELECT m.id::text AS message_id, touchpoint.id::text AS touchpoint_id, touchpoint.ctwa_clid
+      `SELECT m.id::text AS message_id, touchpoint.id::text AS touchpoint_id, touchpoint.ctwa_clid,
+              CASE WHEN lower(cv.channel) IN ('facebook','fb','messenger') THEN 'messenger'
+                WHEN lower(cv.channel) IN ('instagram','ig') THEN 'instagram' ELSE lower(cv.channel) END AS channel
          FROM public.messages m
          JOIN public.conversations cv ON cv.id=m.conversation_id AND cv.tenant_id=m.tenant_id
          LEFT JOIN public.marketing_touchpoints touchpoint
@@ -81,6 +83,14 @@ export class PostgresQualificationSignalRepository implements QualificationCompl
       [input.tenantId, contactRow.id, input.sourceExternalId],
     )).rows : [];
     const source = sourceRows.length === 1 ? sourceRows[0] : undefined;
+    if (source && ["LeadSubmitted", "QualifiedLead"].includes(eventName)) {
+      const routed = await client.query(
+        `SELECT 1 FROM public.commercial_signal_routes WHERE tenant_id=$1
+          AND channel=$2 AND event_name='LeadSubmitted' AND delivery_enabled=true`,
+        [input.tenantId, source.channel],
+      );
+      if (routed.rowCount) return;
+    }
     const attributionStatus = !input.sourceExternalId ? "source_missing"
       : sourceRows.length > 1 ? "source_ambiguous"
       : !source ? "source_message_missing"
@@ -160,6 +170,15 @@ export class PostgresQualificationSignalRepository implements QualificationCompl
               AND e.source_message_id IS NOT NULL AND e.touchpoint_id IS NOT NULL
               AND e.attribution_status IN ('verified_click','human_reviewed_click')
               AND e.next_attempt_at <= now()
+              AND NOT EXISTS (
+                SELECT 1 FROM public.commercial_signal_routes r
+                JOIN public.messages sm ON sm.tenant_id=e.dealer_id AND sm.id=e.source_message_id
+                JOIN public.conversations sc ON sc.tenant_id=sm.tenant_id AND sc.id=sm.conversation_id
+                WHERE r.tenant_id=e.dealer_id AND r.event_name='LeadSubmitted'
+                  AND r.delivery_enabled=true AND e.event_name IN ('LeadSubmitted','QualifiedLead')
+                  AND r.channel=CASE WHEN lower(sc.channel) IN ('facebook','fb','messenger') THEN 'messenger'
+                    WHEN lower(sc.channel) IN ('instagram','ig') THEN 'instagram' ELSE lower(sc.channel) END
+              )
                AND (e.claimed_at IS NULL OR e.claimed_at < now() - interval '60 seconds')
             ORDER BY e.created_at
             LIMIT 100

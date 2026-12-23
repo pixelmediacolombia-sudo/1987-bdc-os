@@ -10,7 +10,7 @@ export type MetaCapiPayload = {
     user_data: Record<string, string>;
     custom_data: {
       dealer: string;
-      objectives_answered: number;
+      objectives_answered?: number;
       lead_source: "whatsapp_ctwa";
     };
   }>;
@@ -71,6 +71,23 @@ export function buildMetaCapiPayload(input: {
       },
     }],
   };
+}
+
+export function buildCommercialLeadPayload(input: {
+  eventId: string; eventTime: Date; dealer: string; contactId: string;
+  phone?: string; email?: string; ctwaClid: string;
+}): MetaCapiPayload {
+  if (!input.ctwaClid.trim()) throw new Error("Commercial lead requires verified CTWA click ID");
+  const userData: Record<string, string> = { external_id: sha256(input.contactId), ctwa_clid: input.ctwaClid.trim() };
+  const phoneHash = hashPhone(input.phone);
+  const emailHash = hashEmail(input.email);
+  if (phoneHash) userData.ph = phoneHash;
+  if (emailHash) userData.em = emailHash;
+  return { data: [{
+    event_name: "LeadSubmitted", event_time: Math.floor(input.eventTime.getTime() / 1000),
+    action_source: "business_messaging", event_id: input.eventId, messaging_channel: "whatsapp",
+    user_data: userData, custom_data: { dealer: input.dealer, lead_source: "whatsapp_ctwa" },
+  }] };
 }
 
 export function retryDelayMs(attempt: number): number {

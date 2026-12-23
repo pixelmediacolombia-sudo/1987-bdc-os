@@ -30,6 +30,8 @@ import { RedisDiagnosticController } from "@/presentation/http/redis-diagnostic.
 import { PostgresQualificationSignalRepository } from "@/modules/control/infrastructure/persistence/postgres/postgres-qualification-signal.repository";
 import { QualificationSignalWorker } from "@/modules/control/infrastructure/qualification-signal.worker";
 import { MetaCapiProvider } from "@/modules/control/infrastructure/meta-capi.provider";
+import { CommercialSignalWorker } from "@/modules/control/infrastructure/commercial-signal.worker";
+import { PostgresCommercialSignalDeliveryRepository } from "@/modules/control/infrastructure/persistence/postgres/postgres-commercial-signal-delivery.repository";
 import { PostgresSofiaStateRepository } from "@/modules/control/infrastructure/persistence/postgres/postgres-sofia-state.repository";
 import { LocalMediaUnderstandingAdapter } from "@/modules/media/infrastructure/local-media-understanding.adapter";
 import { OpenAICompatibleConversationalModel } from "@/modules/ai/infrastructure/openai-compatible-conversational-model.adapter";
@@ -194,6 +196,14 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
   } else {
     console.info("[Ticket8.5] Qualification signal worker disabled reason=QUALIFICATION_SIGNAL_ENABLED_false");
   }
+  const commercialSignalWorker = config.commercialSignalWorkerEnabled
+    ? new CommercialSignalWorker(
+        new PostgresCommercialSignalDeliveryRepository(pool),
+        new MetaCapiProvider(config.metaGraphApiBaseUrl, config.metaGraphApiVersion),
+        cryptor, config.nodeEnv, config.qualificationSignalPollMs,
+      )
+    : undefined;
+  if (commercialSignalWorker) await commercialSignalWorker.start();
   const policyDiagnosticController = new PolicyDiagnosticController(policyEvaluator);
   const redisDiagnosticController = new RedisDiagnosticController(redis);
   const outboundDeliveryReconciliationController = new OutboundDeliveryReconciliationController(
@@ -323,6 +333,7 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
         webhookQueue.stop(),
         burstBuffer.stop(),
         qualificationSignalWorker?.stop(),
+        commercialSignalWorker?.stop(),
         automationEngine?.stop(),
         automationMessageDeliveryWorker?.stop(),
         automationWebhookDeliveryWorker?.stop(),
