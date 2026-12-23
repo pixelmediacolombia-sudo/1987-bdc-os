@@ -28,6 +28,7 @@ import { ensureMarketingAttribution } from "@/modules/webhooks/infrastructure/pe
 import { ensureCommercialQualification } from "@/modules/control/infrastructure/persistence/postgres/commercial-qualification.migration";
 import { ensureCommercialSignalLedger } from "@/modules/control/infrastructure/persistence/postgres/commercial-signal-ledger.migration";
 import { ensureCommercialSignalRoutes } from "@/modules/control/infrastructure/persistence/postgres/commercial-signal-routes.migration";
+import { ensureInventoryTables } from "@/features/inventory/infrastructure/persistence/postgres/inventory.migration";
 
 async function main(): Promise<void> {
   const config = loadAppConfig();
@@ -57,6 +58,7 @@ async function main(): Promise<void> {
     await ensureCommercialQualification(pool);
     await ensureCommercialSignalLedger(pool);
     await ensureCommercialSignalRoutes(pool);
+    await ensureInventoryTables(pool);
     await ensureConversationAiShadowTables(pool);
     await ensureInternalDiagnosticAuditTable(pool);
     const sharedDealerActivated = await ensureSharedDealerPolicy(pool);
