@@ -13,18 +13,18 @@ export class ContactDirectoryController {
     try {
       const user = await dealerUser(this.pool, request, response);
       if (!user) return;
-      const memberships = await withUser(this.pool, user.id, (client) => client.query<{ tenant_id: string }>(
-        "SELECT tenant_id::text FROM public.user_tenant_memberships WHERE user_id = $1 ORDER BY tenant_id", [user.id],
+      const memberships = await withUser(this.pool, user.id, (client) => client.query<{ tenant_id: string; role: "manager" | "advisor" }>(
+        "SELECT tenant_id::text, role FROM public.user_tenant_memberships WHERE user_id = $1 ORDER BY tenant_id", [user.id],
       ));
-      const dealers: Tenant[] = [];
-      for (const { tenant_id: id } of memberships.rows) {
+      const dealers: Array<Tenant & { role: "manager" | "advisor" }> = [];
+      for (const { tenant_id: id, role } of memberships.rows) {
         const dealer = await withTenant(this.pool, id, async (client) => {
           const result = await client.query<Tenant>(
             "SELECT dealer_id::text AS id, dealer_name AS name FROM public.tenants WHERE dealer_id = $1::uuid AND status = 'active'", [id],
           );
           return result.rows[0];
         });
-        if (dealer) dealers.push(dealer);
+        if (dealer) dealers.push({ ...dealer, role });
       }
       response.status(200).json({ dealers });
     } catch { response.status(500).json({ error: "No pudimos cargar los dealers asociados." }); }

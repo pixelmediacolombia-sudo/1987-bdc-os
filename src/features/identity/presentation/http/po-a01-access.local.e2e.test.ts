@@ -58,6 +58,10 @@ test("PO-A01 keeps QA-018 scoped across dealer, assignment and role at the HTTP 
           "INSERT INTO public.user_tenant_memberships (user_id,tenant_id,role) VALUES ($1,$2,'advisor')",
           [unassignedA, dealerId],
         );
+        if (dealerId === dealerB) await client.query(
+          "INSERT INTO public.user_tenant_memberships (user_id,tenant_id,role) VALUES ($1,$2,'advisor')",
+          [managerA, dealerId],
+        );
         await client.query(
           "INSERT INTO public.contacts (id,tenant_id,provider_contact_id,display_name,preferred_language,consent_state) VALUES ($1,$2,$3,$4,'es','granted')",
           [contactId, dealerId, `po-a01:${contactId}`, `QA-018 ${name}`],
@@ -128,6 +132,13 @@ test("PO-A01 keeps QA-018 scoped across dealer, assignment and role at the HTTP 
     const draft = (dealerId: string, conversationId: string) => ({ dealerId, conversationId,
       confirmExternalProcessing: true, inventoryProposal: { requested: "RAV4", alternatives: ["CX-5"], budgetUsd: 22000, condition: "used" } });
 
+    const ownDealers = await call(0, "/contacts/dealers");
+    assert.equal(ownDealers.status, 200, JSON.stringify(ownDealers.data));
+    assert.deepEqual(Object.fromEntries(ownDealers.data.dealers.map((dealer: any) => [dealer.id, dealer.role])),
+      { [dealerA]: "manager", [dealerB]: "advisor" });
+    assert.equal((await call(0, `/dealer/policies/${dealerA}`)).data.canEdit, true);
+    assert.equal((await call(0, `/dealer/policies/${dealerB}`)).data.canEdit, false);
+
     const managerList = await call(0, `/conversations${q(dealerA)}`);
     assert.equal(managerList.status, 200, JSON.stringify(managerList.data));
     assert.deepEqual(managerList.data.conversations.map((row: any) => row.id), [conversationA]);
@@ -143,7 +154,7 @@ test("PO-A01 keeps QA-018 scoped across dealer, assignment and role at the HTTP 
     assert.equal(stockA.status, 200, JSON.stringify(stockA.data));
     assert.deepEqual(stockA.data.items.map((unit: any) => unit.vin), [vinA]);
     assert.deepEqual((await call(3, `/inventory/available${q(dealerB)}`)).data.items.map((unit: any) => unit.vin), [vinB]);
-    assert.equal((await call(0, `/inventory/available${q(dealerB)}`)).status, 403);
+    assert.deepEqual((await call(0, `/inventory/available${q(dealerB)}`)).data.items.map((unit: any) => unit.vin), [vinB]);
     assert.equal((await call(5, `/inventory/available${q(dealerA)}`)).status, 403);
 
     const noDraft = await call(2, `/conversation-agents/${agentA}/draft`, "POST", draft(dealerA, conversationA));
@@ -178,7 +189,7 @@ test("PO-A01 keeps QA-018 scoped across dealer, assignment and role at the HTTP 
     assert.equal((await call(1, cohort(dealerA))).data.summary.messages, 1);
     assert.equal((await call(2, cohort(dealerA))).data.summary.messages, 0);
     assert.equal((await call(3, cohort(dealerB))).data.summary.messages, 1);
-    assert.equal((await call(0, cohort(dealerB))).status, 403);
+    assert.equal((await call(0, cohort(dealerB))).data.summary.messages, 0);
     assert.equal((await call(5, cohort(dealerA))).status, 403);
     assert.equal((await call(2, `${cohort(dealerA)}&assignedUserId=${advisorA}`)).status, 403);
     assert.equal((await call(0, `${cohort(dealerA)}&assignedUserId=${advisorB}`)).status, 400);
@@ -187,6 +198,8 @@ test("PO-A01 keeps QA-018 scoped across dealer, assignment and role at the HTTP 
       { assignedUserId: unassignedA })).status, 403);
     assert.equal((await call(3, `/conversations/${conversationA}${q(dealerA)}`, "PATCH",
       { assignedUserId: unassignedA })).status, 403);
+    assert.equal((await call(0, `/conversations/${conversationB}${q(dealerB)}`, "PATCH",
+      { assignedUserId: advisorB })).status, 403);
     assert.equal((await call(0, `/conversations/${conversationA}${q(dealerA)}`, "PATCH",
       { assignedUserId: advisorB })).status, 400);
     const reassigned = await call(0, `/conversations/${conversationA}${q(dealerA)}`, "PATCH",
