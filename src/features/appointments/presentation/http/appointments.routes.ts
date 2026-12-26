@@ -10,5 +10,7 @@ export function createAppointmentsRouter(pool: Pool): express.Router {
   router.get("/appointments", controller.getAppointments.bind(controller));
   router.post("/appointments", controller.createAppointments.bind(controller));
   router.patch("/appointments/:appointmentId", controller.updateAppointmentsByAppointmentId.bind(controller));
+  router.post("/appointments/:appointmentId/arrival", controller.recordEvidence.bind(controller));
+  router.post("/appointments/:appointmentId/sale", controller.recordEvidence.bind(controller));
   return router;
 }

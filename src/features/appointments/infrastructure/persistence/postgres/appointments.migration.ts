@@ -32,6 +32,22 @@ CREATE TABLE IF NOT EXISTS public.appointments (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   CHECK (ends_at > starts_at)
 );
+ALTER TABLE public.appointments ADD COLUMN IF NOT EXISTS vehicle_vin TEXT;
+CREATE TABLE IF NOT EXISTS public.appointment_evidence (
+  appointment_id UUID PRIMARY KEY REFERENCES public.appointments(id) ON DELETE CASCADE,
+  tenant_id UUID NOT NULL REFERENCES public.tenants(dealer_id) ON DELETE CASCADE,
+  arrival_at TIMESTAMPTZ,
+  arrival_source TEXT,
+  arrival_reference TEXT,
+  sale_at TIMESTAMPTZ,
+  sale_source TEXT,
+  sale_folio TEXT,
+  recorded_by_user_id UUID REFERENCES public.app_users(id) ON DELETE SET NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CHECK ((arrival_at IS NULL AND arrival_source IS NULL) OR (arrival_at IS NOT NULL AND arrival_source IS NOT NULL)),
+  CHECK ((sale_at IS NULL AND sale_source IS NULL AND sale_folio IS NULL) OR (sale_at IS NOT NULL AND sale_source IS NOT NULL AND sale_folio IS NOT NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS appointment_evidence_sale_folio_idx ON public.appointment_evidence (tenant_id,sale_folio) WHERE sale_folio IS NOT NULL;
 CREATE INDEX IF NOT EXISTS appointments_schedule_tenant_start_idx ON public.appointments (tenant_id, starts_at, id);
 CREATE INDEX IF NOT EXISTS appointments_schedule_tenant_assignee_start_idx ON public.appointments (tenant_id, assigned_user_id, starts_at) WHERE status IN ('scheduled','confirmed');
 `;
@@ -74,6 +90,14 @@ export async function ensureAppointmentsTables(pool: Pool, runtimeRole = "bdc"):
     }
 
     await client.query(APPOINTMENTS_SQL);
+    await client.query(`ALTER TABLE public.appointment_evidence ENABLE ROW LEVEL SECURITY;
+      ALTER TABLE public.appointment_evidence FORCE ROW LEVEL SECURITY;
+      DROP POLICY IF EXISTS appointment_evidence_isolation ON public.appointment_evidence;
+      CREATE POLICY appointment_evidence_isolation ON public.appointment_evidence FOR ALL TO PUBLIC
+        USING (tenant_id=NULLIF(current_setting('app.tenant_id',true),'')::uuid)
+        WITH CHECK (tenant_id=NULLIF(current_setting('app.tenant_id',true),'')::uuid);
+      GRANT SELECT,INSERT,UPDATE ON public.appointment_evidence TO ${quotePostgresIdentifier(runtimeRole)};
+      GRANT SELECT,UPDATE ON public.appointments TO ${quotePostgresIdentifier(runtimeRole)};`);
     await client.query("CREATE INDEX IF NOT EXISTS appointments_reminder_due_idx ON public.appointments (reminder_at, tenant_id, starts_at) WHERE reminder_at IS NOT NULL AND reminder_minutes IS NOT NULL AND status IN ('scheduled','confirmed')");
     await client.query(APPOINTMENT_REMINDER_TENANT_DISCOVERY_SQL);
     await client.query("GRANT EXECUTE ON FUNCTION public.list_appointment_reminder_tenant_ids() TO " + quotePostgresIdentifier(runtimeRole));
