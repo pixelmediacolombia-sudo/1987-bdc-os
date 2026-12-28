@@ -29,13 +29,20 @@ export class TasksController {
       const advisorId = await isTenantAdvisor(this.pool, user.id, dealerId) ? user.id : null;
       const status = typeof request.query.status === "string" ? request.query.status : "all";
       if (!["all","open","in_progress","completed","cancelled"].includes(status)) { response.status(400).json({ error: "El filtro de tareas no es válido." }); return; }
+      const contactId = request.query.contactId === undefined ? null : request.query.contactId;
+      const opportunityId = request.query.opportunityId === undefined ? null : request.query.opportunityId;
+      if ([contactId, opportunityId].some(value => value !== null && (typeof value !== "string" || !UUID.test(value)))) {
+        response.status(400).json({ error: "El filtro de contacto u oportunidad no es válido." }); return;
+      }
       const tasks = await withTenant(this.pool, dealerId, async (client) => (await client.query(
         `SELECT ${TASK_COLUMNS} FROM public.crm_tasks t
           LEFT JOIN public.contacts c ON c.tenant_id=t.tenant_id AND c.id=t.contact_id
           LEFT JOIN public.app_users u ON u.id=t.assigned_user_id
          WHERE t.tenant_id=$1::uuid AND ($2='all' OR t.status=$2) AND ($3::uuid IS NULL OR t.assigned_user_id=$3::uuid)
+           AND ($4::uuid IS NULL OR t.contact_id=$4::uuid)
+           AND ($5::uuid IS NULL OR (t.source_entity_type='opportunity' AND t.source_entity_id=$5::uuid))
          ORDER BY CASE WHEN t.status IN ('open','in_progress') AND t.due_at < now() THEN 0 WHEN t.status IN ('open','in_progress') THEN 1 ELSE 2 END,
-                  t.due_at NULLS LAST,t.created_at DESC LIMIT 250`, [dealerId,status,advisorId],
+                  t.due_at NULLS LAST,t.created_at DESC LIMIT 250`, [dealerId,status,advisorId,contactId,opportunityId],
       )).rows);
       response.json({ tasks });
     } catch { if (!response.headersSent) response.status(500).json({ error: "No pudimos cargar las tareas." }); }
