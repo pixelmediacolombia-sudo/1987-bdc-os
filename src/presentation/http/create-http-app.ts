@@ -39,6 +39,7 @@ export function createHttpApp(options: HttpAppOptions = {}): Express {
   app.get("/health", (_req, res) => res.status(200).json({ ok: true }));
   if (options.identityRouter) {
     app.use("/auth/inventory/import", express.json({ limit: "4mb" }));
+    app.use("/auth/dealer/ghl-backups", express.json({ limit: "3mb" }));
     app.use("/auth", express.json({ limit: "16kb" }), options.identityRouter);
   }
   if (options.apiRouter) app.use("/api/v1", express.json({ limit: "16kb" }), options.apiRouter);

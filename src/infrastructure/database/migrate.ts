@@ -1,3 +1,4 @@
+import { ensureGhlBackupTables } from '@/features/ghl-backups/backup.migration';
 import { loadAppConfig } from "@/infrastructure/config/env.config";
 import { createPostgresPool } from "@/infrastructure/database/postgres-pool";
 import { ensureWebhookTables } from "@/modules/webhooks/infrastructure/persistence/postgres/webhooks.migration";
@@ -61,6 +62,7 @@ async function main(): Promise<void> {
     await ensureCommercialSignalRoutes(pool);
     await ensureInventoryTables(pool);
     await ensureInventoryDemandTables(pool);
+    await ensureGhlBackupTables(pool);
     await ensureConversationAiShadowTables(pool);
     await ensureInternalDiagnosticAuditTable(pool);
     const sharedDealerActivated = await ensureSharedDealerPolicy(pool);
