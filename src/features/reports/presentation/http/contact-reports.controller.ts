@@ -159,7 +159,8 @@ export class ContactReportsController {
       if (assignedUserId && !report.assignees.some((assignee) => assignee.id === assignedUserId)) {
         response.status(400).json({ error: "El responsable seleccionado no pertenece a este dealer." }); return;
       }
-      response.status(200).json(report);
+      // Generation time describes this live query, not a historical snapshot.
+      response.status(200).json({ ...report, generatedAt: new Date().toISOString() });
     } catch (error) {
       const code = error && typeof error === "object" && "code" in error && typeof error.code === "string" && /^[A-Z0-9]{1,10}$/.test(error.code)
         ? error.code : "unknown";
