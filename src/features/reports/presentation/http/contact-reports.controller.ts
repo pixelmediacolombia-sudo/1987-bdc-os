@@ -1,7 +1,8 @@
+import { reportingUser, canViewDealerReports } from "./report-access";
 import type { Request, Response } from "express";
 import type { Pool } from "pg";
-import { UUID, dealerUser, isMember, withTenant } from "@/features/contacts/presentation/http/contacts.route-helpers";
-import { isTenantAdvisor } from "@/features/identity/application/tenant-membership.service";
+import { UUID, withTenant } from "@/features/contacts/presentation/http/contacts.route-helpers";
+
 
 const CHANNELS = new Set(["messenger", "facebook", "instagram", "whatsapp"]);
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
@@ -24,7 +25,7 @@ export class ContactReportsController {
 
   async getContacts(request: Request, response: Response): Promise<void> {
     try {
-      const user = await dealerUser(this.pool, request, response);
+      const user = await reportingUser(this.pool, request, response);
       if (!user) return;
 
       const dealerId = typeof request.query.dealerId === "string" ? request.query.dealerId : "";
@@ -34,13 +35,13 @@ export class ContactReportsController {
       const assignedUserId = typeof request.query.assignedUserId === "string" ? request.query.assignedUserId : "";
 
       if (!UUID.test(dealerId)) { response.status(400).json({ error: "Selecciona un dealer válido." }); return; }
-      if (!await isMember(this.pool, user.id, dealerId)) { response.status(403).json({ error: "No tienes acceso a este dealer." }); return; }
+      if (!await canViewDealerReports(this.pool, user, dealerId)) { response.status(403).json({ error: "No tienes acceso a este dealer." }); return; }
       if (!validDate(from) || !validDate(to)) { response.status(400).json({ error: "Selecciona un período válido." }); return; }
       const days = Math.round((Date.parse(to + "T00:00:00Z") - Date.parse(from + "T00:00:00Z")) / 86_400_000) + 1;
       if (days < 1 || days > 366) { response.status(400).json({ error: "El período debe tener entre 1 y 366 días." }); return; }
       if (channel && !CHANNELS.has(channel)) { response.status(400).json({ error: "El canal seleccionado no es válido." }); return; }
       if (assignedUserId && !UUID.test(assignedUserId)) { response.status(400).json({ error: "El responsable seleccionado no es válido." }); return; }
-      const advisorId = await isTenantAdvisor(this.pool, user.id, dealerId) ? user.id : null;
+      const advisorId: string | null = null;
       if (advisorId && assignedUserId && assignedUserId !== advisorId) { response.status(403).json({ error: "Solo puedes consultar tus propios reportes." }); return; }
 
       const report = await withTenant(this.pool, dealerId, async (client) => {
@@ -48,7 +49,8 @@ export class ContactReportsController {
           "SELECT timezone AS \"timeZone\" FROM public.tenants WHERE dealer_id=$1::uuid AND status='active'",
           [dealerId],
         );
-        const timeZone = tenant.rows[0]?.timeZone || "America/Bogota";
+        if (!tenant.rows[0]) return null;
+        const timeZone = tenant.rows[0].timeZone || "America/Bogota";
         const previousTo = shiftDate(from, -1);
         const previousFrom = shiftDate(from, -days);
         const bounds = await client.query<{ fromAt: Date; untilAt: Date; previousFromAt: Date; previousUntilAt: Date }>(
@@ -156,6 +158,7 @@ export class ContactReportsController {
           recentContacts: recentContacts.rows,
         };
       });
+      if (!report) { response.status(404).json({ error: "No encontramos este dealer activo." }); return; }
       if (assignedUserId && !report.assignees.some((assignee) => assignee.id === assignedUserId)) {
         response.status(400).json({ error: "El responsable seleccionado no pertenece a este dealer." }); return;
       }

@@ -1,7 +1,8 @@
+import { reportingUser, canViewDealerReports } from "./report-access";
 import type { Request, Response } from "express";
 import type { Pool } from "pg";
-import { UUID, dealerUser, isMember, withTenant } from "@/features/contacts/presentation/http/contacts.route-helpers";
-import { isTenantAdvisor } from "@/features/identity/application/tenant-membership.service";
+import { UUID, withTenant } from "@/features/contacts/presentation/http/contacts.route-helpers";
+
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const CHANNELS = new Set(["", "whatsapp", "messenger", "instagram"]);
@@ -18,7 +19,7 @@ export class CohortReportsController {
   constructor(private readonly pool: Pool) {}
   async get(request: Request, response: Response): Promise<void> {
     try {
-      const user = await dealerUser(this.pool,request,response); if (!user) return;
+      const user = await reportingUser(this.pool,request,response); if (!user) return;
       const dealerId = typeof request.query.dealerId === "string" ? request.query.dealerId : "";
       const from = typeof request.query.from === "string" ? request.query.from : "";
       const to = typeof request.query.to === "string" ? request.query.to : "";
@@ -30,8 +31,8 @@ export class CohortReportsController {
       }
       const days = Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000) + 1;
       if (days < 1 || days > 366) { response.status(400).json({ error: "El período debe tener entre 1 y 366 días." }); return; }
-      if (!await isMember(this.pool,user.id,dealerId)) { response.status(403).json({ error: "No tienes acceso a este dealer." }); return; }
-      const advisorId = await isTenantAdvisor(this.pool,user.id,dealerId) ? user.id : null;
+      if (!await canViewDealerReports(this.pool, user, dealerId)) { response.status(403).json({ error: "No tienes acceso a este dealer." }); return; }
+      const advisorId: string | null = null;
       if (advisorId && assignedUserId && assignedUserId !== advisorId) {
         response.status(403).json({ error: "Solo puedes consultar tus propios reportes." }); return;
       }

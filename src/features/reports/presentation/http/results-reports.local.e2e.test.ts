@@ -8,7 +8,7 @@ import { CohortReportsController } from "./cohort-reports.controller";
 
 const enabled = process.env.RESULTS_REPORTS_E2E === "1" && Boolean(process.env.DATABASE_URL);
 
-test("results expose live generation time and isolate dealers and advisor assignments", { skip: !enabled }, async () => {
+test("results expose live generation time, isolate dealers and deny advisor reporting", { skip: !enabled }, async () => {
   const pool = new Pool({ connectionString: process.env.DATABASE_URL });
   const dealers = [randomUUID(), randomUUID()];
   const manager = randomUUID(), advisor = randomUUID();
@@ -55,8 +55,8 @@ test("results expose live generation time and isolate dealers and advisor assign
     for (const kind of ["contacts", "cohorts"] as const) {
       assert.equal((await get(kind, dealers[1]!, tokens[0]!)).status, 403);
       const own = await get(kind, dealers[0]!, tokens[1]!);
-      assert.equal(own.status, 200);
-      assert.equal(own.body.filters.assignedUserId, advisor);
+      assert.equal(own.status, 403);
+      assert.equal(own.body.summary, undefined);
       assert.equal((await get(kind, dealers[0]!, tokens[1]!, { assignedUserId: manager })).status, 403);
       assert.equal((await get(kind, dealers[0]!, tokens[0]!, { from: "2026-12-29", to: "2026-12-28" })).status, 400);
     }
@@ -65,8 +65,8 @@ test("results expose live generation time and isolate dealers and advisor assign
     assert.equal(cohort.body.summary.uniqueChats, 1);
     assert.deepEqual(cohort.body.evidence, { visits: "pending_source", sales: "pending_dms", adSpend: "not_connected" });
     await pool.query("UPDATE public.conversations SET assigned_user_id=$1 WHERE id=$2", [manager, conversations[0]]);
-    assert.equal((await get("contacts", dealers[0]!, tokens[1]!)).body.summary.newContacts, 0);
-    assert.equal((await get("cohorts", dealers[0]!, tokens[1]!)).body.summary.messages, 0);
+    assert.equal((await get("contacts", dealers[0]!, tokens[1]!)).status, 403);
+    assert.equal((await get("cohorts", dealers[0]!, tokens[1]!)).status, 403);
     assert.equal((await get("cohorts", dealers[0]!, tokens[0]!)).body.summary.messages, 2);
   } finally {
     await pool.query("DELETE FROM public.tenants WHERE dealer_id=ANY($1::uuid[])", [dealers]);

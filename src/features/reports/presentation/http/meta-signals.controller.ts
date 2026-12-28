@@ -1,7 +1,8 @@
+import { reportingUser, canViewDealerReports } from "./report-access";
 import type { Request, Response } from "express";
 import type { Pool } from "pg";
-import { UUID, dealerUser, withTenant } from "@/features/contacts/presentation/http/contacts.route-helpers";
-import { isTenantAdvisor, isTenantManager } from "@/features/identity/application/tenant-membership.service";
+import { UUID, withTenant } from "@/features/contacts/presentation/http/contacts.route-helpers";
+
 
 const CHANNELS = new Set(["", "whatsapp", "messenger", "instagram"]);
 const STATES = new Set(["", "excluded", "pending", "compared", "sent", "confirmed", "failed"]);
@@ -12,7 +13,7 @@ export class MetaSignalsController {
 
   async get(request: Request, response: Response): Promise<void> {
     try {
-      const user = await dealerUser(this.pool, request, response); if (!user) return;
+      const user = await reportingUser(this.pool, request, response); if (!user) return;
       const query = request.query;
       const dealerId = typeof query.dealerId === "string" ? query.dealerId : "";
       const channel = typeof query.channel === "string" ? query.channel : "";
@@ -25,10 +26,9 @@ export class MetaSignalsController {
         || !/^\d{1,5}$/.test(offsetText) || Number(offsetText) > 10000) {
         response.status(400).json({ error: "Revisa dealer, canal, estado y página de señales." }); return;
       }
-      const manager = await isTenantManager(this.pool, user.id, dealerId);
-      const advisor = !manager && await isTenantAdvisor(this.pool, user.id, dealerId);
-      if (!manager && !advisor) { response.status(403).json({ error: "No tienes acceso a las señales de este dealer." }); return; }
-      const advisorId = advisor ? user.id : null;
+      const manager = await canViewDealerReports(this.pool, user, dealerId);
+      if (!manager) { response.status(403).json({ error: "Los reportes de Meta requieren acceso de gestor o administrador global." }); return; }
+      const advisorId: string | null = null;
       const offset = Number(offsetText);
       const result = await withTenant(this.pool, dealerId, async client => {
         const tenant = (await client.query<{ timeZone: string }>(

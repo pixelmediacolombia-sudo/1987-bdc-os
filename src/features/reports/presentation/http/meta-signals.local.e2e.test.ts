@@ -51,10 +51,9 @@ test("Meta report HTTP traces source B, VIN and manual evidence without mixing d
       assert.equal((await get(parameters)).status, 400);
     }
     const advisor = await get({}, fixture.tokens[1]);
-    assert.equal(advisor.status, 200); assert.equal(advisor.body.items.filter((item: any) => fixture.signals.includes(item.id)).length, 1);
-    assert.equal(advisor.body.canViewRoutes, false); assert.deepEqual(advisor.body.routes, []);
-    assert.equal(advisor.body.items[0].appointments.length, 1);
-    assert.equal(advisor.body.items[0].appointments[0].id, fixture.appointments[0]);
+    assert.equal(advisor.status, 403);
+    assert.equal(advisor.body.items, undefined);
+    assert.equal(advisor.body.routes, undefined);
     const publicText = JSON.stringify(manager.body);
     for (const forbidden of ['payload_snapshot', 'dataset_id_snapshot', 'encrypted_meta_access_token', fixture.tokens[0]!]) assert.equal(publicText.includes(forbidden), false);
     assert.equal(manager.body.evidence.advertisedVehicle, 'not_recorded');
@@ -64,7 +63,7 @@ test("Meta report HTTP traces source B, VIN and manual evidence without mixing d
     assert.equal((await get({ status: 'failed' })).body.items.find((item: any) => item.id === fixture.signals[1]).origin, null);
     assert.equal(noSource.rowCount, 1);
     await pool.query("UPDATE public.conversations SET assigned_user_id=$1 WHERE id=$2", [fixture.users[0], fixture.conversations[0]]);
-    assert.equal((await get({}, fixture.tokens[1])).body.items.some((item: any) => item.id === fixture.signals[0]), false);
+    assert.equal((await get({}, fixture.tokens[1])).status, 403);
     assert.equal((await get({ offset: '25' })).body.items.length, 0);
   } finally {
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
