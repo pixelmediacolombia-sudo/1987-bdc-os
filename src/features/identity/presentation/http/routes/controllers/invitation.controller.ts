@@ -72,6 +72,15 @@ export class InvitationController {
       }
       let userId = account.rows[0]?.id;
       const existingAccount = Boolean(userId);
+      if (userId) {
+        await client.query("SELECT set_config('app.user_id', $1, true)", [userId]);
+        const membership = await client.query<{ tenant_id: string }>(
+          "SELECT tenant_id::text FROM public.user_tenant_memberships WHERE user_id=$1", [userId]);
+        if (membership.rows.some(row => row.tenant_id !== invite.tenant_id)) {
+          await client.query("ROLLBACK");
+          response.status(409).json({ error: "Esta cuenta ya pertenece a otro dealer. Usa un correo distinto." }); return;
+        }
+      }
       if (!userId) {
         const passwordHash = await hashScryptPassword(password);
         const created = await client.query<{ id: string }>(
@@ -93,8 +102,11 @@ export class InvitationController {
         summary: `Invitación aceptada por ${invite.email}; acceso al dealer con rol ${invite.role}.`, referenceId: auditReference(request) });
       await client.query("COMMIT");
       response.status(200).json({ activated: true, existingAccount, dealerName: invite.dealer_name });
-    } catch {
+    } catch (error) {
       await client.query("ROLLBACK").catch(() => undefined);
+      if (error && typeof error === "object" && "code" in error && error.code === "23505") {
+        response.status(409).json({ error: "La cuenta ya está vinculada o fue activada por otra solicitud. Cada cuenta pertenece a un solo dealer." }); return;
+      }
       response.status(500).json({ error: "No pudimos activar la cuenta." });
     } finally {
       client.release();

@@ -16,6 +16,7 @@ export class ContactDirectoryController {
       const memberships = await withUser(this.pool, user.id, (client) => client.query<{ tenant_id: string; role: "manager" | "advisor" }>(
         "SELECT tenant_id::text, role FROM public.user_tenant_memberships WHERE user_id = $1 ORDER BY tenant_id", [user.id],
       ));
+      if (memberships.rows.length > 1) { response.status(409).json({ error: "La cuenta debe pertenecer a un solo dealer. Contacta al administrador." }); return; }
       const dealers: Array<Tenant & { role: "manager" | "advisor" }> = [];
       for (const { tenant_id: id, role } of memberships.rows) {
         const dealer = await withTenant(this.pool, id, async (client) => {

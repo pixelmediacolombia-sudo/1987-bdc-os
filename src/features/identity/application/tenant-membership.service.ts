@@ -7,7 +7,7 @@ export async function isTenantMember(pool: Pool, userId: string, tenantId: strin
   if (!UUID.test(tenantId)) return false;
   const member = await withUser(pool, userId, async (client) =>
     (await client.query(
-      "SELECT 1 FROM public.user_tenant_memberships WHERE user_id = $1 AND tenant_id = $2::uuid",
+      "SELECT 1 FROM public.user_tenant_memberships WHERE user_id = $1 AND tenant_id = $2::uuid AND NOT EXISTS (SELECT 1 FROM public.user_tenant_memberships other WHERE other.user_id=$1 AND other.tenant_id<>$2::uuid)",
       [userId, tenantId],
     )).rowCount === 1,
   );
@@ -43,7 +43,7 @@ export async function isTenantAdvisor(pool: Pool, userId: string, tenantId: stri
 export async function dealerRoleForSession(pool: Pool, userId: string): Promise<"manager" | "advisor"> {
   return withUser(pool, userId, async (client) => {
     const result = await client.query<{ role: string }>(
-      "SELECT role FROM public.user_tenant_memberships WHERE user_id=$1::uuid ORDER BY (role='manager') DESC LIMIT 1",
+      "SELECT role FROM public.user_tenant_memberships WHERE user_id=$1::uuid",
       [userId],
     );
     return result.rows[0]?.role === "manager" ? "manager" : "advisor";

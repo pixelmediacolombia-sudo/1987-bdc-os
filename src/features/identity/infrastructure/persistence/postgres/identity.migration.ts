@@ -32,6 +32,18 @@ CREATE INDEX IF NOT EXISTS user_tenant_memberships_tenant_idx
 ALTER TABLE public.user_tenant_memberships
   ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'advisor' CHECK (role IN ('manager', 'advisor'));
 
+-- A dealer login has one company context. Never resolve legacy conflicts by deleting memberships.
+DO $single_dealer$
+BEGIN
+  IF EXISTS (SELECT user_id FROM public.user_tenant_memberships GROUP BY user_id HAVING count(*)>1) THEN
+    RAISE EXCEPTION 'single_dealer_membership_conflict: reconcile existing accounts before migration'
+      USING ERRCODE='23514';
+  END IF;
+END;
+$single_dealer$;
+CREATE UNIQUE INDEX IF NOT EXISTS user_tenant_memberships_single_dealer_uq
+  ON public.user_tenant_memberships (user_id);
+
 CREATE TABLE IF NOT EXISTS public.app_sessions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID NOT NULL REFERENCES public.app_users(id) ON DELETE CASCADE,
@@ -145,7 +157,7 @@ CREATE POLICY dealer_profile_settings_tenant_scope ON public.dealer_profile_sett
 COMMENT ON TABLE public.app_users IS
   'Human login accounts for HGS CRM. Dealers/companies remain tenants.';
 COMMENT ON TABLE public.user_tenant_memberships IS
-  'Associates regular HGS CRM users with one or more dealer tenants.';
+  'Binds each regular HGS CRM login to a single dealer. Global administration uses a separate account type.';
 COMMENT ON TABLE public.app_sessions IS
   'Opaque, revocable web sessions. Only a SHA-256 digest of the browser token is stored.';
 COMMENT ON TABLE public.dealer_api_access_tokens IS

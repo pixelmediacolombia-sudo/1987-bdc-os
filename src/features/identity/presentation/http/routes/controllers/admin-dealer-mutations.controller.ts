@@ -115,13 +115,13 @@ export class AdminDealerMutationController {
     try {
       await client.query("BEGIN");
       await client.query("SELECT set_config('app.tenant_id', $1, true)", [dealerId]);
-      const existing = await client.query<{ account_type: string; status: string }>(
-        "SELECT account_type, status FROM public.app_users WHERE lower(email) = $1 LIMIT 1",
+      const existing = await client.query<{ id: string; account_type: string; status: string }>(
+        "SELECT account_type, status, id::text FROM public.app_users WHERE lower(email) = $1 LIMIT 1",
         [email],
       );
       if (existing.rows[0]) {
         await client.query("ROLLBACK");
-        response.status(409).json({ error: "Ese correo ya tiene una cuenta. Invítalo desde el dealer correspondiente." });
+        response.status(409).json({ error: "Ese correo ya tiene una cuenta. Usa un correo distinto para el gestor de este dealer." });
         return;
       }
       const tenant = await client.query<{ id: string }>(
@@ -219,8 +219,8 @@ export class AdminDealerMutationController {
         response.status(404).json({ error: "No encontramos ese dealer." });
         return;
       }
-      const existing = await client.query<{ account_type: string; status: string }>(
-        "SELECT account_type, status FROM public.app_users WHERE lower(email) = $1 LIMIT 1",
+      const existing = await client.query<{ id: string; account_type: string; status: string }>(
+        "SELECT account_type, status, id::text FROM public.app_users WHERE lower(email) = $1 LIMIT 1",
         [email],
       );
       const dealerName = tenant.rows[0].dealer_name?.trim() || "tu dealer";
@@ -233,6 +233,15 @@ export class AdminDealerMutationController {
         await client.query("ROLLBACK");
         response.status(409).json({ error: "La cuenta está deshabilitada y requiere asistencia del administrador." });
         return;
+      }
+      if (existing.rows[0]?.id) {
+        await client.query("SELECT set_config('app.user_id', $1, true)", [existing.rows[0].id]);
+        const membership = await client.query<{ tenant_id: string }>(
+          "SELECT tenant_id::text FROM public.user_tenant_memberships WHERE user_id=$1", [existing.rows[0].id]);
+        if (membership.rows.some(row => row.tenant_id !== tenant.rows[0]!.id)) {
+          await client.query("ROLLBACK");
+          response.status(409).json({ error: "Esta cuenta ya pertenece a otro dealer. Usa un correo distinto." }); return;
+        }
       }
       const prior = await client.query(
         `UPDATE public.dealer_invitations SET revoked_at = now()
