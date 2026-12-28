@@ -32,6 +32,23 @@ function clean(value: unknown, max: number): string | undefined {
 export class DealerProfileController {
   constructor(private readonly pool: Pool, private readonly metaOauthConfigured = false) { }
 
+  async getPreferences(request: express.Request, response: express.Response): Promise<void> {
+    try {
+      const user = await dealerUser(this.pool, request, response); if (!user) return;
+      const dealerId = typeof request.query.dealerId === "string" ? request.query.dealerId : "";
+      if (!UUID.test(dealerId) || Object.keys(request.query).some(key => key !== "dealerId")) { response.status(400).json({ error: "Indica un dealer válido." }); return; }
+      if (!await isTenantMember(this.pool, user.id, dealerId)) { response.status(403).json({ error: "No tienes acceso a este dealer." }); return; }
+      const preferences = await withTenant(this.pool, dealerId, async client => (await client.query<{
+        dealerId: string; timezone: string; currency: string; language: "es" | "en";
+      }>(`SELECT t.dealer_id::text AS "dealerId",t.timezone,COALESCE(p.currency_code,'USD') AS currency,
+              COALESCE(p.language_code,'es') AS language
+            FROM public.tenants t LEFT JOIN public.dealer_profile_settings p ON p.tenant_id=t.dealer_id
+           WHERE t.dealer_id=$1::uuid AND t.status='active'`, [dealerId])).rows[0]);
+      if (!preferences) { response.status(404).json({ error: "No encontramos las preferencias de este dealer activo." }); return; }
+      response.json({ preferences });
+    } catch { response.status(500).json({ error: "No pudimos cargar las preferencias regionales." }); }
+  }
+
   async get(request: express.Request, response: express.Response): Promise<void> {
     const { pool, metaOauthConfigured } = this;
     try {
