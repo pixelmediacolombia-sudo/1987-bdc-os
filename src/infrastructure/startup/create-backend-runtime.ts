@@ -45,6 +45,10 @@ import { createIdentityRouter } from "@/features/identity/presentation/http/iden
 import { RedisLoginAttemptLimiter } from "@/features/identity/infrastructure/redis-login-attempt-limiter";
 import { createSmtpDealerInvitationMailer } from "@/features/identity/infrastructure/email/smtp-dealer-invitation-mailer";
 import { MetaWebhookController } from "@/features/meta/presentation/http/meta-webhook.controller";
+import { PostgresMetaDeliveryRepository } from "@/features/meta/infrastructure/persistence/postgres/postgres-meta-delivery.repository";
+import { ArchivedConversationAttachmentReader,ConversationMediaArchiveWorker } from "@/modules/media/application/conversation-media-archive.service";
+import { ConversationMediaRepository } from "@/modules/media/infrastructure/persistence/conversation-media.repository";
+import { MetaAttachmentReader } from "@/features/meta/infrastructure/meta-attachment.reader";
 import { MetaGraphApiClient } from "@/features/meta/infrastructure/meta-graph-api.client";
 import { MetaOutboundMessageProvider } from "@/features/meta/infrastructure/meta-outbound-message.provider";
 import { PostgresMetaMessagingConnectionRepository } from "@/features/meta/infrastructure/persistence/postgres/postgres-meta-messaging-connection.repository";
@@ -76,6 +80,10 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
     metaMessagingConnections,
     new MetaGraphApiClient(config.metaGraphApiBaseUrl, config.metaGraphApiVersion),
   );
+  const mediaRepository = new ConversationMediaRepository(pool);
+  const attachmentReader = new ArchivedConversationAttachmentReader(mediaRepository,new MetaAttachmentReader(metaMessagingConnections,config.mediaRemoteAllowedHosts,config.metaGraphApiBaseUrl,config.metaGraphApiVersion));
+  const mediaArchiveWorker = new ConversationMediaArchiveWorker(mediaRepository,attachmentReader);
+  mediaArchiveWorker.start();
   const policyPackProvider = new LocalPolicyPackProvider(
     resolve(process.cwd(), "policies"),
     new PostgresDealerPolicyOverridesRepository(pool),
@@ -169,7 +177,7 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
     undefined,
   );
   const webhookQueue = new RedisWebhookQueue(redis);
-  const metaWebhookController = new MetaWebhookController(processWebhook, webhookQueue, config.metaWebhookVerifyToken);
+  const metaWebhookController = new MetaWebhookController(processWebhook, webhookQueue, config.metaWebhookVerifyToken, new PostgresMetaDeliveryRepository(pool));
   await webhookQueue.start(async (job) => {
     await metaWebhookController.process(job.rawBody, job.signature);
   });
@@ -260,10 +268,11 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
         const oldest = await redis.zrangeWithScores("queue:webhook:pending", 0, 0);
         return oldest[0] ? oldest[0].score : null;
       },
+      conversationAttachmentReader: attachmentReader,
       conversationReplySender: {
         send: (input) => metaOutboundProvider.send({
           tenantId: input.tenantId, contactId: input.contactId, content: input.content,
-          semanticHash: `human-reply:${input.clientMessageId}`, channel: input.channel,
+          semanticHash: `human-reply:${input.clientMessageId}`, channel: input.channel, attachment: input.attachment,
         }),
       },
       automationAiClassificationEnabled: config.automationAiClassificationEnabled,
@@ -329,6 +338,7 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
   return {
     app,
     shutdown: async () => {
+      await mediaArchiveWorker.stop();
       await Promise.all([
         webhookQueue.stop(),
         burstBuffer.stop(),

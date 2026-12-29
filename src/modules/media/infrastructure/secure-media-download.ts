@@ -9,7 +9,7 @@ const DOWNLOAD_TIMEOUT_MS = 20_000;
 
 type DownloadDependencies = {
   resolveAddresses(hostname: string): Promise<string[]>;
-  requestMedia(url: URL, address: string, signal: AbortSignal): Promise<IncomingMessage>;
+  requestMedia(url: URL, address: string, signal: AbortSignal, headers?: Record<string,string>): Promise<IncomingMessage>;
 };
 
 const defaultDependencies: DownloadDependencies = {
@@ -22,6 +22,7 @@ export async function downloadRemoteMedia(
   rawUrl: string,
   allowedHosts: readonly string[],
   dependencies: DownloadDependencies = defaultDependencies,
+  headers: Record<string,string> = {},
 ): Promise<Buffer> {
   if (allowedHosts.length === 0) throw new Error("Remote media host is not configured");
   const signal = AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS);
@@ -32,12 +33,14 @@ export async function downloadRemoteMedia(
     if (addresses.length === 0 || addresses.some((address) => !isPublicIPv4(address))) {
       throw new Error("Media host resolves to a non-public address");
     }
-    const response = await dependencies.requestMedia(url, addresses[0]!, signal);
+    const response = await dependencies.requestMedia(url, addresses[0]!, signal, headers);
     if (isRedirect(response.statusCode)) {
       const location = response.headers.location;
       response.destroy();
       if (!location || redirects === MAX_REDIRECTS) throw new Error("Media redirect is not allowed");
-      url = new URL(location, url);
+      const nextUrl = new URL(location, url);
+      if (headers.authorization && nextUrl.origin !== url.origin) throw new Error("Authenticated media redirect is not allowed");
+      url = nextUrl;
       continue;
     }
     if (response.statusCode !== 200) {
@@ -86,13 +89,13 @@ export function isPublicIPv4(address: string): boolean {
   return true;
 }
 
-function requestPinned(url: URL, address: string, signal: AbortSignal): Promise<IncomingMessage> {
+function requestPinned(url: URL, address: string, signal: AbortSignal, headers: Record<string,string> = {}): Promise<IncomingMessage> {
   return new Promise((resolve, reject) => {
     const connection = request(url, {
       method: "GET",
       signal,
       lookup: (_hostname, _options, callback) => callback(null, address, 4),
-      headers: { Accept: "audio/*, image/*" },
+      headers: { Accept: "audio/*, image/*", ...headers },
     }, resolve);
     connection.once("error", reject);
     connection.end();

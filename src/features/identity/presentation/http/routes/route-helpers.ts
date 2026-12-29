@@ -8,7 +8,10 @@ import type { SecretCryptor } from "@/modules/security/application/secret-crypto
 import type { AutomationWorkflowGenerationPort } from "@/modules/automations/application/automation-workflow-generation.port";
 import type { PolicyPackProviderPort } from "@/modules/memory/application/ports/policy-pack.provider.port";
 
+import type { ConversationAttachmentReader } from "@/features/contacts/application/conversation-attachment-reader.port";
+
 export type IdentityRouteOptions = {
+  conversationAttachmentReader?: ConversationAttachmentReader;
   production: boolean;
   loginAttemptLimiter?: {
     isLimited(key: string): Promise<boolean>;

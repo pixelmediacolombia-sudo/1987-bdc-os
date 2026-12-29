@@ -262,14 +262,14 @@ export class PostgresWebhookRepository implements WebhookRepository {
 
     const insertedMessage = await client.query<{ id: string }>(
       `INSERT INTO public.messages
-         (tenant_id, conversation_id, external_id, direction, sender_type, content, semantic_hash, status)
-       SELECT $1, $2, $3, 'inbound', 'client', $4, $5, 'received'
+         (tenant_id, conversation_id, external_id, direction, sender_type, content, semantic_hash, status,provider_message_id,provider_account_id,provider_recipient_id,provider_attachments,created_at)
+       SELECT $1, $2, $3, 'inbound', 'client', $4, $5, 'received',$6,$7,$8,$9::jsonb,COALESCE($10::timestamptz,now())
        WHERE NOT EXISTS (
          SELECT 1 FROM public.messages
          WHERE tenant_id=$1 AND conversation_id=$2 AND external_id=$3 AND direction='inbound'
        )
        ON CONFLICT DO NOTHING RETURNING id::text AS id`,
-      [tenantId, conversation.id, message.externalId, message.content, message.semanticHash],
+      [tenantId, conversation.id, message.externalId, message.providerContent ?? message.content, message.semanticHash,message.providerMessageId ?? null,message.providerAccountId ?? null,message.contactId,JSON.stringify(message.attachments ?? []),message.providerOccurredAt ?? null],
     );
 
     if (message.ctwaClid || message.ctwaSourceId || message.ctwaCampaignId) {
@@ -327,11 +327,11 @@ export class PostgresWebhookRepository implements WebhookRepository {
     const existing = await client.query<ConversationRow>(
       `SELECT id
          FROM public.conversations
-        WHERE tenant_id = $1 AND contact_id = $2 AND channel = $3
+        WHERE tenant_id = $1 AND contact_id = $2 AND channel = $3 AND (provider_conversation_id IS NULL OR provider_conversation_id = $4)
         ORDER BY last_activity DESC NULLS LAST
         LIMIT 1
         FOR UPDATE`,
-      [tenantId, contactId, normalizedChannel],
+      [tenantId, contactId, normalizedChannel, providerConversationId],
     );
     if (existing.rowCount === 1 && existing.rows[0]) return existing.rows[0];
 
@@ -408,7 +408,7 @@ export class PostgresWebhookRepository implements WebhookRepository {
       await client.query(
         `INSERT INTO public.messages
            (tenant_id, conversation_id, external_id, direction, sender_type, content, semantic_hash, status)
-         VALUES ($1, $2, $3, 'outbound', $4, $5, $6, 'received')
+         SELECT $1, $2, $3, 'outbound', $4, $5, $6, 'received' WHERE NOT EXISTS(SELECT 1 FROM public.messages WHERE tenant_id=$1 AND conversation_id=$2 AND direction='outbound' AND external_id=$3)
          ON CONFLICT DO NOTHING`,
         [tenantId, conversation.id, interruption.staffMessage.externalId, automationOutbound ? "agent" : "staff", interruption.staffMessage.content, interruption.staffMessage.semanticHash],
       );

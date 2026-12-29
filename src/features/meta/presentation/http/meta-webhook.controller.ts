@@ -4,11 +4,14 @@ import type { ProcessInboundWebhookUseCase } from "@/modules/webhooks/applicatio
 import type { RawBodyRequest } from "@/modules/webhooks/presentation/http/raw-body.middleware";
 import { parseMetaWebhookPayload } from "@/features/meta/domain/meta-webhook.parser";
 
+import { parseMetaDeliveryReceipts, type MetaDeliveryReceiptPort } from "@/features/meta/domain/meta-delivery-receipt";
+
 export class MetaWebhookController {
   constructor(
     private readonly processUseCase: ProcessInboundWebhookUseCase,
     private readonly queue: WebhookQueuePort,
     private readonly verifyToken?: string,
+    private readonly receipts?: MetaDeliveryReceiptPort,
   ) {}
 
   verify = (request: Request, response: Response): void => {
@@ -41,6 +44,10 @@ export class MetaWebhookController {
 
   async process(rawBody: Buffer, signature: string): Promise<void> {
     const payload: unknown = JSON.parse(rawBody.toString("utf8"));
+    for (const receipt of parseMetaDeliveryReceipts(payload)) {
+      if (!this.receipts) throw new Error("Meta delivery receipt storage unavailable");
+      await this.receipts.record(receipt);
+    }
     for (const event of parseMetaWebhookPayload(payload, rawBody, signature)) {
       await this.processUseCase.execute(event);
     }

@@ -39,7 +39,7 @@ export function createIdentityRouter(pool: Pool, options: IdentityRouteOptions):
   router.use(createDealerPolicyRoutes(pool));
   router.use(createDealerProfileRouter(pool, options.metaOAuthConfigured ?? false));
   router.use(createInvitationRoutes(pool, options));
-  router.use(createContactsRouter(pool, options.conversationReplySender));
+  router.use(createContactsRouter(pool, options.conversationReplySender, options.conversationAttachmentReader));
   router.use(createContactReportsRouter(pool));
   router.use(createOpportunitiesRouter(pool));
   router.use(createInventoryRouter(pool));

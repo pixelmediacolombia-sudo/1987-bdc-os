@@ -2,13 +2,17 @@ import type { OutboundMessageRegistryEntry } from "@/modules/control/application
 
 export type OutboundMessageChannel = "SMS" | "Email" | "WhatsApp" | "IG" | "FB" | "Custom" | "Live_Chat" | "InternalComment";
 
+import type { MediaFile } from "@/modules/media/domain/conversation-media";
+
 export type OutboundMessageRequest = Omit<OutboundMessageRegistryEntry, "providerMessageId"> & {
+  attachment?: MediaFile;
   providerMessageId?: string;
   externalId?: string;
   channel?: OutboundMessageChannel;
 };
 
 export type ProviderOutboundMessage = {
+  providerAccountId?: string;
   providerMessageId: string;
   providerStatus?: string;
 };

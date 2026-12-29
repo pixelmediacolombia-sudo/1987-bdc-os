@@ -13,7 +13,7 @@ test("Meta Graph client sends Messenger text to a configurable Graph URL", async
   const result = await client.sendText({ channel: "messenger", senderId: "page-1", recipientId: "psid-1", accessToken: "page-token", text: "Hola" });
   assert.deepEqual(result, { messageId: "m-mid-1" });
   assert.equal(captured.url?.pathname, "/v27.0/page-1/messages");
-  assert.equal(captured.url?.searchParams.get("access_token"), "page-token");
+  assert.equal(captured.url?.searchParams.has("access_token"), false);
   assert.deepEqual(captured.body, { recipient: { id: "psid-1" }, messaging_type: "RESPONSE", message: { text: "Hola" } });
 });
 
@@ -24,7 +24,7 @@ test("Meta Graph client sends WhatsApp Cloud API text with the product marker", 
     return Response.json({ messages: [{ id: "wamid.1" }] });
   });
   assert.deepEqual(await client.sendText({ channel: "whatsapp", senderId: "phone-id", recipientId: "15551234567", accessToken: "wa-token", text: "Hola" }), { messageId: "wamid.1" });
-  assert.deepEqual(body, { messaging_product: "whatsapp", recipient: { id: "15551234567" }, type: "text", text: { body: "Hola" } });
+  assert.deepEqual(body, { messaging_product: "whatsapp", recipient_type: "individual", to: "15551234567", type: "text", text: { body: "Hola" } });
 });
 
 test("Meta Graph client sends Instagram messages through the Instagram business account", async () => {
@@ -107,6 +107,6 @@ test("Meta Graph API production endpoint can be replaced with a local HTTP simul
 
   assert.deepEqual(result, { messageId: "simulated-meta-message" });
   assert.equal(requests.length, 1);
-  assert.match(requests[0]!.url, /^\/v27\.0\/page-test\/messages\?access_token=local-token$/);
+  assert.match(requests[0]!.url, /^\/v27\.0\/page-test\/messages$/);
   assert.deepEqual(JSON.parse(requests[0]!.body), { recipient: { id: "psid-test" }, messaging_type: "RESPONSE", message: { text: "Prueba local" } });
 });

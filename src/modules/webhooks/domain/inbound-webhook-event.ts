@@ -6,6 +6,7 @@ export type MediaAttachmentKind = "audio" | "image";
 
 export type MediaAttachment = {
   kind: MediaAttachmentKind;
+  providerMediaId?: string;
   mimeType?: string;
   filename?: string;
   url?: string;
@@ -16,6 +17,8 @@ export type MediaAttachment = {
 export type InboundMessage = {
   externalId: string;
   providerMessageId?: string;
+  providerAccountId?: string;
+  providerContent?: string;
   contactId: string;
   conversationId?: string;
   phone?: string;

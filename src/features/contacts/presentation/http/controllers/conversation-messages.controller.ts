@@ -21,12 +21,13 @@ export class ConversationMessageController {
       const body = request.body && typeof request.body === "object" && !Array.isArray(request.body)
         ? request.body as Record<string, unknown> : undefined;
       const clientMessageId = typeof body?.clientMessageId === "string" ? body.clientMessageId : "";
-      const content = typeof body?.content === "string" ? body.content.trim() : "";
+      const attachmentId = typeof body?.attachmentId === "string" ? body.attachmentId : undefined;
+      let content = typeof body?.content === "string" ? body.content.trim() : "";
       const inventoryProof = body?.inventoryProof === undefined ? undefined : parseInventoryOfferProof(body.inventoryProof);
       if (!UUID.test(dealerId) || !UUID.test(conversationId)) { response.status(400).json({ error: "El dealer o la conversación no es válida." }); return; }
-      if (!UUID.test(clientMessageId) || !content || content.length > 2000
+      if (!UUID.test(clientMessageId) || (!content && !attachmentId) || content.length > 2000 || (attachmentId !== undefined && (!UUID.test(attachmentId) || content.length>0 || inventoryProof))
           || (body?.inventoryProof !== undefined && !inventoryProof)
-          || Object.keys(body ?? {}).some((key) => !["clientMessageId", "content", "inventoryProof"].includes(key))) {
+          || Object.keys(body ?? {}).some((key) => !["clientMessageId", "content", "inventoryProof", "attachmentId"].includes(key))) {
         response.status(400).json({ error: "Escribe una respuesta válida de hasta 2000 caracteres." }); return;
       }
       if (!await isMember(this.pool, user.id, dealerId)) { response.status(403).json({ error: "No tienes acceso a este dealer." }); return; }
@@ -43,12 +44,21 @@ export class ConversationMessageController {
         const current = conversation.rows[0];
         if (!current) return { kind: "missing" as const };
         if (current.state !== "open") return { kind: "closed" as const };
+        const media=attachmentId ? (await client.query(`SELECT id::text,kind,mime_type,filename,byte_length,data,message_id::text FROM public.conversation_media_files
+          WHERE tenant_id=$1 AND conversation_id=$2 AND id=$3 AND uploaded_by=$4 AND origin='outbound' FOR UPDATE`,[dealerId,conversationId,attachmentId,user.id])).rows[0] : undefined;
+        if(attachmentId && !media)return {kind:"media_missing" as const};
+        if(media)content=`Adjunto: ${media.filename}`;
         const existing = await client.query<{ id: string; content: string; status: string; createdAt: Date | string; externalId: string | null }>(
           `SELECT id::text AS id, content, status, created_at AS "createdAt", external_id AS "externalId"
              FROM public.messages WHERE tenant_id = $1::uuid AND conversation_id = $2::uuid AND client_message_id = $3::uuid FOR UPDATE`,
           [dealerId, conversationId, clientMessageId],
         );
         let message = existing.rows[0];
+        if(media?.message_id && media.message_id!==message?.id)return {kind:"key_conflict" as const};
+        if(message){
+          const savedMedia=(await client.query("SELECT provider_attachments->0->>'archiveId' AS id FROM public.messages WHERE tenant_id=$1 AND id=$2",[dealerId,message.id])).rows[0]?.id;
+          if((savedMedia??undefined)!==attachmentId)return {kind:"key_conflict" as const};
+        }
         if (message && message.content !== content) return { kind: "key_conflict" as const };
         if (message?.status === "sent") return { kind: "sent" as const, message };
         if (message?.status === "pending") return { kind: "pending" as const, message };
@@ -71,16 +81,18 @@ export class ConversationMessageController {
           message = updated.rows[0] as typeof message;
         } else {
           const created = await client.query(
-            `INSERT INTO public.messages (tenant_id, conversation_id, client_message_id, direction, sender_type, sender_user_id, content, status)
-             VALUES ($1::uuid, $2::uuid, $3::uuid, 'outbound', 'agent', $4::uuid, $5, 'pending')
+            `INSERT INTO public.messages (tenant_id, conversation_id, client_message_id, direction, sender_type, sender_user_id, content, status,provider_attachments)
+             VALUES ($1::uuid, $2::uuid, $3::uuid, 'outbound', 'agent', $4::uuid, $5, 'pending',$6::jsonb)
              RETURNING id::text AS id, content, status, created_at AS "createdAt", external_id AS "externalId"`,
-            [dealerId, conversationId, clientMessageId, user.id, content],
+            [dealerId, conversationId, clientMessageId, user.id, content,JSON.stringify(media?[{kind:media.kind,mimeType:media.mime_type,filename:media.filename,archiveId:media.id,size:media.byte_length}]:[])],
           );
           message = created.rows[0];
         }
-        return { kind: "reserved" as const, message, contactId: current.providerContactId, providerChannel };
+        if(media)await client.query("UPDATE public.conversation_media_files SET message_id=$3,attachment_index=0 WHERE tenant_id=$1 AND id=$2",[dealerId,media.id,message!.id]);
+        return { kind: "reserved" as const, attachment:media?{kind:media.kind as "image"|"audio",mimeType:media.mime_type as string,filename:media.filename as string,bytes:media.data as Buffer}:undefined, message, contactId: current.providerContactId, providerChannel };
       });
 
+      if(reservation.kind==="media_missing"){response.status(404).json({error:"El adjunto no pertenece a esta conversación o usuario."});return;}
       if (reservation.kind === "missing") { response.status(404).json({ error: "No encontramos la conversación en este dealer." }); return; }
       if (reservation.kind === "closed") { response.status(409).json({ error: "La conversación está cerrada." }); return; }
       if (reservation.kind === "unsupported") { response.status(422).json({ error: "Este canal no admite respuestas desde la bandeja." }); return; }
@@ -111,11 +123,11 @@ export class ConversationMessageController {
         }
       }
 
-      let delivered: { providerMessageId: string };
+      let delivered: { providerMessageId: string; providerAccountId?: string };
       try {
-        delivered = await this.replySender.send({ tenantId: dealerId, contactId: reservation.contactId, content, channel: reservation.providerChannel, clientMessageId });
+        delivered = await this.replySender.send({ tenantId: dealerId, contactId: reservation.contactId, content, channel: reservation.providerChannel, attachment:reservation.attachment, clientMessageId });
       } catch (error) {
-        const knownRejection = error instanceof MetaGraphApiError && typeof error.status === "number" && error.status >= 400 && error.status < 500;
+        const knownRejection = error instanceof MetaGraphApiError && (!error.deliveryAttempted || (typeof error.status === "number" && error.status >= 400 && error.status < 500));
         const status = knownRejection ? "failed" : error instanceof MetaGraphApiError ? "uncertain" : "failed";
         const failureMessage = status === "uncertain" ? "No pudimos confirmar la entrega. Verifica la conversación antes de volver a intentar." : "No se pudo enviar el mensaje. Puedes intentarlo de nuevo.";
         const failed = await withTenant(this.pool, dealerId, async (client) => {
@@ -134,11 +146,12 @@ export class ConversationMessageController {
       try {
         const saved = await withTenant(this.pool, dealerId, async (client) => {
           await client.query("SELECT set_config('app.user_id', $1, true)", [user.id]);
+          await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",[`${dealerId}:${delivered.providerAccountId}:${reservation.contactId}`]);
           const result = await client.query(
-            `UPDATE public.messages SET status = 'sent', external_id = $3
+            `UPDATE public.messages SET status = 'sent', external_id = $3, provider_message_id=$3, provider_account_id=$4, provider_recipient_id=$5
               WHERE id = $1::uuid AND tenant_id = $2::uuid
               RETURNING id::text AS id, direction, sender_type AS "senderType", sender_user_id::text AS "senderUserId", content, status, created_at AS "createdAt"`,
-            [reservation.message.id, dealerId, delivered.providerMessageId],
+            [reservation.message.id, dealerId, delivered.providerMessageId, delivered.providerAccountId ?? null, reservation.contactId],
           );
           await client.query("UPDATE public.conversations SET last_activity = now(), read_at = now(), read_by_user_id = $3::uuid WHERE id = $1::uuid AND tenant_id = $2::uuid", [conversationId, dealerId, user.id]);
           await auditContact(client, user, dealerId, "message.sent", conversationId, "Se envió una respuesta desde la bandeja.", request);
@@ -149,9 +162,9 @@ export class ConversationMessageController {
         const uncertain = { ...reservation.message, status: "uncertain", senderName: user.display_name };
         await withTenant(this.pool, dealerId, async (client) => {
           await client.query(
-            `UPDATE public.messages SET status = 'uncertain', external_id = $3
+            `UPDATE public.messages SET status = 'uncertain', external_id = $3, provider_message_id=$3, provider_account_id=$4, provider_recipient_id=$5
               WHERE id = $1::uuid AND tenant_id = $2::uuid`,
-            [reservation.message.id, dealerId, delivered.providerMessageId],
+            [reservation.message.id, dealerId, delivered.providerMessageId, delivered.providerAccountId ?? null, reservation.contactId],
           );
         }).catch(() => undefined);
         response.status(502).json({ error: "Meta recibió la solicitud, pero no pudimos confirmar el registro. Verifica la conversación antes de volver a intentar.", message: uncertain });

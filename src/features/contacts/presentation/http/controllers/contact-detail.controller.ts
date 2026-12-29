@@ -78,13 +78,20 @@ export class ContactDetailController {
         if (!result.rows[0]) return undefined;
         const activity = await client.query(
           `SELECT cv.id::text AS "conversationId", cv.channel, cv.owner, cv.state, cv.last_activity AS "lastActivity",
-             m.id::text AS "messageId", m.direction, m.sender_type AS "senderType", m.sender_user_id::text AS "senderUserId", sender.display_name AS "senderName", m.content, m.status, m.created_at AS "createdAt"
+             m.id::text AS "messageId", m.direction, m.sender_type AS "senderType", m.sender_user_id::text AS "senderUserId", sender.display_name AS "senderName", m.content, m.status, m.created_at AS "createdAt", m.delivery_status AS "deliveryStatus", m.delivery_at AS "deliveryAt", m.delivery_error_code AS "deliveryErrorCode", m.delivery_source AS "deliverySource", m.provider_attachments AS attachments
            FROM (SELECT * FROM public.conversations WHERE tenant_id = $1::uuid AND contact_id = $2::uuid AND ($3::uuid IS NULL OR assigned_user_id=$3::uuid) ORDER BY last_activity DESC LIMIT 20) AS cv
-           LEFT JOIN LATERAL (SELECT id, direction, sender_type, sender_user_id, content, status, created_at FROM public.messages
+           LEFT JOIN LATERAL (SELECT id, direction, sender_type, sender_user_id, content, status, created_at, delivery_status,delivery_at,delivery_error_code,delivery_source,provider_attachments FROM public.messages
              WHERE tenant_id = $1::uuid AND conversation_id = cv.id ORDER BY created_at DESC LIMIT 10) AS m ON true
            LEFT JOIN public.app_users AS sender ON sender.id = m.sender_user_id
            ORDER BY cv.last_activity DESC, m.created_at ASC`, [dealerId, contactId, advisorId],
         );
+        const mediaState=(await client.query(`SELECT j.message_id::text,j.attachment_index,CASE WHEN f.id IS NOT NULL THEN 'stored' ELSE j.state END AS state,
+          f.byte_length AS size,f.sha256,f.stored_at FROM public.conversation_media_archive_jobs j LEFT JOIN public.conversation_media_files f
+            ON f.tenant_id=j.tenant_id AND f.message_id=j.message_id AND f.attachment_index=j.attachment_index
+          WHERE j.tenant_id=$1 AND j.message_id=ANY($2::uuid[])
+          UNION ALL SELECT f.message_id::text,f.attachment_index,'stored',f.byte_length,f.sha256,f.stored_at FROM public.conversation_media_files f
+          WHERE f.tenant_id=$1 AND f.message_id=ANY($2::uuid[]) AND NOT EXISTS(SELECT 1 FROM public.conversation_media_archive_jobs j WHERE j.tenant_id=f.tenant_id AND j.message_id=f.message_id AND j.attachment_index=f.attachment_index)`,[dealerId,activity.rows.map(row=>row.messageId).filter(Boolean)])).rows;
+        const mediaByMessage=new Map(mediaState.map(row=>[`${row.message_id}:${row.attachment_index}`,row]));
         const contactActivities = advisorId ? { rows: [] as ContactActivity[] } : await client.query<ContactActivity>(
           `SELECT id::text AS id, action, actor_name AS "actorName", summary, created_at AS "createdAt"
              FROM public.admin_audit_events
@@ -100,7 +107,8 @@ export class ContactDetailController {
             conversation = { id: row.conversationId, channel: row.channel, owner: row.owner, state: row.state, lastActivity: row.lastActivity, messages: [] };
             conversations.set(conversation.id, conversation);
           }
-          if (row.messageId) conversation.messages.push({ id: row.messageId, direction: row.direction, senderType: row.senderType, senderUserId: row.senderUserId, senderName: row.senderName, content: row.content, status: row.status, createdAt: row.createdAt });
+          if (row.messageId) conversation.messages.push({ id: row.messageId, direction: row.direction, senderType: row.senderType, senderUserId: row.senderUserId, senderName: row.senderName, content: row.content, status: row.status, createdAt: row.createdAt, deliveryStatus: row.deliveryStatus,deliveryAt: row.deliveryAt,deliveryErrorCode: row.deliveryErrorCode,deliverySource: row.deliverySource,
+            attachments: (Array.isArray(row.attachments) ? row.attachments : []).slice(0,10).map((item: Record<string,unknown>,index: number)=>({kind:item.kind,filename:item.filename,mimeType:item.mimeType,storageState:mediaByMessage.get(`${row.messageId}:${index}`)?.state ?? "pending",size:mediaByMessage.get(`${row.messageId}:${index}`)?.size,sha256:mediaByMessage.get(`${row.messageId}:${index}`)?.sha256,storedAt:mediaByMessage.get(`${row.messageId}:${index}`)?.stored_at,downloadUrl:`/backend/auth/contacts/${contactId}/messages/${row.messageId}/attachments/${index}?dealerId=${dealerId}`})) });
         }
         return {
           ...result.rows[0],

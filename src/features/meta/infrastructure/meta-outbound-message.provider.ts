@@ -34,14 +34,16 @@ export class MetaOutboundMessageProvider implements OutboundMessageProviderPort,
 
     let result: Awaited<ReturnType<MetaGraphApiClient["sendText"]>>;
     try {
-      result = await this.graph.sendText({ channel, senderId, recipientId: input.contactId, accessToken, text: input.content });
+      result = input.attachment
+        ? await this.graph.sendMedia({channel,senderId,uploadSenderId:channel==="instagram"?connection.pageId:senderId,recipientId:input.contactId,accessToken,file:input.attachment})
+        : await this.graph.sendText({ channel, senderId, recipientId: input.contactId, accessToken, text: input.content });
     } catch (error) {
       if (error instanceof MetaGraphApiError && (error.status === 401 || error.status === 403)) {
         await this.connections.updateHealthState(input.tenantId, error.status === 401 ? "revoked" : "degraded").catch(() => undefined);
       }
       throw error;
     }
-    return { providerMessageId: result.messageId };
+    return { providerMessageId: result.messageId, providerAccountId: senderId };
   }
 
   async lookup(): Promise<{ result: "unknown"; error: string }> {

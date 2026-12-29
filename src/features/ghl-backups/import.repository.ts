@@ -1,3 +1,4 @@
+import { matchesImportSnapshot } from './import-snapshot';
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { withTenant } from '@/features/identity/infrastructure/persistence/postgres/tenant-transaction';
@@ -47,7 +48,7 @@ async function reconcile(client: PoolClient,dealerId: string,batchId: string) {
   for (const item of items) {
     const table=tables[item.kind]; if (!table) continue;
     const row=(await client.query(`SELECT to_jsonb(r) AS snapshot FROM public.${table} r WHERE tenant_id=$1 AND id=$2`,[dealerId,item.destination_id])).rows[0];
-    if (!row || checksum(row.snapshot)!==checksum(item.destination_snapshot)) differences.push({kind:item.kind,sourceId:item.source_id,reason:row?'modified':'missing'});
+    if (!row || !matchesImportSnapshot(item.kind,row.snapshot,item.destination_snapshot)) differences.push({kind:item.kind,sourceId:item.source_id,reason:row?'modified':'missing'});
   }
   return { matched:items.filter(i=>tables[i.kind]).length-differences.length, differences, idMap:items.map(i=>({kind:i.kind,sourceId:i.source_id,destinationId:i.destination_id,action:tables[i.kind]?'import':i.kind==='users'?'map':'metadata'})) };
 }
@@ -127,9 +128,11 @@ export class GhlImportRepository {
       if(batch.status==='rolled_back')return {...batch,reused:true};
       if(batch.status!=='imported')throw new BackupError('Solo puede revertirse un lote importado.',409);
       const items=await itemsFor(c,dealerId,batchId), byTable:Record<string,string[]>={};
+      const mediaDependency=await c.query("SELECT 1 FROM public.conversation_media_files WHERE tenant_id=$1 AND conversation_id=ANY($2::uuid[]) LIMIT 1",[dealerId,items.filter(item=>item.kind==='conversations').map(item=>item.destination_id)]);
+      if(mediaDependency.rowCount)throw new BackupError('Reversión bloqueada: hay archivos conservados o cargas nuevas en las conversaciones del lote.',409);
       for(const item of items){const table=tables[item.kind];if(!table)continue;(byTable[table]??=[]).push(item.destination_id);
         const row=(await c.query(`SELECT to_jsonb(r) AS snapshot FROM public.${table} r WHERE tenant_id=$1 AND id=$2 FOR UPDATE`,[dealerId,item.destination_id])).rows[0];
-        if(!row||checksum(row.snapshot)!==checksum(item.destination_snapshot))throw new BackupError('Reversión bloqueada: hay registros modificados o ausentes. Se conserva todo el lote.',409);
+        if(!row||!matchesImportSnapshot(item.kind,row.snapshot,item.destination_snapshot))throw new BackupError('Reversión bloqueada: hay registros modificados o ausentes. Se conserva todo el lote.',409);
       }
       if((await c.query('SELECT public.ghl_import_has_external_refs($1) AS blocked',[batchId])).rows[0].blocked)throw new BackupError('Reversión bloqueada: existen registros vinculados posteriores al lote. Se conserva todo.',409);
       for(const kind of ['messages','appointments','conversations','contacts']){const table=tables[kind]!;await c.query(`DELETE FROM public.${table} WHERE tenant_id=$1 AND id=ANY($2::uuid[])`,[dealerId,byTable[table]??[]]);}

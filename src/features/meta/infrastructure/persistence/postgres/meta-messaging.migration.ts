@@ -104,8 +104,11 @@ REVOKE ALL ON FUNCTION public.resolve_meta_tenant_id(TEXT) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.resolve_meta_tenant_id(TEXT) TO __RUNTIME_ROLE__;
 `;
 
+import { CONVERSATION_MEDIA_SQL } from "@/modules/media/infrastructure/persistence/conversation-media.migration";
+import { META_DELIVERY_SQL } from "./meta-delivery.migration";
+
 export function buildMetaMessagingConnectionsSql(runtimeRole = "bdc"): string {
-  return CREATE_META_MESSAGING_CONNECTIONS_SQL_TEMPLATE.replaceAll("__RUNTIME_ROLE__", quotePostgresIdentifier(runtimeRole));
+  return CREATE_META_MESSAGING_CONNECTIONS_SQL_TEMPLATE.replaceAll("__RUNTIME_ROLE__", quotePostgresIdentifier(runtimeRole)) + META_DELIVERY_SQL + CONVERSATION_MEDIA_SQL.replaceAll("__RUNTIME_ROLE__",quotePostgresIdentifier(runtimeRole));
 }
 
 export const CREATE_META_MESSAGING_CONNECTIONS_SQL = buildMetaMessagingConnectionsSql();

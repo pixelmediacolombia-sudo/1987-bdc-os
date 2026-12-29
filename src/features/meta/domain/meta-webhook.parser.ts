@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import type { InboundWebhookEvent, InboundMessage, JsonObject } from "@/modules/webhooks/domain/inbound-webhook-event";
 import { extractCtwaAttribution } from "@/modules/webhooks/domain/ctwa-clid";
 
+import { metaTimestamp } from "./meta-delivery-receipt";
+
 type MetaObject = Record<string, unknown>;
 
 function object(value: unknown): MetaObject | undefined {
@@ -25,9 +27,10 @@ function buildMessage(input: {
   timestamp?: number;
 }): InboundWebhookEvent {
   const providerMessageId = text(input.message.mid) ?? text(input.message.id);
-  const content = text(input.message.text)
-    ?? text(object(input.message.image)?.caption)
-    ?? text(object(input.message.document)?.caption)
+  const literal = (value: unknown) => typeof value === "string" && value.trim() ? value : undefined;
+  const content = literal(input.message.text)
+    ?? literal(object(input.message.image)?.caption)
+    ?? literal(object(input.message.document)?.caption)
     ?? (Array.isArray(input.message.attachments) ? "Mensaje con adjunto" : "");
   const externalId = providerMessageId
     ?? createHash("sha256").update(input.rawBody).digest("hex");
@@ -40,17 +43,20 @@ function buildMessage(input: {
         const payload = object(attachment?.payload);
         const kind = attachment?.type === "image" ? "image" : attachment?.type === "audio" ? "audio" : undefined;
         const url = text(payload?.url);
-        return kind && url ? [{ kind, url, ...(text(payload?.caption) ? { caption: text(payload?.caption) } : {}) }] : [];
+        const providerMediaId = text(payload?.id);
+        return kind && (url || providerMediaId) ? [{ kind, ...(url ? { url } : {}), ...(providerMediaId ? { providerMediaId } : {}),
+          ...(text(payload?.mime_type) ? { mimeType: text(payload?.mime_type) } : {}),
+          ...(text(payload?.filename) ? { filename: text(payload?.filename) } : {}),
+          ...(literal(payload?.caption) ? { caption: literal(payload?.caption) } : {}) }] : [];
       })
     : [];
   const ctwa = extractCtwaAttribution(input.attributionPayload ?? input.payload);
   const rawTimestamp = input.message.timestamp ?? input.timestamp;
-  const timestampSeconds = Number(rawTimestamp);
-  const providerOccurredAt = Number.isFinite(timestampSeconds) && timestampSeconds > 946684800
-    && timestampSeconds < Date.now() / 1000 + 86400
-    ? new Date(timestampSeconds * 1000).toISOString() : undefined;
+  const providerOccurredAt = metaTimestamp(rawTimestamp, input.channel !== "whatsapp");
   const inboundMessage: InboundMessage = {
     externalId,
+    providerAccountId: input.accountId,
+    providerContent: content,
     ...(providerMessageId ? { providerMessageId } : {}),
     contactId: input.senderId,
     conversationId: `${input.channel}:${input.accountId}:${input.senderId}`,
@@ -75,7 +81,7 @@ function buildMessage(input: {
   return {
     provider: "meta",
     accountId: input.accountId,
-    externalId,
+    externalId: `meta:${input.channel}:${input.accountId}:${externalId}`,
     eventType: isEcho ? "meta.message.echo" : "meta.message.received",
     signature: input.signature,
     rawBody: input.rawBody,
@@ -108,7 +114,7 @@ export function parseMetaWebhookPayload(
       for (const rawEvent of messaging) {
         const event = object(rawEvent);
         const message = object(event?.message);
-        const senderId = text(object(event?.sender)?.id);
+        const senderId = message?.is_echo === true ? text(object(event?.recipient)?.id) ?? text(object(event?.sender)?.id) : text(object(event?.sender)?.id);
         const recipientId = text(object(event?.recipient)?.id) ?? entryId;
         if (!event || !message || !senderId) continue;
         parsed.push(buildMessage({ accountId: entryId, channel, senderId, recipientId, message, rawBody, signature, payload: root as JsonObject, attributionPayload: { message, referral: object(event.referral) ?? object(message.referral) }, timestamp: typeof event.timestamp === "number" ? event.timestamp : undefined }));
@@ -120,13 +126,13 @@ export function parseMetaWebhookPayload(
         if (!value || !accountId) continue;
         for (const rawMessage of Array.isArray(value.messages) ? value.messages : []) {
           const message = object(rawMessage);
-          const senderId = text(message?.from);
+          const senderId = text(message?.from) ?? text(message?.from_user_id);
           if (!message || !senderId) continue;
           const normalized: MetaObject = {
             ...message,
-            ...(text(object(message.text)?.body) ? { text: text(object(message.text)?.body) } : {}),
-            ...(object(message.image) ? { attachments: [{ type: "image", payload: { url: text(object(message.image)?.url), caption: text(object(message.image)?.caption) } }] } : {}),
-            ...(object(message.audio) ? { attachments: [{ type: "audio", payload: { url: text(object(message.audio)?.url) } }] } : {}),
+            ...(text(object(message.text)?.body) ? { text: object(message.text)?.body } : {}),
+            ...(object(message.image) ? { attachments: [{ type: "image", payload: object(message.image) }] } : {}),
+            ...(object(message.audio) ? { attachments: [{ type: "audio", payload: object(message.audio) }] } : {}),
           };
           const channelContext = object(value.context);
           const recipientId = text(channelContext?.phone_number_id) ?? accountId;

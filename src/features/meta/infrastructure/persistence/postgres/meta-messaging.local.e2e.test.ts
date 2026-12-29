@@ -68,7 +68,7 @@ test("Meta inbound event is routed by dealer, persisted in Postgres, and buffere
     while (Date.now() < deadline) {
       const webhook = await pool.query<{ status: string }>(
         "SELECT status FROM public.raw_webhooks WHERE tenant_id = $1 AND external_id = $2",
-        [tenantId, messageId],
+        [tenantId, `meta:fb:${pageId}:${messageId}`],
       );
       persisted = webhook.rows[0];
       const contacts = await pool.query("SELECT 1 FROM public.contacts WHERE tenant_id = $1 AND provider_contact_id = $2", [tenantId, contactId]);

@@ -110,7 +110,7 @@ export class AdminDealerController {
       } | undefined;
       let lastCapiEvent: { status: string; created_at: Date } | undefined;
       let metaConnectionMode: "simulated" | "disabled" | undefined;
-      let metaMessaging: { health_state: "healthy" | "degraded" | "revoked" | "unknown"; facebook_page_id: string | null; instagram_business_id: string | null; whatsapp_phone_number_id: string | null; granted_scopes: string[]; connected_at: Date; updated_at: Date } | undefined;
+      let metaMessaging: { health_state: "healthy" | "degraded" | "revoked" | "unknown"; facebook_page_id: string | null; instagram_business_id: string | null; whatsapp_phone_number_id: string | null; page_credential_configured: boolean; whatsapp_credential_configured: boolean; granted_scopes: string[]; connected_at: Date; updated_at: Date } | undefined;
       try {
         await client.query("BEGIN");
         await client.query("SELECT set_config('app.tenant_id', $1, true)", [dealerId]);
@@ -129,7 +129,8 @@ export class AdminDealerController {
         );
         lastCapiEvent = capiResult.rows[0];
         const messagingResult = await client.query<NonNullable<typeof metaMessaging>>(
-          `SELECT health_state,facebook_page_id,instagram_business_id,whatsapp_phone_number_id,granted_scopes,connected_at,updated_at
+          `SELECT health_state,facebook_page_id,instagram_business_id,whatsapp_phone_number_id,granted_scopes,connected_at,updated_at,
+             COALESCE(length(encrypted_page_access_token)>0,false) AS page_credential_configured, COALESCE(length(encrypted_whatsapp_access_token)>0,false) AS whatsapp_credential_configured
              FROM public.meta_messaging_connections WHERE tenant_id=$1::uuid LIMIT 1`, [dealerId],
         );
         metaMessaging = messagingResult.rows[0];
@@ -169,6 +170,8 @@ export class AdminDealerController {
             lastEventStatus: lastCapiEvent?.status ?? null, lastEventAt: lastCapiEvent?.created_at ?? null,
           },
           metaMessaging: {
+            pageCredentialConfigured: metaMessaging?.page_credential_configured ?? false,
+            whatsappCredentialConfigured: metaMessaging?.whatsapp_credential_configured ?? false,
             oauthConfigured: Boolean(this.options.metaOAuthConfigured),
             simulatorEnabled: Boolean(this.options.metaSimulatorEnabled),
             connectionState: metaMessaging?.health_state === "healthy" ? "active" : metaConnectionMode ?? "disabled",
