@@ -1,3 +1,4 @@
+import { ensureWorkflowMigrations } from '@/modules/automations/migration/workflow-migration.migration';
 import type { Pool } from "pg";
 import { quotePostgresIdentifier } from "@/infrastructure/database/postgres-identifier";
 
@@ -169,4 +170,5 @@ export const AUTOMATION_ENGINE_SQL = buildAutomationEngineSql();
 
 export async function ensureAutomationEngine(pool: Pool, runtimeRole = "bdc"): Promise<void> {
   await pool.query(buildAutomationEngineSql(runtimeRole));
+  await ensureWorkflowMigrations(pool, runtimeRole);
 }

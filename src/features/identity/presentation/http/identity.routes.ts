@@ -1,3 +1,4 @@
+import { createWorkflowMigrationRouter } from '@/modules/automations/migration/workflow-migration.routes';
 import { createGhlBackupRouter } from '@/features/ghl-backups/backup.routes';
 import express from "express";
 import type { Pool } from "pg";
@@ -44,6 +45,7 @@ export function createIdentityRouter(pool: Pool, options: IdentityRouteOptions):
   router.use(createOpportunitiesRouter(pool));
   router.use(createInventoryRouter(pool));
   router.use(createGhlBackupRouter(pool));
+  router.use(createWorkflowMigrationRouter(pool));
   router.use(createAppointmentsRouter(pool));
   router.use(createTasksRouter(pool));
   router.use(createNotificationsRouter(pool));

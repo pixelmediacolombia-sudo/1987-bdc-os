@@ -57,3 +57,5 @@ test("backs off transient delivery retries exponentially and respects longer pro
   assert.equal(automationMessageDeliveryRetryDelaySeconds(2, 45), 45);
   assert.equal(automationMessageDeliveryRetryDelaySeconds(2, 1200), 900);
 });
+
+ test("QA migrations never deliver customer messages",()=>{assert.equal(automationMessageDeliverySuppressionReason(delivery,context({qa_migration:true})),"qa_migration_no_external_delivery");});

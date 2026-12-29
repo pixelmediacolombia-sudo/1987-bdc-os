@@ -592,8 +592,12 @@ export class AutomationWorkflowsController {
           return { kind: "provider" as const };
         }
 
-        const fixtureId = `qa-local:automation:${dealerId}`;
-        const contact = (await client.query<{ id: string }>(
+        const migrated = (await client.query<{owner:string;approved_revision:number;source_definition:any}>('SELECT owner,approved_revision,source_definition FROM public.workflow_migration_items WHERE tenant_id=$1 AND workflow_id=$2',[dealerId,workflowId])).rows[0];
+        if(migrated && (migrated.owner!=='hgs'||migrated.approved_revision!==workflow.draft_revision))return {kind:'migrationBlocked' as const};
+        const qaChannel = migrated?.source_definition.steps.find((s:any)=>s.type==='channel.equals')?.config.channel ?? 'messenger';
+        const fixtureId = migrated ? `qa-local:automation:apx-g06:${workflowId}` : `qa-local:automation:${dealerId}`;
+        const existingQa = migrated ? (await client.query<{id:string}>('SELECT id::text AS id FROM public.contacts WHERE tenant_id=$1 AND provider_contact_id=$2',[dealerId,fixtureId])).rows[0] : null;
+        const contact = existingQa ?? (await client.query<{ id: string }>(
           `INSERT INTO public.contacts (tenant_id,provider_contact_id,display_name,preferred_language,consent_state)
            VALUES ($1::uuid,$2,'QA Automatizaciones local','es','granted')
            ON CONFLICT (tenant_id,provider_contact_id) DO UPDATE SET display_name=EXCLUDED.display_name,
@@ -608,15 +612,15 @@ export class AutomationWorkflowsController {
         else {
           const conversation = (await client.query<{ id: string }>(
             `INSERT INTO public.conversations (tenant_id,contact_id,provider_conversation_id,channel,state)
-             VALUES ($1::uuid,$2::uuid,$3,'messenger','open') RETURNING id::text AS id`,
-            [dealerId, contact.id, `qa-local:automation:${randomUUID()}`],
+             VALUES ($1::uuid,$2::uuid,$3,$4,'open') RETURNING id::text AS id`,
+            [dealerId, contact.id, `qa-local:automation:${randomUUID()}`,qaChannel],
           )).rows[0]!;
           entityId = (await client.query<{ id: string }>(
             `INSERT INTO public.messages (tenant_id,conversation_id,direction,sender_type,content)
              VALUES ($1::uuid,$2::uuid,'inbound','client','Mensaje de prueba local de automatizaciones') RETURNING id::text AS id`,
             [dealerId, conversation.id],
           )).rows[0]!.id;
-          payload = { conversationId: conversation.id, contactId: contact.id, channel: "messenger", senderType: "client" };
+          payload = { conversationId: conversation.id, contactId: contact.id, channel: qaChannel, senderType: "client" };
           await client.query(
             `UPDATE public.automation_event_outbox SET status='completed',dispatched_at=now(),last_error=NULL
               WHERE tenant_id=$1::uuid AND entity_id=$2::uuid AND event_type='message.received' AND status='pending'`,
@@ -651,6 +655,7 @@ export class AutomationWorkflowsController {
       });
 
       if (result.kind === "missing") { response.status(404).json({ error: "No encontramos esta automatización." }); return; }
+      if (result.kind === "migrationBlocked") { response.status(409).json({error:"El administrador debe validar y activar esta revisión QA antes de ejecutarla."}); return; }
       if (result.kind === "invalid") { response.status(409).json({ error: "Guarda y corrige el borrador antes de probarlo.", validationIssues: result.issues }); return; }
       if (result.kind === "trigger") { response.status(409).json({ error: `El evento debe coincidir con el trigger del borrador (${result.triggerType ?? "sin trigger"}).`, triggerType: result.triggerType }); return; }
       if (result.kind === "unsupported") { response.status(400).json({ error: `El nodo ${result.nodeType} todavía no está habilitado en las pruebas locales.` }); return; }

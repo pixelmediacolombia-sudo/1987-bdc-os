@@ -23,6 +23,7 @@ type DeliveryRow = {
 };
 
 type DeliveryContext = {
+  qa_migration?: boolean;
   conversation_state: string;
   conversation_channel: string;
   consent_state: string;
@@ -80,7 +81,7 @@ export class AutomationMessageDeliveryWorker {
 
   private async dispatch(delivery: DeliveryRow): Promise<void> {
     const context = await withTenant(this.pool, delivery.tenant_id, async (client) => (await client.query<DeliveryContext>(
-      `SELECT cv.state AS conversation_state,lower(cv.channel) AS conversation_channel,ct.consent_state,
+      `SELECT EXISTS(SELECT 1 FROM public.automation_runs ar JOIN public.workflow_migration_items mi ON mi.tenant_id=ar.tenant_id AND mi.workflow_id=ar.workflow_id WHERE ar.tenant_id=d.tenant_id AND ar.id=d.run_id) AS qa_migration,cv.state AS conversation_state,lower(cv.channel) AS conversation_channel,ct.consent_state,
               ct.provider_contact_id,src.created_at AS source_created_at,src.content AS source_content,
               EXISTS (SELECT 1 FROM public.messages later WHERE later.tenant_id=cv.tenant_id
                 AND later.conversation_id=cv.id AND later.direction='inbound'
@@ -161,6 +162,7 @@ export function automationMessageDeliveryRetryDelaySeconds(attempts: number, ret
 }
 
 export function automationMessageDeliverySuppressionReason(delivery: Pick<DeliveryRow, "channel" | "source_message_id">, context: DeliveryContext | null): string | undefined {
+  if (context?.qa_migration) return "qa_migration_no_external_delivery";
   if (!context || !delivery.source_message_id || !context.source_created_at) return "source_message_unavailable";
   if (context.conversation_state !== "open") return "conversation_closed";
   if (context.conversation_channel !== delivery.channel) return "channel_changed";

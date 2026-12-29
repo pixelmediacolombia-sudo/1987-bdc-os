@@ -1,3 +1,4 @@
+import { workflowAuthority } from '@/modules/automations/migration/workflow-authority';
 import type { Pool, PoolClient } from "pg";
 import { safeErrorLabel } from "@/infrastructure/logging/safe-error";
 import { calculateAutomationBackoff, evaluateAutomationCondition, evaluateAutomationSwitch, findAutomationNextNode, findAutomationNode, automationRunStartNode } from "@/modules/automations/domain/automation-engine";
@@ -86,7 +87,8 @@ export class AutomationEngineWorker {
       await this.withTenant(row.tenant_id, async (client) => {
         const workflows = await client.query<WorkflowRow>(
           `SELECT id::text AS id,published_definition,published_revision FROM public.automation_workflows
-            WHERE tenant_id=$1::uuid AND published_definition IS NOT NULL AND published_revision IS NOT NULL`, [row.tenant_id],
+            WHERE tenant_id=$1::uuid AND published_definition IS NOT NULL AND published_revision IS NOT NULL
+              AND NOT EXISTS(SELECT 1 FROM public.workflow_migration_items mi WHERE mi.tenant_id=automation_workflows.tenant_id AND mi.workflow_id=automation_workflows.id)`, [row.tenant_id],
         );
         for (const workflow of workflows.rows) {
           const definition = workflowDefinition(workflow.published_definition);
@@ -146,6 +148,10 @@ export class AutomationEngineWorker {
         }
       }
       await this.withTenant(claim.tenant_id, async (client) => {
+        if (!await workflowAuthority(client, claim.tenant_id, claim.workflow_id, claim.workflow_revision, claimedEvent)) {
+          await client.query("UPDATE public.automation_runs SET status='cancelled',lock_token=NULL,locked_at=NULL,finished_at=now(),last_error='workflow_authority_blocked' WHERE tenant_id=$1 AND id=$2 AND status='running' AND lock_token=$3",[claim.tenant_id,claim.id,claim.lock_token]);
+          return;
+        }
         const locked = await client.query<RunRow>(
           `SELECT id::text AS id,tenant_id::text AS tenant_id,workflow_id::text AS workflow_id,workflow_revision,event_type,
                   event_snapshot,workflow_snapshot,current_node_id::text AS current_node_id,attempts,lock_token::text AS lock_token
@@ -225,6 +231,11 @@ export class AutomationEngineWorker {
     definition: AutomationWorkflowDefinition,
     node: Extract<AutomationWorkflowNode, { type: "conversation.classify_intent" }>,
   ): Promise<void> {
+    const permitted = await this.withTenant(claim.tenant_id, async client => {
+      if(await workflowAuthority(client,claim.tenant_id,claim.workflow_id,claim.workflow_revision))return true;
+      await client.query("UPDATE public.automation_runs SET status='cancelled',lock_token=NULL,locked_at=NULL,finished_at=now(),last_error='qa_migration_no_model' WHERE tenant_id=$1 AND id=$2 AND status='running' AND lock_token=$3",[claim.tenant_id,claim.id,claim.lock_token]);return false;
+    });
+    if(!permitted)return;
     if (!this.intentClassifier) throw new Error("La clasificación IA está deshabilitada para este entorno.");
     const conversationId = event.entity.type === "conversation"
       ? event.entity.id
@@ -674,7 +685,13 @@ async function executeCreateTaskNode(
   client: PoolClient, tenantId: string, runId: string, event: AutomationEvent, definition: AutomationWorkflowDefinition,
   node: Extract<AutomationWorkflowNode, { type: "task.create" }>,
 ): Promise<{ nextNodeId?: string; finished: false; waitSeconds?: undefined; output: Record<string, unknown> }> {
-  const entityType = event.entity.type;
+  let entityType = event.entity.type;
+  let sourceEntityId = event.entity.id;
+  if (event.entity.type === "message" && (event.type === "message.received" || event.type === "message.sent")) {
+    const linked = (await client.query<{id:string}>("SELECT cv.id::text AS id FROM public.messages m JOIN public.conversations cv ON cv.tenant_id=m.tenant_id AND cv.id=m.conversation_id WHERE m.tenant_id=$1 AND m.id=$2 AND cv.id=$3 AND cv.contact_id=$4",[tenantId,event.entity.id,event.payload.conversationId,event.payload.contactId])).rows[0];
+    if (!linked) throw new Error("El mensaje no pertenece a la conversación y contacto del evento.");
+    entityType = "conversation"; sourceEntityId = linked.id;
+  }
   if (!["contact","conversation","opportunity","appointment"].includes(entityType)) throw new Error("El evento no tiene una entidad compatible para crear una tarea.");
   if (node.config.assignedUserId) {
     const member = await client.query(
@@ -685,12 +702,12 @@ async function executeCreateTaskNode(
   }
   let contactId: string | null = null;
   if (entityType === "contact") {
-    const contact = await client.query("SELECT id FROM public.contacts WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantId,event.entity.id]);
+    const contact = await client.query("SELECT id FROM public.contacts WHERE tenant_id=$1::uuid AND id=$2::uuid", [tenantId,sourceEntityId]);
     if (!contact.rowCount) throw new Error("No encontramos el contacto dentro del dealer del workflow.");
-    contactId = event.entity.id;
+    contactId = sourceEntityId;
   } else {
     const relation = entityType === "conversation" ? "public.conversations" : entityType === "opportunity" ? "public.opportunities" : "public.appointments";
-    const linked = await client.query<{ contact_id: string | null }>("SELECT contact_id::text AS contact_id FROM " + relation + " WHERE tenant_id=$1::uuid AND id=$2::uuid FOR UPDATE",[tenantId,event.entity.id]);
+    const linked = await client.query<{ contact_id: string | null }>("SELECT contact_id::text AS contact_id FROM " + relation + " WHERE tenant_id=$1::uuid AND id=$2::uuid FOR UPDATE",[tenantId,sourceEntityId]);
     if (!linked.rows[0]) throw new Error("No encontramos el registro del evento dentro del dealer del workflow.");
     contactId = linked.rows[0].contact_id;
   }
@@ -700,7 +717,7 @@ async function executeCreateTaskNode(
      VALUES ($1::uuid,$2::uuid,$3,$4::uuid,$5,$6,$7::uuid,now()+make_interval(hours=>$8::integer),$9)
      ON CONFLICT (tenant_id,automation_reference_id) WHERE automation_reference_id IS NOT NULL DO NOTHING
      RETURNING id::text AS id,due_at`,
-    [tenantId,contactId,entityType,event.entity.id,node.config.title.trim(),node.config.description?.trim() || null,node.config.assignedUserId,node.config.dueInHours,referenceId],
+    [tenantId,contactId,entityType,sourceEntityId,node.config.title.trim(),node.config.description?.trim() || null,node.config.assignedUserId,node.config.dueInHours,referenceId],
   );
   const created = inserted.rows[0];
   const task = created ?? (await client.query<{ id: string; due_at: Date | string }>(
@@ -715,7 +732,7 @@ async function executeCreateTaskNode(
       [tenantId,dealer.rows[0]?.dealer_name ?? null,"La automatización creó la tarea " + node.config.title.trim() + ".",referenceId,task.id],
     );
   }
-  return { nextNodeId: findAutomationNextNode(definition,node.id,"next"),finished:false,output:{ taskId:task.id,contactId,sourceEntityType:entityType,sourceEntityId:event.entity.id,dueAt:new Date(task.due_at).toISOString(),created:Boolean(created) } };
+  return { nextNodeId: findAutomationNextNode(definition,node.id,"next"),finished:false,output:{ taskId:task.id,contactId,sourceEntityType:entityType,sourceEntityId:sourceEntityId,dueAt:new Date(task.due_at).toISOString(),created:Boolean(created) } };
 }
 
 async function executeOpportunityAssignmentNode(
