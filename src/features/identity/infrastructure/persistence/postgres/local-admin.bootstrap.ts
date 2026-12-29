@@ -22,7 +22,9 @@ export async function bootstrapLocalAdmin(
   if (configured.every((value) => !value)) return false;
   const nodeEnvironment = environment.NODE_ENV;
   if (nodeEnvironment !== "development" && nodeEnvironment !== "production") {
-    throw new Error("HGS CRM admin bootstrap is allowed only when NODE_ENV=development or production");
+    throw new Error(
+      "HGS CRM admin bootstrap is allowed only when NODE_ENV=development or production",
+    );
   }
   if (configured.some((value) => !value?.trim())) {
     throw new Error("BDC_ADMIN_EMAIL, BDC_ADMIN_NAME, and BDC_ADMIN_PASSWORD_HASH must all be set");
@@ -49,7 +51,9 @@ export async function bootstrapLocalAdmin(
   if (configuredAccount) {
     if (configuredAccount.account_type === "admin") return false;
     if (nodeEnvironment === "production") {
-      console.warn("[Identity] admin bootstrap skipped because the configured account is not an admin");
+      console.warn(
+        "[Identity] admin bootstrap skipped because the configured account is not an admin",
+      );
       return false;
     }
     throw new Error("A user already exists locally with the configured admin email");

@@ -6,7 +6,11 @@ export function captureRawBody(request: Request, _response: Response, buffer: Bu
   (request as RawBodyRequest).rawBody = Buffer.from(buffer);
 }
 
-export function parseCapturedJsonBody(request: Request, response: Response, next: NextFunction): void {
+export function parseCapturedJsonBody(
+  request: Request,
+  response: Response,
+  next: NextFunction,
+): void {
   const rawBody = (request as RawBodyRequest).rawBody;
   if (!rawBody) {
     response.status(400).json({ error: "Raw webhook body is unavailable" });

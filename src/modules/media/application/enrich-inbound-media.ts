@@ -1,5 +1,8 @@
 import type { MediaUnderstandingPort } from "@/modules/media/application/media-understanding.port";
-import type { InboundWebhookEvent, InboundMessage } from "@/modules/webhooks/domain/inbound-webhook-event";
+import type {
+  InboundWebhookEvent,
+  InboundMessage,
+} from "@/modules/webhooks/domain/inbound-webhook-event";
 import type { MediaClassification } from "@/modules/media/media";
 import type { InboundMediaResolverPort } from "@/modules/media/infrastructure/inbound-media-resolver.port";
 import { safeCorrelationId, safeErrorLabel } from "@/infrastructure/logging/safe-error";
@@ -24,7 +27,8 @@ export async function enrichInboundMedia(
   const inbound = resolvedEvent.inboundMessage;
   if (!inbound?.attachments?.length) return resolvedEvent;
   if (!understanding) {
-    if (!inbound.attachments.some((attachment) => attachment.kind === "audio")) return resolvedEvent;
+    if (!inbound.attachments.some((attachment) => attachment.kind === "audio"))
+      return resolvedEvent;
     return {
       ...resolvedEvent,
       inboundMessage: {
@@ -50,24 +54,36 @@ export async function enrichInboundMedia(
           continue;
         }
         understood.push(text);
-        logger.info(`Meta media understood correlation=${correlation} kind=audio source=${result.source}`);
+        logger.info(
+          `Meta media understood correlation=${correlation} kind=audio source=${result.source}`,
+        );
       } else {
         imageClassifications.push(result.classification ?? "unknown");
-        if (result.vehicleCategory?.trim()) imageVehicleCategories.push(result.vehicleCategory.trim().toLowerCase());
-        logger.info(`Meta media classified correlation=${correlation} kind=image classification=${result.classification ?? "unknown"} source=${result.source}`);
+        if (result.vehicleCategory?.trim())
+          imageVehicleCategories.push(result.vehicleCategory.trim().toLowerCase());
+        logger.info(
+          `Meta media classified correlation=${correlation} kind=image classification=${result.classification ?? "unknown"} source=${result.source}`,
+        );
       }
     } catch (error) {
-      logger.error(`Meta media understanding failed correlation=${correlation} kind=${attachment.kind} code=${safeErrorLabel(error)}`);
+      logger.error(
+        `Meta media understanding failed correlation=${correlation} kind=${attachment.kind} code=${safeErrorLabel(error)}`,
+      );
       if (attachment.kind === "audio") audioTranscriptionFailed = true;
       else imageClassifications.push("unknown");
     }
   }
 
   const originalContent = inbound.content.trim();
-  const content = [
-    originalContent && !(understood.length > 0 && /^adjunto de audio$/i.test(originalContent)) ? originalContent : "",
-    ...understood,
-  ].filter(Boolean).join("\n") || (audioTranscriptionFailed ? "Adjunto de audio" : "");
+  const content =
+    [
+      originalContent && !(understood.length > 0 && /^adjunto de audio$/i.test(originalContent))
+        ? originalContent
+        : "",
+      ...understood,
+    ]
+      .filter(Boolean)
+      .join("\n") || (audioTranscriptionFailed ? "Adjunto de audio" : "");
   const enrichedMessage: InboundMessage = {
     ...inbound,
     content,

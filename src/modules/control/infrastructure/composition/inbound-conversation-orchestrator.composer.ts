@@ -26,13 +26,18 @@ export function createInboundConversationOrchestrator(
   if (input.qualificationFlowEnabled && !input.qualificationFlow) {
     throw new Error("QUALIFICATION_FLOW_ENABLED requires QualificationFlowService composition");
   }
-  if (input.sofiaEnabled && !input.sofiaRepository) throw new Error("SOFIA_ENABLED requires Sofia state repository composition");
+  if (input.sofiaEnabled && !input.sofiaRepository)
+    throw new Error("SOFIA_ENABLED requires Sofia state repository composition");
 
   return new HydratingInboundConversationOrchestrator(
     input.hydrator,
     input.qualificationFlowEnabled ? input.qualificationFlow : undefined,
     input.sofiaEnabled && input.sofiaRepository
-      ? { engine: new SofiaConversationEngine(), repository: input.sofiaRepository, dealerName: input.sofiaDealerName }
+      ? {
+          engine: new SofiaConversationEngine(),
+          repository: input.sofiaRepository,
+          dealerName: input.sofiaDealerName,
+        }
       : undefined,
     input.qualificationLedger,
     input.qualificationSignalEnabled ?? false,

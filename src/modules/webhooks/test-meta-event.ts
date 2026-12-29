@@ -1,4 +1,8 @@
-import type { InboundWebhookEvent, InboundMessage, HumanInterruption } from "@/modules/webhooks/domain/inbound-webhook-event";
+import type {
+  InboundWebhookEvent,
+  InboundMessage,
+  HumanInterruption,
+} from "@/modules/webhooks/domain/inbound-webhook-event";
 
 export function testMetaEvent(input: {
   externalId: string;
@@ -8,7 +12,11 @@ export function testMetaEvent(input: {
   inboundMessage?: Partial<InboundMessage>;
   humanInterruption?: HumanInterruption;
 }): InboundWebhookEvent {
-  const contactId = input.contactId ?? input.inboundMessage?.contactId ?? input.humanInterruption?.contactId ?? "test-contact";
+  const contactId =
+    input.contactId ??
+    input.inboundMessage?.contactId ??
+    input.humanInterruption?.contactId ??
+    "test-contact";
   const inboundMessage = input.inboundMessage
     ? {
         externalId: input.inboundMessage.externalId ?? input.externalId,

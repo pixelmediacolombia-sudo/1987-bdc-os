@@ -19,7 +19,9 @@ export class OutboundDeliveryReconciliationController {
       res.status(503).json({ error: "Outbound delivery diagnostics are unavailable" });
       return;
     }
-    res.status(200).json({ deliveries: await this.registry.listDeliveryUncertainties(identity.tenantId) });
+    res
+      .status(200)
+      .json({ deliveries: await this.registry.listDeliveryUncertainties(identity.tenantId) });
   };
 
   reconcile = async (_req: Request, res: Response): Promise<void> => {
@@ -29,5 +31,5 @@ export class OutboundDeliveryReconciliationController {
       return;
     }
     res.status(200).json(await this.reconciliation.runOnce(identity.tenantId, identity.actor));
-  }
+  };
 }

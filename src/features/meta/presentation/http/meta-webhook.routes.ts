@@ -1,9 +1,15 @@
 import express, { Router } from "express";
 import type { MetaWebhookController } from "@/features/meta/presentation/http/meta-webhook.controller";
 import { validateSignature } from "./meta-webhook.middleware";
-import { captureRawBody, parseCapturedJsonBody } from "@/modules/webhooks/presentation/http/raw-body.middleware";
+import {
+  captureRawBody,
+  parseCapturedJsonBody,
+} from "@/modules/webhooks/presentation/http/raw-body.middleware";
 
-export function createMetaWebhookRouter(controller: MetaWebhookController, appSecret?: string): Router {
+export function createMetaWebhookRouter(
+  controller: MetaWebhookController,
+  appSecret?: string,
+): Router {
   const router = Router();
   router.get("/", controller.verify);
   router.post(

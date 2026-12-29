@@ -11,6 +11,5 @@ export function createContactDirectoryRouter(pool: Pool): express.Router {
 
   router.post("/contacts", controller.createContacts.bind(controller));
 
-
   return router;
 }

@@ -7,7 +7,11 @@ export function validateSignature(appSecret?: string): RequestHandler {
     const rawBody = (request as RawBodyRequest).rawBody;
     const signature = request.get("x-hub-signature-256") ?? "";
     if (!appSecret || !rawBody || !isValidMetaWebhookSignature(rawBody, signature, appSecret)) {
-      response.status(appSecret ? 401 : 503).json({ error: appSecret ? "Invalid Meta webhook signature" : "Meta webhook secret is not configured" });
+      response.status(appSecret ? 401 : 503).json({
+        error: appSecret
+          ? "Invalid Meta webhook signature"
+          : "Meta webhook secret is not configured",
+      });
       return;
     }
     next();

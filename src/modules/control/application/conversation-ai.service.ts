@@ -82,43 +82,109 @@ export class ConversationAiService {
       outputTokens: extractionUsage.outputTokens,
     };
     await this.shadowRepository.save(record);
-    return { ruleResult, modelFacts, extractionSucceeded, extractionIssues, responseSource: "deterministic_rule" };
+    return {
+      ruleResult,
+      modelFacts,
+      extractionSucceeded,
+      extractionIssues,
+      responseSource: "deterministic_rule",
+    };
   }
 }
 
 function sanitizeFacts(value: Partial<SofiaFacts> | undefined): Partial<SofiaFacts> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   const output: Partial<SofiaFacts> = {};
-  const stringKeys = new Set(["contact_name", "vehicle_category", "vehicle_model_interest", "vehicle_use", "trade_in_description", "trade_in_model", "contact_channel", "contact_value", "purchase_timeline"]);
-  const numberKeys = new Set(["vehicle_year", "down_payment_declared", "down_payment_accepted", "down_payment_push_target", "trade_in_year", "employment_months"]);
-  const booleanKeys = new Set(["push_accepted", "has_trade_in", "trade_in_financed", "first_time_buyer", "has_income_proof", "has_id_document", "has_income_proof_document", "has_co_signer", "visit_intent"]);
+  const stringKeys = new Set([
+    "contact_name",
+    "vehicle_category",
+    "vehicle_model_interest",
+    "vehicle_use",
+    "trade_in_description",
+    "trade_in_model",
+    "contact_channel",
+    "contact_value",
+    "purchase_timeline",
+  ]);
+  const numberKeys = new Set([
+    "vehicle_year",
+    "down_payment_declared",
+    "down_payment_accepted",
+    "down_payment_push_target",
+    "trade_in_year",
+    "employment_months",
+  ]);
+  const booleanKeys = new Set([
+    "push_accepted",
+    "has_trade_in",
+    "trade_in_financed",
+    "first_time_buyer",
+    "has_income_proof",
+    "has_id_document",
+    "has_income_proof_document",
+    "has_co_signer",
+    "visit_intent",
+  ]);
   for (const [key, candidate] of Object.entries(value)) {
     const canonicalKey = canonicalFactKey(key);
-    if (stringKeys.has(canonicalKey) && typeof candidate === "string" && candidate.trim().length <= 160) output[canonicalKey as keyof SofiaFacts] = normalizeFactString(canonicalKey, candidate.trim()) as never;
+    if (
+      stringKeys.has(canonicalKey) &&
+      typeof candidate === "string" &&
+      candidate.trim().length <= 160
+    )
+      output[canonicalKey as keyof SofiaFacts] = normalizeFactString(
+        canonicalKey,
+        candidate.trim(),
+      ) as never;
     else if (numberKeys.has(canonicalKey)) {
-      const numericValue = typeof candidate === "number" ? candidate : typeof candidate === "string" ? parseExtractionNumber(candidate) : undefined;
+      const numericValue =
+        typeof candidate === "number"
+          ? candidate
+          : typeof candidate === "string"
+            ? parseExtractionNumber(candidate)
+            : undefined;
       if (numericValue !== undefined && Number.isFinite(numericValue)) {
-        const valid = canonicalKey.includes("year") ? numericValue >= 1900 && numericValue <= 2100 : canonicalKey.includes("month") ? numericValue >= 0 && numericValue <= 600 : numericValue >= 0 && numericValue <= 50_000;
+        const valid = canonicalKey.includes("year")
+          ? numericValue >= 1900 && numericValue <= 2100
+          : canonicalKey.includes("month")
+            ? numericValue >= 0 && numericValue <= 600
+            : numericValue >= 0 && numericValue <= 50_000;
         if (valid) output[canonicalKey as keyof SofiaFacts] = numericValue as never;
       }
-    } else if (booleanKeys.has(canonicalKey) && typeof candidate === "boolean") output[canonicalKey as keyof SofiaFacts] = candidate as never;
+    } else if (booleanKeys.has(canonicalKey) && typeof candidate === "boolean")
+      output[canonicalKey as keyof SofiaFacts] = candidate as never;
   }
-  if (typeof output.contact_value === "string" && !/^\d{7,15}$/.test(output.contact_value)) delete output.contact_value;
+  if (typeof output.contact_value === "string" && !/^\d{7,15}$/.test(output.contact_value))
+    delete output.contact_value;
   return output;
 }
 
 function canonicalFactKey(key: string): string {
   const aliases: Record<string, string> = {
-    nombre: "contact_name", name: "contact_name", modelo: "vehicle_model_interest", vehicle_model: "vehicle_model_interest",
-    categoria: "vehicle_category", category: "vehicle_category", enganche: "down_payment_declared", down_payment: "down_payment_declared",
-    down_payment_amount: "down_payment_declared", trade_in: "has_trade_in", telefono: "contact_value", phone: "contact_value",
-    income_proof: "has_income_proof", timeline: "purchase_timeline",
+    nombre: "contact_name",
+    name: "contact_name",
+    modelo: "vehicle_model_interest",
+    vehicle_model: "vehicle_model_interest",
+    categoria: "vehicle_category",
+    category: "vehicle_category",
+    enganche: "down_payment_declared",
+    down_payment: "down_payment_declared",
+    down_payment_amount: "down_payment_declared",
+    trade_in: "has_trade_in",
+    telefono: "contact_value",
+    phone: "contact_value",
+    income_proof: "has_income_proof",
+    timeline: "purchase_timeline",
   };
   return aliases[key.trim().toLowerCase()] ?? key;
 }
 
 function normalizeFactString(key: string, value: string): string {
-  if (key === "vehicle_model_interest") return value.replace(/\bcorrola\b/gi, "Corolla").replace(/\btayota\b/gi, "Toyota").trim();
+  if (key === "vehicle_model_interest")
+    return value
+      .replace(/\bcorrola\b/gi, "Corolla")
+      .replace(/\btayota\b/gi, "Toyota")
+      .trim();
   if (key === "vehicle_category") return value.replace(/[_-]/g, " ").trim();
   return value;
 }
@@ -127,10 +193,28 @@ function parseExtractionNumber(value: string): number | undefined {
   const normalized = value.trim().toLowerCase().replace(/[$,]/g, "");
   if (/^\d+(?:\.\d+)?$/.test(normalized)) return Number(normalized);
   const units: Record<string, number> = {
-    quinientos: 500, seiscientos: 600, setecientos: 700, ochocientos: 800, novecientos: 900,
-    mil: 1000, dos: 2, tres: 3, cuatro: 4, cinco: 5, seis: 6, siete: 7, ocho: 8, nueve: 9, diez: 10, quince: 15, veinte: 20,
+    quinientos: 500,
+    seiscientos: 600,
+    setecientos: 700,
+    ochocientos: 800,
+    novecientos: 900,
+    mil: 1000,
+    dos: 2,
+    tres: 3,
+    cuatro: 4,
+    cinco: 5,
+    seis: 6,
+    siete: 7,
+    ocho: 8,
+    nueve: 9,
+    diez: 10,
+    quince: 15,
+    veinte: 20,
   };
-  const tokens = normalized.normalize("NFD").replace(/[\u0300-\u036f]/g, "").split(/\s+/);
+  const tokens = normalized
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .split(/\s+/);
   let total = 0;
   let current = 0;
   for (const token of tokens) {
@@ -145,6 +229,12 @@ function parseExtractionNumber(value: string): number | undefined {
   return result > 0 ? result : undefined;
 }
 
-function usageOrZero(usage: { inputTokens?: number; outputTokens?: number } | undefined): { inputTokens: number; outputTokens: number } {
-  return { inputTokens: Number.isFinite(usage?.inputTokens) ? usage?.inputTokens ?? 0 : 0, outputTokens: Number.isFinite(usage?.outputTokens) ? usage?.outputTokens ?? 0 : 0 };
+function usageOrZero(usage: { inputTokens?: number; outputTokens?: number } | undefined): {
+  inputTokens: number;
+  outputTokens: number;
+} {
+  return {
+    inputTokens: Number.isFinite(usage?.inputTokens) ? (usage?.inputTokens ?? 0) : 0,
+    outputTokens: Number.isFinite(usage?.outputTokens) ? (usage?.outputTokens ?? 0) : 0,
+  };
 }

@@ -18,11 +18,16 @@ export class LocalPolicyPackProvider implements PolicyPackProviderPort {
     // Legacy tenant version labels resolve to the shared neutral baseline;
     // active per-dealer rules are applied below when present.
     void policyVersion;
-    const policy = JSON.parse(await readFile(path.join(this.policiesDirectory, SHARED_POLICY_FILE), "utf8")) as Partial<PolicyPack>;
-    if (policy.version !== SHARED_POLICY_VERSION) throw new Error(`Policy pack ${SHARED_POLICY_FILE} has an unexpected version`);
+    const policy = JSON.parse(
+      await readFile(path.join(this.policiesDirectory, SHARED_POLICY_FILE), "utf8"),
+    ) as Partial<PolicyPack>;
+    if (policy.version !== SHARED_POLICY_VERSION)
+      throw new Error(`Policy pack ${SHARED_POLICY_FILE} has an unexpected version`);
     const baseline = policy as PolicyPack;
     if (!tenantId || !this.dealerOverrides) return baseline;
     const active = await this.dealerOverrides.load(tenantId);
-    return active ? applyDealerPolicyOverrides(baseline, active.overrides, active.version) : baseline;
+    return active
+      ? applyDealerPolicyOverrides(baseline, active.overrides, active.version)
+      : baseline;
   }
 }

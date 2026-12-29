@@ -1,7 +1,10 @@
 import type { Pool } from "pg";
 import { quotePostgresIdentifier } from "@/infrastructure/database/postgres-identifier";
 
-export async function ensureCommercialQualification(pool: Pool, runtimeRole = "bdc"): Promise<void> {
+export async function ensureCommercialQualification(
+  pool: Pool,
+  runtimeRole = "bdc",
+): Promise<void> {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS public.commercial_qualification (
       tenant_id UUID NOT NULL REFERENCES public.tenants(dealer_id) ON DELETE CASCADE,

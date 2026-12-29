@@ -1,7 +1,8 @@
-import type { Pool } from 'pg';
-import { quotePostgresIdentifier } from '@/infrastructure/database/postgres-identifier';
-export async function ensureWorkflowMigrations(pool:Pool,runtimeRole='bdc'){
- await pool.query(`CREATE TABLE IF NOT EXISTS public.workflow_migration_items(
+import type { Pool } from "pg";
+import { quotePostgresIdentifier } from "@/infrastructure/database/postgres-identifier";
+
+export async function ensureWorkflowMigrations(pool: Pool, runtimeRole = "bdc") {
+  await pool.query(`CREATE TABLE IF NOT EXISTS public.workflow_migration_items(
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),tenant_id uuid NOT NULL REFERENCES public.tenants(dealer_id) ON DELETE CASCADE,
  location_id text NOT NULL,location_name text NOT NULL,source_id text NOT NULL,source_revision text NOT NULL,source_status text NOT NULL,
  source_definition jsonb NOT NULL,source_checksum text NOT NULL,kind text NOT NULL DEFAULT 'qa' CHECK(kind='qa'),

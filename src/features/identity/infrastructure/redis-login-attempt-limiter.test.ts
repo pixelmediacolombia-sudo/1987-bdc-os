@@ -23,15 +23,24 @@ test("login failures are shared by two backend instances", async (context) => {
   const servers = [0, 1].map(() => {
     const app = express();
     app.use(express.json());
-    app.use("/auth", createIdentityRouter(pool, {
-      production: false,
-      loginAttemptLimiter: new RedisLoginAttemptLimiter(redis),
-    }));
+    app.use(
+      "/auth",
+      createIdentityRouter(pool, {
+        production: false,
+        loginAttemptLimiter: new RedisLoginAttemptLimiter(redis),
+      }),
+    );
     return app.listen(0, "127.0.0.1");
   });
   context.after(async () => {
-    await Promise.all(servers.map((server) => new Promise<void>((resolve, reject) =>
-      server.close((error) => error ? reject(error) : resolve()))));
+    await Promise.all(
+      servers.map(
+        (server) =>
+          new Promise<void>((resolve, reject) =>
+            server.close((error) => (error ? reject(error) : resolve())),
+          ),
+      ),
+    );
   });
   await Promise.all(servers.map((server) => once(server, "listening")));
   const urls = servers.map((server) => {
@@ -39,11 +48,12 @@ test("login failures are shared by two backend instances", async (context) => {
     assert.ok(address && typeof address !== "string");
     return `http://127.0.0.1:${address.port}/auth/login`;
   });
-  const login = async (url: string) => fetch(url, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ email: "synthetic@example.test", password: "wrong" }),
-  });
+  const login = async (url: string) =>
+    fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: "synthetic@example.test", password: "wrong" }),
+    });
   for (let index = 0; index < 10; index += 1) {
     assert.equal((await login(urls[index % 2]!)).status, 401);
   }

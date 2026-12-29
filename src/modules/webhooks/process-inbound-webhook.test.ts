@@ -18,7 +18,9 @@ class ReceivedWebhookRepository implements WebhookRepository {
   stage: WebhookStage = "received";
   claim?: WebhookStageClaim;
 
-  async process(_event: Parameters<NonNullable<WebhookRepository["process"]>>[0]): Promise<WebhookProcessResult> {
+  async process(
+    _event: Parameters<NonNullable<WebhookRepository["process"]>>[0],
+  ): Promise<WebhookProcessResult> {
     return {
       duplicate: this.stage !== "received",
       tenantId: TENANT_ID,
@@ -26,7 +28,9 @@ class ReceivedWebhookRepository implements WebhookRepository {
     };
   }
 
-  async claimStage(input: Omit<WebhookStageClaim, "token">): Promise<WebhookStageClaim | undefined> {
+  async claimStage(
+    input: Omit<WebhookStageClaim, "token">,
+  ): Promise<WebhookStageClaim | undefined> {
     if (this.stage !== input.stage || this.claim) return undefined;
     this.claim = { ...input, token: "buffer-claim" };
     return this.claim;

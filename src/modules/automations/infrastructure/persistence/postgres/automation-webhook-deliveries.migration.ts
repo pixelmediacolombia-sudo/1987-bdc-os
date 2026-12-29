@@ -92,11 +92,17 @@ GRANT EXECUTE ON FUNCTION public.claim_automation_webhook_deliveries(UUID,INTEGE
 `;
 
 export function buildAutomationWebhookDeliveriesSql(runtimeRole = "bdc"): string {
-  return AUTOMATION_WEBHOOK_DELIVERIES_SQL_TEMPLATE.replaceAll("__RUNTIME_ROLE__", quotePostgresIdentifier(runtimeRole));
+  return AUTOMATION_WEBHOOK_DELIVERIES_SQL_TEMPLATE.replaceAll(
+    "__RUNTIME_ROLE__",
+    quotePostgresIdentifier(runtimeRole),
+  );
 }
 
 export const AUTOMATION_WEBHOOK_DELIVERIES_SQL = buildAutomationWebhookDeliveriesSql();
 
-export async function ensureAutomationWebhookDeliveries(pool: Pool, runtimeRole = "bdc"): Promise<void> {
+export async function ensureAutomationWebhookDeliveries(
+  pool: Pool,
+  runtimeRole = "bdc",
+): Promise<void> {
   await pool.query(buildAutomationWebhookDeliveriesSql(runtimeRole));
 }

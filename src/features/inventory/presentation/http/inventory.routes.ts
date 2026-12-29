@@ -13,6 +13,9 @@ export function createInventoryRouter(pool: Pool): express.Router {
   router.post("/inventory/demand/:demandId/task", demand.createTask.bind(demand));
   router.post("/inventory/revalidate", controller.revalidate.bind(controller));
   router.post("/inventory/import", controller.importFile.bind(controller));
-  router.post("/inventory/sources/:sourceId/interrupt", controller.interruptSource.bind(controller));
+  router.post(
+    "/inventory/sources/:sourceId/interrupt",
+    controller.interruptSource.bind(controller),
+  );
   return router;
 }

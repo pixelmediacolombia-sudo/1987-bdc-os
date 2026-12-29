@@ -21,11 +21,7 @@ export type InternalDiagnosticAuditPort = {
     route: string;
     remoteAddress: string;
   }): Promise<string>;
-  finish(input: {
-    tenantId: string;
-    auditId: string;
-    statusCode: number;
-  }): Promise<void>;
+  finish(input: { tenantId: string; auditId: string; statusCode: number }): Promise<void>;
 };
 
 export type InternalDiagnosticGuardOptions = {
@@ -37,11 +33,17 @@ export type InternalDiagnosticGuardOptions = {
   now?: () => number;
 };
 
-const TENANT_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const TENANT_ID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-export function createInternalDiagnosticGuard(options: InternalDiagnosticGuardOptions): RequestHandler {
+export function createInternalDiagnosticGuard(
+  options: InternalDiagnosticGuardOptions,
+): RequestHandler {
   const credentials = new Map(
-    Object.entries(options.credentials).map(([tenantId, credential]) => [tenantId.toLowerCase(), credential]),
+    Object.entries(options.credentials).map(([tenantId, credential]) => [
+      tenantId.toLowerCase(),
+      credential,
+    ]),
   );
   const allowedIps = new Set((options.allowedRemoteIps ?? []).map(normalizeIp));
   const requestTimes = new Map<string, number[]>();
@@ -53,9 +55,10 @@ export function createInternalDiagnosticGuard(options: InternalDiagnosticGuardOp
   async function authorize(req: Request, res: Response, next: NextFunction): Promise<void> {
     const tenantId = singleQueryValue(req, "tenant_id");
     const bearerToken = parseBearerToken(req.get("authorization"));
-    const credential = tenantId && TENANT_ID_PATTERN.test(tenantId)
-      ? credentials.get(tenantId.toLowerCase())
-      : undefined;
+    const credential =
+      tenantId && TENANT_ID_PATTERN.test(tenantId)
+        ? credentials.get(tenantId.toLowerCase())
+        : undefined;
     if (!tenantId || !credential || !sameSecret(bearerToken, credential.token)) {
       res.status(404).json({ error: "Not found" });
       return;
@@ -110,8 +113,10 @@ export function internalDiagnosticIdentity(res: Response): InternalDiagnosticIde
   const identity: unknown = res.locals.internalDiagnosticIdentity;
   if (!identity || typeof identity !== "object") return undefined;
   const value = identity as Partial<InternalDiagnosticIdentity>;
-  return typeof value.tenantId === "string" && typeof value.actor === "string" && typeof value.requestId === "string"
-    ? value as InternalDiagnosticIdentity
+  return typeof value.tenantId === "string" &&
+    typeof value.actor === "string" &&
+    typeof value.requestId === "string"
+    ? (value as InternalDiagnosticIdentity)
     : undefined;
 }
 

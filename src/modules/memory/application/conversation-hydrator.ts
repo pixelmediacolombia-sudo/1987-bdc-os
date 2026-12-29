@@ -23,7 +23,11 @@ export class ConversationHydrator {
       this.repository.loadContactConversation(normalizedTenantId, normalizedContactId),
     ]);
     const [transcript, activeFacts, objectivesLedger] = await Promise.all([
-      this.repository.loadRecentTranscript(normalizedTenantId, contactConversation.conversation.id, this.transcriptLimit),
+      this.repository.loadRecentTranscript(
+        normalizedTenantId,
+        contactConversation.conversation.id,
+        this.transcriptLimit,
+      ),
       this.repository.loadActiveFacts(normalizedTenantId, contactConversation.contact.id),
       this.repository.loadObjectives(normalizedTenantId, contactConversation.contact.id),
     ]);

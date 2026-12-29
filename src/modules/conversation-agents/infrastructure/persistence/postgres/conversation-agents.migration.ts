@@ -28,6 +28,7 @@ CREATE POLICY conversation_agents_tenant_isolation ON public.conversation_agents
   WITH CHECK (tenant_id=NULLIF(current_setting('app.tenant_id',true),'')::uuid);
 `;
 }
+
 export async function ensureConversationAgents(pool: Pool, runtimeRole = "bdc"): Promise<void> {
   await pool.query(buildConversationAgentsSql(runtimeRole));
 }

@@ -25,20 +25,40 @@ test("Meta OAuth tenant reads and updates use the transaction-local RLS context"
       return client;
     },
   };
-  const state = { verify: () => ({ tenantId, issuedAt: Date.now(), nonce: "nonce" }) } as unknown as OAuthStateService;
+  const state = {
+    verify: () => ({ tenantId, issuedAt: Date.now(), nonce: "nonce" }),
+  } as unknown as OAuthStateService;
   const oauth = {
     exchangeCode: async () => ({ accessToken: "short-lived" }),
     exchangeLongLivedToken: async () => ({ accessToken: "long-lived" }),
-    listAssets: async () => ({ pages: [{ id: "page-1", name: "Test Page", accessToken: "page-token" }], whatsappPhoneNumberIds: [], grantedScopes: ["pages_messaging"] }),
+    listAssets: async () => ({
+      pages: [{ id: "page-1", name: "Test Page", accessToken: "page-token" }],
+      whatsappPhoneNumberIds: [],
+      grantedScopes: ["pages_messaging"],
+    }),
   } as unknown as MetaOAuthClient;
   const saved: unknown[] = [];
-  const connections = { save: async (input: unknown) => { saved.push(input); } } as unknown as PostgresMetaMessagingConnectionRepository;
-  const controller = new MetaOAuthController(pool as never, state, oauth, connections, "https://app.example.com/oauth/meta/callback", "https://app.example.com");
+  const connections = {
+    save: async (input: unknown) => {
+      saved.push(input);
+    },
+  } as unknown as PostgresMetaMessagingConnectionRepository;
+  const controller = new MetaOAuthController(
+    pool as never,
+    state,
+    oauth,
+    connections,
+    "https://app.example.com/oauth/meta/callback",
+    "https://app.example.com",
+  );
   let redirect: { status: number; url: string } | undefined;
   const response = {
     status: () => response,
     json: () => response,
-    redirect: (status: number, url: string) => { redirect = { status, url }; return response; },
+    redirect: (status: number, url: string) => {
+      redirect = { status, url };
+      return response;
+    },
   } as unknown as Response;
   const request = { query: { code: "one-time-code", state: "signed-state" } } as unknown as Request;
 
@@ -48,10 +68,14 @@ test("Meta OAuth tenant reads and updates use the transaction-local RLS context"
   assert.equal(saved.length, 1);
   assert.equal(redirect?.status, 303);
   assert.match(redirect?.url ?? "", /meta_connection=connected/);
-  assert.equal(calls.filter(({ sql }) => sql.includes("set_config('app.tenant_id'" )).length, 2);
-  for (const tenantQuery of calls.filter(({ sql }) => sql.includes("FROM public.tenants") || sql.startsWith("UPDATE public.tenants"))) {
+  assert.equal(calls.filter(({ sql }) => sql.includes("set_config('app.tenant_id'")).length, 2);
+  for (const tenantQuery of calls.filter(
+    ({ sql }) => sql.includes("FROM public.tenants") || sql.startsWith("UPDATE public.tenants"),
+  )) {
     const index = calls.indexOf(tenantQuery);
-    const prior = calls.slice(0, index).filter(({ sql }) => sql.includes("set_config('app.tenant_id'"));
+    const prior = calls
+      .slice(0, index)
+      .filter(({ sql }) => sql.includes("set_config('app.tenant_id'"));
     assert.equal(prior.at(-1)?.values[0], tenantId);
   }
 });

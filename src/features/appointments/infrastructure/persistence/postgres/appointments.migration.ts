@@ -81,12 +81,18 @@ export async function ensureAppointmentsTables(pool: Pool, runtimeRole = "bdc"):
     `);
 
     if (schema.rows[0]?.legacy_shape) {
-      const archive = await client.query<{ exists: boolean }>("SELECT to_regclass('public.appointments_legacy') IS NOT NULL AS exists");
+      const archive = await client.query<{ exists: boolean }>(
+        "SELECT to_regclass('public.appointments_legacy') IS NOT NULL AS exists",
+      );
       if (archive.rows[0]?.exists) {
-        throw new Error("Legacy public.appointments detected, but public.appointments_legacy already exists; refusing to replace either table.");
+        throw new Error(
+          "Legacy public.appointments detected, but public.appointments_legacy already exists; refusing to replace either table.",
+        );
       }
       await client.query("ALTER TABLE public.appointments RENAME TO appointments_legacy");
-      console.info("[Appointments] preserved the incompatible legacy table as public.appointments_legacy");
+      console.info(
+        "[Appointments] preserved the incompatible legacy table as public.appointments_legacy",
+      );
     }
 
     await client.query(APPOINTMENTS_SQL);
@@ -98,9 +104,14 @@ export async function ensureAppointmentsTables(pool: Pool, runtimeRole = "bdc"):
         WITH CHECK (tenant_id=NULLIF(current_setting('app.tenant_id',true),'')::uuid);
       GRANT SELECT,INSERT,UPDATE ON public.appointment_evidence TO ${quotePostgresIdentifier(runtimeRole)};
       GRANT SELECT,UPDATE ON public.appointments TO ${quotePostgresIdentifier(runtimeRole)};`);
-    await client.query("CREATE INDEX IF NOT EXISTS appointments_reminder_due_idx ON public.appointments (reminder_at, tenant_id, starts_at) WHERE reminder_at IS NOT NULL AND reminder_minutes IS NOT NULL AND status IN ('scheduled','confirmed')");
+    await client.query(
+      "CREATE INDEX IF NOT EXISTS appointments_reminder_due_idx ON public.appointments (reminder_at, tenant_id, starts_at) WHERE reminder_at IS NOT NULL AND reminder_minutes IS NOT NULL AND status IN ('scheduled','confirmed')",
+    );
     await client.query(APPOINTMENT_REMINDER_TENANT_DISCOVERY_SQL);
-    await client.query("GRANT EXECUTE ON FUNCTION public.list_appointment_reminder_tenant_ids() TO " + quotePostgresIdentifier(runtimeRole));
+    await client.query(
+      "GRANT EXECUTE ON FUNCTION public.list_appointment_reminder_tenant_ids() TO " +
+        quotePostgresIdentifier(runtimeRole),
+    );
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK");
@@ -109,5 +120,3 @@ export async function ensureAppointmentsTables(pool: Pool, runtimeRole = "bdc"):
     client.release();
   }
 }
-
-

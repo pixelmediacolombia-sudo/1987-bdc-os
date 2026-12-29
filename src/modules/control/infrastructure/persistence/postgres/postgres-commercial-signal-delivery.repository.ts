@@ -1,11 +1,20 @@
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { withTenant } from "@/features/identity/infrastructure/persistence/postgres/tenant-transaction";
-import { buildCommercialLeadPayload, retryDelayMs, type MetaCapiPayload } from "@/modules/decisions/domain/meta-capi";
+import {
+  buildCommercialLeadPayload,
+  retryDelayMs,
+  type MetaCapiPayload,
+} from "@/modules/decisions/domain/meta-capi";
 
 export type CommercialDelivery = {
-  id: string; dealerId: string; claimToken: string; datasetId: string;
-  encryptedAccessToken: string; payload: MetaCapiPayload; testEventCode?: string;
+  id: string;
+  dealerId: string;
+  claimToken: string;
+  datasetId: string;
+  encryptedAccessToken: string;
+  payload: MetaCapiPayload;
+  testEventCode?: string;
 };
 
 export interface CommercialSignalDeliveryRepository {
@@ -16,9 +25,18 @@ export interface CommercialSignalDeliveryRepository {
 }
 
 type Candidate = {
-  id: string; contactId: string; eventTime: Date; phone: string | null; email: string | null;
-  ctwaClid: string; datasetId: string; encryptedAccessToken: string; testEventCode: string | null;
-  routeVersion: number; payloadSnapshot: MetaCapiPayload | null; datasetIdSnapshot: string | null;
+  id: string;
+  contactId: string;
+  eventTime: Date;
+  phone: string | null;
+  email: string | null;
+  ctwaClid: string;
+  datasetId: string;
+  encryptedAccessToken: string;
+  testEventCode: string | null;
+  routeVersion: number;
+  payloadSnapshot: MetaCapiPayload | null;
+  datasetIdSnapshot: string | null;
 };
 
 export class PostgresCommercialSignalDeliveryRepository implements CommercialSignalDeliveryRepository {
@@ -33,8 +51,9 @@ export class PostgresCommercialSignalDeliveryRepository implements CommercialSig
 
   async claimNext(dealerId: string): Promise<CommercialDelivery | undefined> {
     return withTenant(this.pool, dealerId, async (client) => {
-      const candidate = (await client.query<Candidate>(
-        `SELECT l.id::text, l.contact_id::text AS "contactId", q.updated_at AS "eventTime",
+      const candidate = (
+        await client.query<Candidate>(
+          `SELECT l.id::text, l.contact_id::text AS "contactId", q.updated_at AS "eventTime",
                 c.phone,c.email,tp.ctwa_clid AS "ctwaClid",t.meta_dataset_id AS "datasetId",
                 t.encrypted_meta_access_token AS "encryptedAccessToken",
                 t.meta_test_event_code AS "testEventCode",r.version AS "routeVersion",
@@ -66,14 +85,21 @@ export class PostgresCommercialSignalDeliveryRepository implements CommercialSig
                 AND old.event_name IN ('LeadSubmitted','QualifiedLead')
                 AND old.status IN ('pending','sent','failed','abandoned','needs_attribution_review'))
           ORDER BY l.created_at,l.id LIMIT 1 FOR UPDATE OF l SKIP LOCKED`,
-        [dealerId],
-      )).rows[0];
+          [dealerId],
+        )
+      ).rows[0];
       if (!candidate) return undefined;
-      const payload = candidate.payloadSnapshot ?? buildCommercialLeadPayload({
-        eventId: candidate.id, eventTime: candidate.eventTime, dealer: dealerId,
-        contactId: candidate.contactId, phone: candidate.phone ?? undefined,
-        email: candidate.email ?? undefined, ctwaClid: candidate.ctwaClid,
-      });
+      const payload =
+        candidate.payloadSnapshot ??
+        buildCommercialLeadPayload({
+          eventId: candidate.id,
+          eventTime: candidate.eventTime,
+          dealer: dealerId,
+          contactId: candidate.contactId,
+          phone: candidate.phone ?? undefined,
+          email: candidate.email ?? undefined,
+          ctwaClid: candidate.ctwaClid,
+        });
       const claimToken = randomUUID();
       const claimed = await client.query(
         `UPDATE public.commercial_signal_ledger SET
@@ -82,12 +108,25 @@ export class PostgresCommercialSignalDeliveryRepository implements CommercialSig
            dataset_id_snapshot=COALESCE(dataset_id_snapshot,$4),
            claim_token=$5,claimed_at=now(),delivery_attempts=delivery_attempts+1
          WHERE tenant_id=$1 AND id=$6 AND status='compared'`,
-        [dealerId, candidate.routeVersion, JSON.stringify(payload), candidate.datasetId, claimToken, candidate.id],
+        [
+          dealerId,
+          candidate.routeVersion,
+          JSON.stringify(payload),
+          candidate.datasetId,
+          claimToken,
+          candidate.id,
+        ],
       );
       if (claimed.rowCount !== 1) return undefined;
-      return { id: candidate.id, dealerId, claimToken, datasetId: candidate.datasetIdSnapshot ?? candidate.datasetId,
-        encryptedAccessToken: candidate.encryptedAccessToken, payload,
-        ...(candidate.testEventCode ? { testEventCode: candidate.testEventCode } : {}) };
+      return {
+        id: candidate.id,
+        dealerId,
+        claimToken,
+        datasetId: candidate.datasetIdSnapshot ?? candidate.datasetId,
+        encryptedAccessToken: candidate.encryptedAccessToken,
+        payload,
+        ...(candidate.testEventCode ? { testEventCode: candidate.testEventCode } : {}),
+      };
     });
   }
 
@@ -103,7 +142,11 @@ export class PostgresCommercialSignalDeliveryRepository implements CommercialSig
     });
   }
 
-  async markFailure(delivery: CommercialDelivery, error: string, retryable: boolean): Promise<boolean> {
+  async markFailure(
+    delivery: CommercialDelivery,
+    error: string,
+    retryable: boolean,
+  ): Promise<boolean> {
     return withTenant(this.pool, delivery.dealerId, async (client) => {
       const attempts = await client.query<{ delivery_attempts: number }>(
         `SELECT delivery_attempts FROM public.commercial_signal_ledger
@@ -118,8 +161,14 @@ export class PostgresCommercialSignalDeliveryRepository implements CommercialSig
            next_attempt_at=now()+($6::bigint*interval '1 millisecond'),
            claim_token=NULL,claimed_at=NULL
          WHERE tenant_id=$1 AND id=$2 AND claim_token=$3 AND status='compared'`,
-        [delivery.dealerId, delivery.id, delivery.claimToken, retry ? "compared" : "failed",
-          error.slice(0, 180), retry ? retryDelayMs(count) : 0],
+        [
+          delivery.dealerId,
+          delivery.id,
+          delivery.claimToken,
+          retry ? "compared" : "failed",
+          error.slice(0, 180),
+          retry ? retryDelayMs(count) : 0,
+        ],
       );
       return result.rowCount === 1;
     });

@@ -10,6 +10,13 @@ export function createOpportunitiesRouter(pool: Pool): express.Router {
   router.put("/opportunities/stages", controller.replaceOpportunitiesStages.bind(controller));
   router.get("/opportunities", controller.getOpportunities.bind(controller));
   router.post("/opportunities", controller.createOpportunities.bind(controller));
-  router.get("/opportunities/:opportunityId/activity", controller.getOpportunitiesByOpportunityIdActivity.bind(controller));  router.patch("/opportunities/:opportunityId", controller.updateOpportunitiesByOpportunityId.bind(controller));
+  router.get(
+    "/opportunities/:opportunityId/activity",
+    controller.getOpportunitiesByOpportunityIdActivity.bind(controller),
+  );
+  router.patch(
+    "/opportunities/:opportunityId",
+    controller.updateOpportunitiesByOpportunityId.bind(controller),
+  );
   return router;
 }

@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { RedisClientPort, RedisSetResult } from "@/modules/control/application/ports/redis-client.port";
+import type {
+  RedisClientPort,
+  RedisSetResult,
+} from "@/modules/control/application/ports/redis-client.port";
 import { RedisBurstFlushQueue } from "@/modules/control/infrastructure/redis/redis-burst-flush-queue";
 import { RedisWebhookQueue } from "@/modules/webhooks/infrastructure/redis/redis-webhook-queue";
 
@@ -8,14 +11,25 @@ class SortedSetRedis implements RedisClientPort {
   readonly values = new Map<string, string>();
   readonly sets = new Map<string, Map<string, number>>();
 
-  async set(key: string, value: string, _mode: "NX", _ttlMode: "EX" | "PX", _ttl: number): Promise<RedisSetResult> {
+  async set(
+    key: string,
+    value: string,
+    _mode: "NX",
+    _ttlMode: "EX" | "PX",
+    _ttl: number,
+  ): Promise<RedisSetResult> {
     if (this.values.has(key)) return null;
     this.values.set(key, value);
     return "OK";
   }
 
-  async get(key: string): Promise<string | null> { return this.values.get(key) ?? null; }
-  async ttl(key: string): Promise<number> { return this.values.has(key) ? 60 : -2; }
+  async get(key: string): Promise<string | null> {
+    return this.values.get(key) ?? null;
+  }
+
+  async ttl(key: string): Promise<number> {
+    return this.values.has(key) ? 60 : -2;
+  }
 
   async scan(match: string): Promise<string[]> {
     const prefix = match.split("*")[0] ?? match;
@@ -43,13 +57,24 @@ class SortedSetRedis implements RedisClientPort {
     return 1;
   }
 
-  async replaceSortedSetMember(key: string, member: string, score: number, replacement: string): Promise<boolean> {
+  async replaceSortedSetMember(
+    key: string,
+    member: string,
+    score: number,
+    replacement: string,
+  ): Promise<boolean> {
     if ((this.sets.get(key)?.delete(member) ?? false) === false) return false;
     await this.zadd(key, score, replacement);
     return true;
   }
 
-  async moveSortedSetMember(sourceKey: string, destinationKey: string, member: string, score: number, replacement: string): Promise<boolean> {
+  async moveSortedSetMember(
+    sourceKey: string,
+    destinationKey: string,
+    member: string,
+    score: number,
+    replacement: string,
+  ): Promise<boolean> {
     if ((this.sets.get(sourceKey)?.delete(member) ?? false) === false) return false;
     await this.zadd(destinationKey, score, replacement);
     return true;
@@ -64,10 +89,21 @@ class SortedSetRedis implements RedisClientPort {
     return deleted;
   }
 
-  async rpush(): Promise<number> { return 0; }
-  async lpush(): Promise<number> { return 0; }
-  async lrange(): Promise<string[]> { return []; }
-  async drainList(): Promise<string[]> { return []; }
+  async rpush(): Promise<number> {
+    return 0;
+  }
+
+  async lpush(): Promise<number> {
+    return 0;
+  }
+
+  async lrange(): Promise<string[]> {
+    return [];
+  }
+
+  async drainList(): Promise<string[]> {
+    return [];
+  }
 
   async deleteIfValue(key: string, expectedValue: string): Promise<boolean> {
     if (this.values.get(key) !== expectedValue) return false;
@@ -88,7 +124,12 @@ test("burst queue claims first, ACKs after success, and reprograms a failure", a
   let memberPresentDuringHandler = false;
   let shouldFail = true;
   const queue = new RedisBurstFlushQueue(redis, { clock: () => now });
-  await queue.schedule({ tenantId: "tenant-a", contactId: "contact-a", timerToken: "token-a", runAt: 0 });
+  await queue.schedule({
+    tenantId: "tenant-a",
+    contactId: "contact-a",
+    timerToken: "token-a",
+    runAt: 0,
+  });
   await queue.start(async () => {
     memberPresentDuringHandler = [...redis.sets.values()].some((set) => set.size === 1);
     if (shouldFail) {
@@ -97,11 +138,19 @@ test("burst queue claims first, ACKs after success, and reprograms a failure", a
     }
   });
   assert.equal(memberPresentDuringHandler, true, "burst member must remain until handler success");
-  assert.equal([...redis.sets.values()].some((set) => set.size === 1), true, "failed burst must remain durable");
+  assert.equal(
+    [...redis.sets.values()].some((set) => set.size === 1),
+    true,
+    "failed burst must remain durable",
+  );
 
   now = 500;
   await poll(queue);
-  assert.equal([...redis.sets.values()].some((set) => set.size === 1), false, "successful burst must be ACKed");
+  assert.equal(
+    [...redis.sets.values()].some((set) => set.size === 1),
+    false,
+    "successful burst must be ACKed",
+  );
   await queue.stop();
 });
 
@@ -109,7 +158,12 @@ test("webhook queue applies exponential backoff and moves terminal failures to D
   const redis = new SortedSetRedis();
   let now = 0;
   let calls = 0;
-  const queue = new RedisWebhookQueue(redis, { maxAttempts: 2, backoffMs: 100, maxBackoffMs: 500, clock: () => now });
+  const queue = new RedisWebhookQueue(redis, {
+    maxAttempts: 2,
+    backoffMs: 100,
+    maxBackoffMs: 500,
+    clock: () => now,
+  });
   await queue.enqueue(Buffer.from("signed-payload"), "signature");
   await queue.start(async () => {
     calls += 1;

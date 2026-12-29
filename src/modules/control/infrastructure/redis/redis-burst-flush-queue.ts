@@ -27,7 +27,10 @@ export class RedisBurstFlushQueue implements BurstFlushQueuePort {
   private readonly retryDelayMs: number;
   private readonly clock: () => number;
 
-  constructor(private readonly redis: RedisClientPort, options: RedisBurstFlushQueueOptions = {}) {
+  constructor(
+    private readonly redis: RedisClientPort,
+    options: RedisBurstFlushQueueOptions = {},
+  ) {
     this.claimTtlMs = options.claimTtlMs ?? CLAIM_TTL_MS;
     this.retryDelayMs = options.retryDelayMs ?? RETRY_DELAY_MS;
     this.clock = options.clock ?? (() => Date.now());
@@ -65,7 +68,8 @@ export class RedisBurstFlushQueue implements BurstFlushQueuePort {
         for (const member of members) {
           const claimToken = randomUUID();
           const claimKey = claimKeyFor(key, member);
-          if (await this.redis.set(claimKey, claimToken, "NX", "PX", this.claimTtlMs) !== "OK") continue;
+          if ((await this.redis.set(claimKey, claimToken, "NX", "PX", this.claimTtlMs)) !== "OK")
+            continue;
           const job = decodeJob(member);
           try {
             await this.handler(job);
@@ -78,7 +82,12 @@ export class RedisBurstFlushQueue implements BurstFlushQueuePort {
             console.error(
               `Burst flush job failed for tenant ${job.tenantId}, correlation=${safeCorrelationId(job.tenantId + ":" + job.contactId)} code=${safeErrorLabel(error)}`,
             );
-            await this.redis.replaceSortedSetMember(key, member, this.clock() + this.retryDelayMs, member);
+            await this.redis.replaceSortedSetMember(
+              key,
+              member,
+              this.clock() + this.retryDelayMs,
+              member,
+            );
           } finally {
             await this.redis.deleteIfValue(claimKey, claimToken);
           }
@@ -91,7 +100,9 @@ export class RedisBurstFlushQueue implements BurstFlushQueuePort {
 }
 
 function encodeJob(job: BurstFlushJob): string {
-  return [job.tenantId, job.contactId, job.timerToken, String(job.runAt)].map(encodeURIComponent).join("|");
+  return [job.tenantId, job.contactId, job.timerToken, String(job.runAt)]
+    .map(encodeURIComponent)
+    .join("|");
 }
 
 function queueKey(tenantId: string, contactId: string): string {

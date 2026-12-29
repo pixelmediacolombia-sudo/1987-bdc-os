@@ -17,11 +17,13 @@ function requestWithToken(token?: string): Request {
 function responseCapture(): { response: Response; capture: ResponseCapture } {
   const capture: ResponseCapture = { statusCode: 200 };
   const response = {
-    locals: { internalDiagnosticIdentity: {
-      tenantId: "00000000-0000-4000-8000-000000000001",
-      actor: "ops",
-      requestId: "00000000-0000-4000-8000-000000000002",
-    } },
+    locals: {
+      internalDiagnosticIdentity: {
+        tenantId: "00000000-0000-4000-8000-000000000001",
+        actor: "ops",
+        requestId: "00000000-0000-4000-8000-000000000002",
+      },
+    },
     status(code: number) {
       capture.statusCode = code;
       return response;
@@ -51,7 +53,7 @@ test("rejects Redis diagnostics when no authenticated admin identity is attached
 test("returns sanitized Redis reachability and queue counts", async () => {
   const controller = new RedisDiagnosticController({
     ping: async () => "PONG",
-    zcard: async (key) => key.endsWith("pending") ? 2 : 0,
+    zcard: async (key) => (key.endsWith("pending") ? 2 : 0),
   });
   const { response, capture } = responseCapture();
 
@@ -70,7 +72,9 @@ test("returns sanitized Redis reachability and queue counts", async () => {
 
 test("does not expose Redis connection errors", async () => {
   const controller = new RedisDiagnosticController({
-    ping: async () => { throw new Error("redis://user:password@private-host"); },
+    ping: async () => {
+      throw new Error("redis://user:password@private-host");
+    },
     zcard: async () => 0,
   });
   const { response, capture } = responseCapture();

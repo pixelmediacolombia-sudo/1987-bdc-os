@@ -10,16 +10,18 @@ test("an environment credential cannot bypass a disabled tenant CAPI flag", asyn
       statements.push(sql);
       if (sql.includes("FROM public.capi_events AS e")) {
         return {
-          rows: [{
-            id: "event-id",
-            event_id: "event-1",
-            event_name: "LeadSubmitted",
-            payload_sent: { data: [] },
-            meta_dataset_id: null,
-            encrypted_meta_access_token: null,
-            meta_test_event_code: null,
-            meta_capi_enabled: false,
-          }],
+          rows: [
+            {
+              id: "event-id",
+              event_id: "event-1",
+              event_name: "LeadSubmitted",
+              payload_sent: { data: [] },
+              meta_dataset_id: null,
+              encrypted_meta_access_token: null,
+              meta_test_event_code: null,
+              meta_capi_enabled: false,
+            },
+          ],
           rowCount: 1,
         };
       }
@@ -36,5 +38,8 @@ test("an environment credential cannot bypass a disabled tenant CAPI flag", asyn
 
   assert.equal(event, undefined);
   assert.ok(statements.includes("COMMIT"));
-  assert.equal(statements.some((sql) => sql.includes("SET claim_token")), false);
+  assert.equal(
+    statements.some((sql) => sql.includes("SET claim_token")),
+    false,
+  );
 });

@@ -1,4 +1,4 @@
-import { ensureGhlBackupTables } from '@/features/ghl-backups/backup.migration';
+import { ensureGhlBackupTables } from "@/features/ghl-backups/backup.migration";
 import type { Pool } from "pg";
 import { ensureWebhookTables } from "@/modules/webhooks/infrastructure/persistence/postgres/webhooks.migration";
 import { ensureMemoryTables } from "@/modules/memory/infrastructure/persistence/postgres/memory.migration";
@@ -27,7 +27,7 @@ import { ensureAutomationWorkflows } from "@/modules/automations/infrastructure/
 import { ensureAutomationEngine } from "@/modules/automations/infrastructure/persistence/postgres/automation-engine.migration";
 import { ensureAutomationWebhookDeliveries } from "@/modules/automations/infrastructure/persistence/postgres/automation-webhook-deliveries.migration";
 import { ensureCrmInboundWebhookTables } from "@/modules/webhooks/infrastructure/persistence/postgres/crm-inbound-webhooks.migration";
-import { ensureSofiaAssistance } from '@/modules/conversation-agents/infrastructure/persistence/postgres/sofia-assistance.migration';
+import { ensureSofiaAssistance } from "@/modules/conversation-agents/infrastructure/persistence/postgres/sofia-assistance.migration";
 import { ensureConversationAgents } from "@/modules/conversation-agents/infrastructure/persistence/postgres/conversation-agents.migration";
 import { ensureDealerPolicyOverrides } from "@/modules/control/infrastructure/persistence/postgres/dealer-policy-overrides.migration";
 import { ensureMarketingAttribution } from "@/modules/webhooks/infrastructure/persistence/postgres/marketing-attribution.migration";
@@ -61,7 +61,9 @@ export async function initializeDatabase(pool: Pool, runtimeRole = "bdc"): Promi
   await ensureTenantFeatureFlags(pool);
   await ensureMemoryTables(pool);
   const sharedDealerActivated = await ensureSharedDealerPolicy(pool);
-  console.info(`[SharedDealerPolicy] baseline=shared_dealer_v1 dealer_overrides=versioned migrated=${sharedDealerActivated}`);
+  console.info(
+    `[SharedDealerPolicy] baseline=shared_dealer_v1 dealer_overrides=versioned migrated=${sharedDealerActivated}`,
+  );
   await ensureDecisionLogsTable(pool);
   await ensureQualificationSignalTables(pool, runtimeRole);
   await ensureMarketingAttribution(pool, runtimeRole);
@@ -70,7 +72,7 @@ export async function initializeDatabase(pool: Pool, runtimeRole = "bdc"): Promi
   await ensureCommercialSignalRoutes(pool, runtimeRole);
   await ensureInventoryTables(pool, runtimeRole);
   await ensureInventoryDemandTables(pool, runtimeRole);
-    await ensureGhlBackupTables(pool);
+  await ensureGhlBackupTables(pool);
   await ensureMetaMessagingTables(pool, runtimeRole);
   await ensureConversationAiShadowTables(pool);
   await ensureInternalDiagnosticAuditTable(pool);
@@ -78,5 +80,3 @@ export async function initializeDatabase(pool: Pool, runtimeRole = "bdc"): Promi
   await ensureDealerPolicyOverrides(pool, runtimeRole);
   await ensureRuntimeRolePrivileges(pool, runtimeRole);
 }
-
-

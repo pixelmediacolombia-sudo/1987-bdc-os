@@ -22,7 +22,7 @@ type Capture = {
 function request(tenantId: string, token: string, ip = "10.1.2.3"): Request {
   return {
     query: { tenant_id: tenantId },
-    get: (name: string) => name.toLowerCase() === "authorization" ? `Bearer ${token}` : undefined,
+    get: (name: string) => (name.toLowerCase() === "authorization" ? `Bearer ${token}` : undefined),
     socket: { remoteAddress: ip },
     method: "GET",
     path: "/outbound-deliveries/uncertain",
@@ -34,16 +34,32 @@ function response(): { value: Response; capture: Capture } {
   const capture: Capture = { statusCode: 200, headers: {} };
   const value = {
     locals: {} as Record<string, unknown>,
-    status(code: number) { capture.statusCode = code; return value; },
-    json(body: unknown) { capture.body = body; return value; },
-    setHeader(name: string, headerValue: string) { capture.headers[name.toLowerCase()] = headerValue; return value; },
-    once(event: string, listener: () => void) { if (event === "finish") capture.finish = listener; return value; },
-    get statusCode() { return capture.statusCode; },
+    status(code: number) {
+      capture.statusCode = code;
+      return value;
+    },
+    json(body: unknown) {
+      capture.body = body;
+      return value;
+    },
+    setHeader(name: string, headerValue: string) {
+      capture.headers[name.toLowerCase()] = headerValue;
+      return value;
+    },
+    once(event: string, listener: () => void) {
+      if (event === "finish") capture.finish = listener;
+      return value;
+    },
+    get statusCode() {
+      return capture.statusCode;
+    },
   } as unknown as Response;
   return { value, capture };
 }
 
-function auditPort(overrides: Partial<InternalDiagnosticAuditPort> = {}): InternalDiagnosticAuditPort {
+function auditPort(
+  overrides: Partial<InternalDiagnosticAuditPort> = {},
+): InternalDiagnosticAuditPort {
   return {
     start: async () => "audit-id",
     finish: async () => undefined,
@@ -53,7 +69,12 @@ function auditPort(overrides: Partial<InternalDiagnosticAuditPort> = {}): Intern
 
 function nextSpy(): { next: () => void; count: () => number } {
   let calls = 0;
-  return { next: () => { calls += 1; }, count: () => calls };
+  return {
+    next: () => {
+      calls += 1;
+    },
+    count: () => calls,
+  };
 }
 
 test("a tenant credential cannot authorize another tenant", async () => {
@@ -80,8 +101,13 @@ test("authenticated access is tenant-scoped, audited, and binds the configured a
   const app = createInternalDiagnosticGuard({
     credentials: { [TENANT_A]: { token: TOKEN_A, actor: "Juan Operaciones" } },
     audit: auditPort({
-      start: async (input) => { started.push(input); return "audit-row-1"; },
-      finish: async (input) => { finished.push(input); },
+      start: async (input) => {
+        started.push(input);
+        return "audit-row-1";
+      },
+      finish: async (input) => {
+        finished.push(input);
+      },
     }),
   });
   const { value, capture } = response();
@@ -106,7 +132,11 @@ test("authenticated access is tenant-scoped, audited, and binds the configured a
 test("diagnostic audit failure fails closed before the handler runs", async () => {
   const app = createInternalDiagnosticGuard({
     credentials: { [TENANT_A]: { token: TOKEN_A, actor: "ops-a" } },
-    audit: auditPort({ start: async () => { throw new Error("database unavailable"); } }),
+    audit: auditPort({
+      start: async () => {
+        throw new Error("database unavailable");
+      },
+    }),
   });
   const { value, capture } = response();
   const next = nextSpy();

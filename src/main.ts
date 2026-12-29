@@ -25,7 +25,9 @@ async function start(): Promise<void> {
     const runtimeRole = runtimeRoleResult.rows[0]?.role;
     if (!runtimeRole) throw new Error("DATABASE_URL did not resolve to a PostgreSQL runtime role");
     if (config.nodeEnv === "production") {
-      const migrationRoleResult = await migrationPool.query<{ role: string }>("SELECT current_user AS role");
+      const migrationRoleResult = await migrationPool.query<{ role: string }>(
+        "SELECT current_user AS role",
+      );
       const migrationRole = migrationRoleResult.rows[0]?.role;
       if (!migrationRole || migrationRole === runtimeRole) {
         throw new Error(
@@ -38,7 +40,9 @@ async function start(): Promise<void> {
     if (migrationPool !== pool) await migrationPool.end();
   }
   const runtime = await createBackendRuntime(config, pool, redis);
-  const server = runtime.app.listen(config.port, () => console.log(`1987 HGS CRM backend listening on port ${config.port}`));
+  const server = runtime.app.listen(config.port, () =>
+    console.log(`1987 HGS CRM backend listening on port ${config.port}`),
+  );
 
   const shutdown = (signal: string) => {
     console.log(`Received ${signal}; shutting down`);

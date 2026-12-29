@@ -6,7 +6,11 @@ import type { RedisDiagnosticController } from "@/presentation/http/redis-diagno
 import { createRedisDiagnosticRouter } from "@/presentation/http/redis-diagnostic.routes";
 import type { OutboundDeliveryReconciliationController } from "@/presentation/http/outbound-delivery-reconciliation.controller";
 import { createOutboundDeliveryReconciliationRouter } from "@/presentation/http/outbound-delivery-reconciliation.routes";
-import { createInternalDiagnosticGuard, type InternalDiagnosticAuditPort, type InternalDiagnosticCredential } from "@/presentation/http/internal-diagnostic-guard";
+import {
+  createInternalDiagnosticGuard,
+  type InternalDiagnosticAuditPort,
+  type InternalDiagnosticCredential,
+} from "@/presentation/http/internal-diagnostic-guard";
 import type { MetaWebhookController } from "@/features/meta/presentation/http/meta-webhook.controller";
 import { createMetaWebhookRouter } from "@/features/meta/presentation/http/meta-webhook.routes";
 import type { MetaOAuthController } from "@/features/meta/presentation/http/meta-oauth.controller";
@@ -44,15 +48,29 @@ export function createHttpApp(options: HttpAppOptions = {}): Express {
   }
   if (options.apiRouter) app.use("/api/v1", express.json({ limit: "16kb" }), options.apiRouter);
   if (options.metaOAuth) app.get("/oauth/meta/callback", options.metaOAuth.callback);
-  if (options.metaWebhook) app.use("/webhooks/meta", createMetaWebhookRouter(options.metaWebhook.controller, options.metaWebhook.appSecret));
-  if (options.crmInboundWebhook?.enabled) app.use("/webhooks/inbound", createCrmInboundWebhookRouter(options.crmInboundWebhook.pool, true));
+  if (options.metaWebhook)
+    app.use(
+      "/webhooks/meta",
+      createMetaWebhookRouter(options.metaWebhook.controller, options.metaWebhook.appSecret),
+    );
+  if (options.crmInboundWebhook?.enabled)
+    app.use(
+      "/webhooks/inbound",
+      createCrmInboundWebhookRouter(options.crmInboundWebhook.pool, true),
+    );
   if (options.internalDiagnostics) {
     const diagnosticsRouter = express.Router();
     diagnosticsRouter.use(createInternalDiagnosticGuard(options.internalDiagnostics));
-    if (options.policyDiagnosticController) diagnosticsRouter.use(createPolicyDiagnosticRouter(options.policyDiagnosticController));
-    if (options.redisDiagnosticController) diagnosticsRouter.use(createRedisDiagnosticRouter(options.redisDiagnosticController));
+    if (options.policyDiagnosticController)
+      diagnosticsRouter.use(createPolicyDiagnosticRouter(options.policyDiagnosticController));
+    if (options.redisDiagnosticController)
+      diagnosticsRouter.use(createRedisDiagnosticRouter(options.redisDiagnosticController));
     if (options.outboundDeliveryReconciliationController) {
-      diagnosticsRouter.use(createOutboundDeliveryReconciliationRouter(options.outboundDeliveryReconciliationController));
+      diagnosticsRouter.use(
+        createOutboundDeliveryReconciliationRouter(
+          options.outboundDeliveryReconciliationController,
+        ),
+      );
     }
     app.use("/internal/admin/diagnostics", diagnosticsRouter);
   }

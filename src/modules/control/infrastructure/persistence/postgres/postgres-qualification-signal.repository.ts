@@ -7,14 +7,22 @@ import type {
   QualificationSignalRepository,
 } from "@/modules/control/application/ports/qualification-signal.port";
 import { buildMetaCapiPayload, hasMetaCapiAttribution } from "@/modules/decisions/domain/meta-capi";
-import { findMetaCapiEnvConfig, type MetaCapiTenantConfig } from "@/modules/control/infrastructure/meta-capi.config";
+import {
+  findMetaCapiEnvConfig,
+  type MetaCapiTenantConfig,
+} from "@/modules/control/infrastructure/meta-capi.config";
 
 type ContactSignalRow = {
   id: string;
   phone: string | null;
   email: string | null;
 };
-type SourceMessageRow = { message_id: string; touchpoint_id: string | null; ctwa_clid: string | null; channel: string };
+type SourceMessageRow = {
+  message_id: string;
+  touchpoint_id: string | null;
+  ctwa_clid: string | null;
+  channel: string;
+};
 
 type DealerMetaRow = {
   dealer_document: string;
@@ -26,14 +34,19 @@ type DealerMetaRow = {
   meta_test_event_code: string | null;
 };
 
-export class PostgresQualificationSignalRepository implements QualificationCompletionPort, QualificationSignalRepository {
+export class PostgresQualificationSignalRepository
+  implements QualificationCompletionPort, QualificationSignalRepository
+{
   constructor(
     private readonly pool: Pool,
     private readonly metaCapiDealers: MetaCapiTenantConfig[] = [],
     private readonly metaCapiEventName = "LeadSubmitted",
   ) {}
 
-  async enqueueWithinTransaction(client: PoolClient, input: QualificationCompletion): Promise<void> {
+  async enqueueWithinTransaction(
+    client: PoolClient,
+    input: QualificationCompletion,
+  ): Promise<void> {
     const contact = await client.query<ContactSignalRow>(
       `SELECT id::text AS id, phone, email
          FROM public.contacts
@@ -69,9 +82,12 @@ export class PostgresQualificationSignalRepository implements QualificationCompl
       [input.ledgerEntryId, input.tenantId],
     );
     const eventTime = completion.rows[0]?.qualification_completed_at ?? new Date();
-    const eventName = this.metaCapiEventName || dealerRow.meta_event_name?.trim() || "LeadSubmitted";
-    const sourceRows = input.sourceExternalId ? (await client.query<SourceMessageRow>(
-      `SELECT m.id::text AS message_id, touchpoint.id::text AS touchpoint_id, touchpoint.ctwa_clid,
+    const eventName =
+      this.metaCapiEventName || dealerRow.meta_event_name?.trim() || "LeadSubmitted";
+    const sourceRows = input.sourceExternalId
+      ? (
+          await client.query<SourceMessageRow>(
+            `SELECT m.id::text AS message_id, touchpoint.id::text AS touchpoint_id, touchpoint.ctwa_clid,
               CASE WHEN lower(cv.channel) IN ('facebook','fb','messenger') THEN 'messenger'
                 WHEN lower(cv.channel) IN ('instagram','ig') THEN 'instagram' ELSE lower(cv.channel) END AS channel
          FROM public.messages m
@@ -80,8 +96,10 @@ export class PostgresQualificationSignalRepository implements QualificationCompl
            ON touchpoint.tenant_id=m.tenant_id AND touchpoint.message_id=m.id
         WHERE m.tenant_id=$1 AND cv.contact_id=$2 AND m.external_id=$3 AND m.direction='inbound'
         ORDER BY m.created_at,m.id LIMIT 2`,
-      [input.tenantId, contactRow.id, input.sourceExternalId],
-    )).rows : [];
+            [input.tenantId, contactRow.id, input.sourceExternalId],
+          )
+        ).rows
+      : [];
     const source = sourceRows.length === 1 ? sourceRows[0] : undefined;
     if (source && ["LeadSubmitted", "QualifiedLead"].includes(eventName)) {
       const routed = await client.query(
@@ -91,14 +109,23 @@ export class PostgresQualificationSignalRepository implements QualificationCompl
       );
       if (routed.rowCount) return;
     }
-    const attributionStatus = !input.sourceExternalId ? "source_missing"
-      : sourceRows.length > 1 ? "source_ambiguous"
-      : !source ? "source_message_missing"
-      : !source.touchpoint_id ? "organic"
-      : hasMetaCapiAttribution(source.ctwa_clid) ? "verified_click" : "referral_without_click";
-    const eventStatus = attributionStatus === "verified_click" ? "pending"
-      : attributionStatus === "organic" || attributionStatus === "referral_without_click"
-        ? "skipped_no_attribution" : "needs_attribution_review";
+    const attributionStatus = !input.sourceExternalId
+      ? "source_missing"
+      : sourceRows.length > 1
+        ? "source_ambiguous"
+        : !source
+          ? "source_message_missing"
+          : !source.touchpoint_id
+            ? "organic"
+            : hasMetaCapiAttribution(source.ctwa_clid)
+              ? "verified_click"
+              : "referral_without_click";
+    const eventStatus =
+      attributionStatus === "verified_click"
+        ? "pending"
+        : attributionStatus === "organic" || attributionStatus === "referral_without_click"
+          ? "skipped_no_attribution"
+          : "needs_attribution_review";
     const reviewReason = eventStatus === "needs_attribution_review" ? attributionStatus : null;
     const payload = buildMetaCapiPayload({
       eventName,
@@ -108,7 +135,8 @@ export class PostgresQualificationSignalRepository implements QualificationCompl
       contactId: contactRow.id,
       phone: contactRow.phone ?? undefined,
       email: contactRow.email ?? undefined,
-      ctwaClid: attributionStatus === "verified_click" ? source?.ctwa_clid ?? undefined : undefined,
+      ctwaClid:
+        attributionStatus === "verified_click" ? (source?.ctwa_clid ?? undefined) : undefined,
       objectivesAnswered: Number.parseInt(answered.rows[0]?.count ?? "0", 10),
     });
 
@@ -118,9 +146,20 @@ export class PostgresQualificationSignalRepository implements QualificationCompl
           status, source_message_id, touchpoint_id, attribution_status, attribution_review_reason)
        VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9::uuid, $10::uuid, $11, $12)
        ON CONFLICT (dealer_id, event_id) DO NOTHING`,
-      [input.tenantId, contactRow.id, input.ledgerEntryId, eventName, input.ledgerEntryId, eventTime,
-        JSON.stringify(payload), eventStatus, source?.message_id ?? null, source?.touchpoint_id ?? null,
-        attributionStatus, reviewReason],
+      [
+        input.tenantId,
+        contactRow.id,
+        input.ledgerEntryId,
+        eventName,
+        input.ledgerEntryId,
+        eventTime,
+        JSON.stringify(payload),
+        eventStatus,
+        source?.message_id ?? null,
+        source?.touchpoint_id ?? null,
+        attributionStatus,
+        reviewReason,
+      ],
     );
   }
 
@@ -185,10 +224,12 @@ export class PostgresQualificationSignalRepository implements QualificationCompl
             FOR UPDATE OF e SKIP LOCKED`,
         [dealerId],
       );
-      const selected = candidates.rows.find((candidate) => Boolean(
-        candidate.meta_capi_enabled &&
-        (envConfig || (candidate.meta_dataset_id && candidate.encrypted_meta_access_token)),
-      ));
+      const selected = candidates.rows.find((candidate) =>
+        Boolean(
+          candidate.meta_capi_enabled &&
+          (envConfig || (candidate.meta_dataset_id && candidate.encrypted_meta_access_token)),
+        ),
+      );
       if (!selected) {
         await client.query("COMMIT");
         return undefined;
@@ -223,9 +264,13 @@ export class PostgresQualificationSignalRepository implements QualificationCompl
         eventId: row.event_id,
         eventName: row.event_name,
         payloadSent: row.payload_sent,
-        ...(envConfig?.datasetId || row.meta_dataset_id ? { datasetId: envConfig?.datasetId ?? row.meta_dataset_id! } : {}),
+        ...(envConfig?.datasetId || row.meta_dataset_id
+          ? { datasetId: envConfig?.datasetId ?? row.meta_dataset_id! }
+          : {}),
         ...(envConfig?.accessToken ? { accessToken: envConfig.accessToken } : {}),
-        ...(!envConfig && row.encrypted_meta_access_token ? { encryptedAccessToken: row.encrypted_meta_access_token } : {}),
+        ...(!envConfig && row.encrypted_meta_access_token
+          ? { encryptedAccessToken: row.encrypted_meta_access_token }
+          : {}),
         ...(row.meta_test_event_code ? { testEventCode: row.meta_test_event_code } : {}),
       };
     } catch (error) {
@@ -289,7 +334,14 @@ export class PostgresQualificationSignalRepository implements QualificationCompl
                   END,
                   claim_token = NULL, claimed_at = NULL, updated_at = now()
             WHERE dealer_id = $1 AND event_id = $2`,
-          [dealerId, eventId, increment, failure.retryable, failure.error.slice(0, 1000), failure.rateLimited ?? false],
+          [
+            dealerId,
+            eventId,
+            increment,
+            failure.retryable,
+            failure.error.slice(0, 1000),
+            failure.rateLimited ?? false,
+          ],
         );
       }
       await client.query("COMMIT");

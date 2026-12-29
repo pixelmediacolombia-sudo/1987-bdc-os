@@ -1,5 +1,8 @@
 import type { Pool } from "pg";
-import type { ConversationAiShadowRecord, ConversationAiShadowRepositoryPort } from "@/modules/control/application/conversation-ai-model-contract";
+import type {
+  ConversationAiShadowRecord,
+  ConversationAiShadowRepositoryPort,
+} from "@/modules/control/application/conversation-ai-model-contract";
 
 export class PostgresConversationAiShadowRepository implements ConversationAiShadowRepositoryPort {
   constructor(private readonly pool: Pool) {}

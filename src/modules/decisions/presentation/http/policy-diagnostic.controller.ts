@@ -10,9 +10,7 @@ type DiagnosticPayload = {
 };
 
 export class PolicyDiagnosticController {
-  constructor(
-    private readonly evaluator: PolicyEvaluatorPort,
-  ) {}
+  constructor(private readonly evaluator: PolicyEvaluatorPort) {}
 
   evaluate = async (req: Request, res: Response): Promise<void> => {
     const identity = internalDiagnosticIdentity(res);
@@ -34,11 +32,12 @@ export class PolicyDiagnosticController {
         res.status(400).json({ error: "payload.at must be a valid ISO timestamp" });
         return;
       }
-      const downPayment = payload.down_payment === undefined
-        ? undefined
-        : typeof payload.down_payment === "number"
-          ? payload.down_payment
-          : Number(payload.down_payment.replace(/[$,\s]/g, ""));
+      const downPayment =
+        payload.down_payment === undefined
+          ? undefined
+          : typeof payload.down_payment === "number"
+            ? payload.down_payment
+            : Number(payload.down_payment.replace(/[$,\s]/g, ""));
       if (downPayment !== undefined && !Number.isFinite(downPayment)) {
         res.status(400).json({ error: "payload.down_payment must be numeric" });
         return;
@@ -55,9 +54,8 @@ export class PolicyDiagnosticController {
       });
 
       res.status(200).json({
-        test: decision.gate === "QUIET_HOURS"
-          ? "Quiet Hours Enforcement"
-          : "Policy Gate Evaluation",
+        test:
+          decision.gate === "QUIET_HOURS" ? "Quiet Hours Enforcement" : "Policy Gate Evaluation",
         timestamp_concesionario: decision.localTimestamp,
         allowed_actions_returned: decision.allowedActions,
         reply_blocked: decision.replyBlocked,
@@ -67,7 +65,9 @@ export class PolicyDiagnosticController {
         rls_enforced: decision.rlsEnforced,
       });
     } catch (error) {
-      res.status(422).json({ error: error instanceof Error ? error.message : "Policy evaluation failed" });
+      res
+        .status(422)
+        .json({ error: error instanceof Error ? error.message : "Policy evaluation failed" });
     }
   };
 }

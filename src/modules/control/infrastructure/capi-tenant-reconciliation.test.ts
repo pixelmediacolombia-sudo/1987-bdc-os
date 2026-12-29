@@ -10,21 +10,43 @@ import { Aes256GcmTokenCryptor } from "@/modules/security/infrastructure/aes256-
 test("synthetic tenant reconciliation flags shared credentials without returning secret values", () => {
   const config = loadMetaCapiEnvConfig({
     META_CAPI_DEALERS_JSON: JSON.stringify({
-      "00000000-0000-4000-8000-00000000000a": { datasetId: "dataset-a", accessToken: "synthetic-shared-token" },
-      "00000000-0000-4000-8000-00000000000b": { datasetId: "dataset-b", accessToken: "synthetic-shared-token" },
+      "00000000-0000-4000-8000-00000000000a": {
+        datasetId: "dataset-a",
+        accessToken: "synthetic-shared-token",
+      },
+      "00000000-0000-4000-8000-00000000000b": {
+        datasetId: "dataset-b",
+        accessToken: "synthetic-shared-token",
+      },
     }),
   });
   const audit = config.dealers.map((dealer) => ({
     tenantId: dealer.tenantId,
     datasetConfigured: Boolean(dealer.datasetId),
     credentialConfigured: Boolean(dealer.accessToken),
-    sharedCredential: config.dealers.some((other) => other.tenantId !== dealer.tenantId && other.accessToken === dealer.accessToken),
-    sharedDataset: config.dealers.some((other) => other.tenantId !== dealer.tenantId && other.datasetId === dealer.datasetId),
+    sharedCredential: config.dealers.some(
+      (other) => other.tenantId !== dealer.tenantId && other.accessToken === dealer.accessToken,
+    ),
+    sharedDataset: config.dealers.some(
+      (other) => other.tenantId !== dealer.tenantId && other.datasetId === dealer.datasetId,
+    ),
   }));
 
   assert.deepEqual(audit, [
-    { tenantId: "00000000-0000-4000-8000-00000000000a", datasetConfigured: true, credentialConfigured: true, sharedCredential: true, sharedDataset: false },
-    { tenantId: "00000000-0000-4000-8000-00000000000b", datasetConfigured: true, credentialConfigured: true, sharedCredential: true, sharedDataset: false },
+    {
+      tenantId: "00000000-0000-4000-8000-00000000000a",
+      datasetConfigured: true,
+      credentialConfigured: true,
+      sharedCredential: true,
+      sharedDataset: false,
+    },
+    {
+      tenantId: "00000000-0000-4000-8000-00000000000b",
+      datasetConfigured: true,
+      credentialConfigured: true,
+      sharedCredential: true,
+      sharedDataset: false,
+    },
   ]);
   assert.equal(JSON.stringify(audit).includes("synthetic-shared-token"), false);
 });
@@ -36,7 +58,9 @@ test("synthetic CAPI run keeps tenant datasets and encrypted credentials isolate
   const tokenB = "synthetic-encrypted-token-b";
   const datasetA = "synthetic-dataset-a";
   const datasetB = "synthetic-dataset-b";
-  const cryptor = new Aes256GcmTokenCryptor("synthetic CAPI encryption key with at least thirty two bytes");
+  const cryptor = new Aes256GcmTokenCryptor(
+    "synthetic CAPI encryption key with at least thirty two bytes",
+  );
   const encryptedTokenB = cryptor.encrypt(tokenB);
   assert.notEqual(encryptedTokenB, tokenB);
   assert.equal(encryptedTokenB.includes(tokenB), false);
@@ -53,16 +77,38 @@ test("synthetic CAPI run keeps tenant datasets and encrypted credentials isolate
     meta_capi_enabled: boolean;
   };
   const candidates = new Map<string, Candidate>([
-    [tenantA, {
-      tenantId: tenantA, id: "synthetic-event-a", event_id: "synthetic-event-a", event_name: "LeadSubmitted",
-      payload_sent: { data: [{ event_name: "LeadSubmitted", action_source: "business_messaging" }] },
-      meta_dataset_id: null, encrypted_meta_access_token: null, meta_test_event_code: null, meta_capi_enabled: true,
-    }],
-    [tenantB, {
-      tenantId: tenantB, id: "synthetic-event-b", event_id: "synthetic-event-b", event_name: "LeadSubmitted",
-      payload_sent: { data: [{ event_name: "LeadSubmitted", action_source: "business_messaging" }] },
-      meta_dataset_id: datasetB, encrypted_meta_access_token: encryptedTokenB, meta_test_event_code: null, meta_capi_enabled: true,
-    }],
+    [
+      tenantA,
+      {
+        tenantId: tenantA,
+        id: "synthetic-event-a",
+        event_id: "synthetic-event-a",
+        event_name: "LeadSubmitted",
+        payload_sent: {
+          data: [{ event_name: "LeadSubmitted", action_source: "business_messaging" }],
+        },
+        meta_dataset_id: null,
+        encrypted_meta_access_token: null,
+        meta_test_event_code: null,
+        meta_capi_enabled: true,
+      },
+    ],
+    [
+      tenantB,
+      {
+        tenantId: tenantB,
+        id: "synthetic-event-b",
+        event_id: "synthetic-event-b",
+        event_name: "LeadSubmitted",
+        payload_sent: {
+          data: [{ event_name: "LeadSubmitted", action_source: "business_messaging" }],
+        },
+        meta_dataset_id: datasetB,
+        encrypted_meta_access_token: encryptedTokenB,
+        meta_test_event_code: null,
+        meta_capi_enabled: true,
+      },
+    ],
   ]);
   const candidateTenants: string[] = [];
   const sentTenants: string[] = [];
@@ -99,7 +145,8 @@ test("synthetic CAPI run keeps tenant datasets and encrypted credentials isolate
   } as unknown as PoolClient;
   const pool = {
     query: async (sql: string) => {
-      if (!sql.includes("list_qualification_signal_dealers")) throw new Error("unexpected synthetic pool query");
+      if (!sql.includes("list_qualification_signal_dealers"))
+        throw new Error("unexpected synthetic pool query");
       return { rows: [{ dealer_id: tenantA }, { dealer_id: tenantB }], rowCount: 2 };
     },
     connect: async () => client,
@@ -137,5 +184,10 @@ test("synthetic CAPI run keeps tenant datasets and encrypted credentials isolate
   ]);
   assert.deepEqual(candidateTenants, [tenantA, tenantB]);
   assert.deepEqual(sentTenants, [tenantA, tenantB]);
-  assert.equal(logs.some((line) => line.includes(tokenA) || line.includes(tokenB) || line.includes(encryptedTokenB)), false);
+  assert.equal(
+    logs.some(
+      (line) => line.includes(tokenA) || line.includes(tokenB) || line.includes(encryptedTokenB),
+    ),
+    false,
+  );
 });

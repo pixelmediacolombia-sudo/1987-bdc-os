@@ -1,5 +1,8 @@
 import type { MediaAttachment } from "@/modules/webhooks/domain/inbound-webhook-event";
-import type { MediaUnderstandingPort, MediaUnderstandingResult } from "@/modules/media/application/media-understanding.port";
+import type {
+  MediaUnderstandingPort,
+  MediaUnderstandingResult,
+} from "@/modules/media/application/media-understanding.port";
 
 export class FixtureMediaUnderstandingAdapter implements MediaUnderstandingPort {
   constructor(private readonly results: Record<string, MediaUnderstandingResult>) {}

@@ -1,11 +1,18 @@
-import { createHash } from 'node:crypto';
+import { createHash } from "node:crypto";
 
-const COOKIE = 'bdc_os_session';
+const COOKIE = "bdc_os_session";
 
 function sessionToken(request) {
-  const value = request.headers.cookie?.split(';').map(part => part.trim()).find(part => part.startsWith(`${COOKIE}=`));
+  const value = request.headers.cookie
+    ?.split(";")
+    .map((part) => part.trim())
+    .find((part) => part.startsWith(`${COOKIE}=`));
   if (!value) return null;
-  try { return decodeURIComponent(value.slice(COOKIE.length + 1)); } catch { return null; }
+  try {
+    return decodeURIComponent(value.slice(COOKIE.length + 1));
+  } catch {
+    return null;
+  }
 }
 
 export async function activeBdcUser(pool, request) {
@@ -18,38 +25,42 @@ export async function activeBdcUser(pool, request) {
       WHERE s.token_hash = $1 AND s.revoked_at IS NULL
         AND s.expires_at > now() AND u.status = 'active'
       LIMIT 1`,
-    [createHash('sha256').update(token).digest('hex')],
+    [createHash("sha256").update(token).digest("hex")],
   );
   return result.rows[0] ?? null;
 }
 
 export async function accessibleDealers(pool, user, requestedDealerId) {
-  const result = user.role === 'admin'
-    ? await pool.query(
-        `SELECT dealer_id::text AS id, dealer_name AS name
+  const result =
+    user.role === "admin"
+      ? await pool.query(
+          `SELECT dealer_id::text AS id, dealer_name AS name
            FROM public.tenants
           WHERE ($1::uuid IS NULL OR dealer_id = $1::uuid)
           ORDER BY dealer_name`,
-        [requestedDealerId || null],
-      )
-    : await pool.query(
-        `SELECT t.dealer_id::text AS id, t.dealer_name AS name
+          [requestedDealerId || null],
+        )
+      : await pool.query(
+          `SELECT t.dealer_id::text AS id, t.dealer_name AS name
            FROM public.user_tenant_memberships m
            JOIN public.tenants t ON t.dealer_id = m.tenant_id
           WHERE m.user_id = $1 AND ($2::uuid IS NULL OR t.dealer_id = $2::uuid)
           ORDER BY t.dealer_name`,
-        [user.id, requestedDealerId || null],
-      );
+          [user.id, requestedDealerId || null],
+        );
   return result.rows;
 }
 
 export async function loadBdcDashboard(pool, dealerId) {
   const client = await pool.connect();
   try {
-    await client.query('BEGIN');
+    await client.query("BEGIN");
     await client.query("SELECT set_config('app.tenant_id', $1, true)", [dealerId]);
     const [dealer, conversations] = await Promise.all([
-      client.query(`SELECT dealer_id::text AS id, dealer_name AS name FROM public.tenants WHERE dealer_id = $1 LIMIT 1`, [dealerId]),
+      client.query(
+        `SELECT dealer_id::text AS id, dealer_name AS name FROM public.tenants WHERE dealer_id = $1 LIMIT 1`,
+        [dealerId],
+      ),
       client.query(
         `SELECT conversation.id::text AS id,
                 contact.id::text AS contact_id,
@@ -82,18 +93,18 @@ export async function loadBdcDashboard(pool, dealerId) {
         [dealerId],
       ),
     ]);
-    await client.query('COMMIT');
+    await client.query("COMMIT");
     return {
       dealer: dealer.rows[0] ?? null,
       updatedAt: new Date().toISOString(),
-      conversations: conversations.rows.map(row => ({
+      conversations: conversations.rows.map((row) => ({
         id: row.id,
         contactId: row.contact_id,
-        name: row.qualification?.contact_name || row.email || row.phone || 'Contacto',
+        name: row.qualification?.contact_name || row.email || row.phone || "Contacto",
         phone: row.phone,
         channel: row.channel,
         state: row.state,
-        preview: row.preview || 'Sin mensajes',
+        preview: row.preview || "Sin mensajes",
         direction: row.direction || null,
         lastMessageAt: row.last_message_at,
         leadLevel: row.lead_level,
@@ -101,7 +112,7 @@ export async function loadBdcDashboard(pool, dealerId) {
       })),
     };
   } catch (error) {
-    await client.query('ROLLBACK').catch(() => undefined);
+    await client.query("ROLLBACK").catch(() => undefined);
     throw error;
   } finally {
     client.release();
@@ -111,7 +122,7 @@ export async function loadBdcDashboard(pool, dealerId) {
 export async function loadBdcConversationMessages(pool, dealerId, conversationId) {
   const client = await pool.connect();
   try {
-    await client.query('BEGIN');
+    await client.query("BEGIN");
     await client.query("SELECT set_config('app.tenant_id', $1, true)", [dealerId]);
     const result = await client.query(
       `SELECT message.id::text AS id, message.direction, message.sender_type,
@@ -123,10 +134,10 @@ export async function loadBdcConversationMessages(pool, dealerId, conversationId
         LIMIT 50`,
       [dealerId, conversationId],
     );
-    await client.query('COMMIT');
+    await client.query("COMMIT");
     return result.rows.reverse();
   } catch (error) {
-    await client.query('ROLLBACK').catch(() => undefined);
+    await client.query("ROLLBACK").catch(() => undefined);
     throw error;
   } finally {
     client.release();

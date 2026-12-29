@@ -7,9 +7,7 @@ export type RedisDiagnosticPort = {
 };
 
 export class RedisDiagnosticController {
-  constructor(
-    private readonly redis: RedisDiagnosticPort,
-  ) {}
+  constructor(private readonly redis: RedisDiagnosticPort) {}
 
   health = async (_req: Request, res: Response): Promise<void> => {
     const identity = internalDiagnosticIdentity(res);

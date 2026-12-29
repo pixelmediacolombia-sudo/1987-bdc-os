@@ -1,4 +1,4 @@
-import { ensureGhlBackupTables } from '@/features/ghl-backups/backup.migration';
+import { ensureGhlBackupTables } from "@/features/ghl-backups/backup.migration";
 import { loadAppConfig } from "@/infrastructure/config/env.config";
 import { createPostgresPool } from "@/infrastructure/database/postgres-pool";
 import { ensureWebhookTables } from "@/modules/webhooks/infrastructure/persistence/postgres/webhooks.migration";
@@ -24,7 +24,7 @@ import { ensureAutomationWorkflows } from "@/modules/automations/infrastructure/
 import { ensureAutomationEngine } from "@/modules/automations/infrastructure/persistence/postgres/automation-engine.migration";
 import { ensureAutomationWebhookDeliveries } from "@/modules/automations/infrastructure/persistence/postgres/automation-webhook-deliveries.migration";
 import { ensureCrmInboundWebhookTables } from "@/modules/webhooks/infrastructure/persistence/postgres/crm-inbound-webhooks.migration";
-import { ensureSofiaAssistance } from '@/modules/conversation-agents/infrastructure/persistence/postgres/sofia-assistance.migration';
+import { ensureSofiaAssistance } from "@/modules/conversation-agents/infrastructure/persistence/postgres/sofia-assistance.migration";
 import { ensureConversationAgents } from "@/modules/conversation-agents/infrastructure/persistence/postgres/conversation-agents.migration";
 import { ensureMarketingAttribution } from "@/modules/webhooks/infrastructure/persistence/postgres/marketing-attribution.migration";
 import { ensureCommercialQualification } from "@/modules/control/infrastructure/persistence/postgres/commercial-qualification.migration";
@@ -53,7 +53,7 @@ async function main(): Promise<void> {
     await ensureAutomationWebhookDeliveries(pool);
     await ensureCrmInboundWebhookTables(pool);
     await ensureConversationAgents(pool);
-  await ensureSofiaAssistance(pool);
+    await ensureSofiaAssistance(pool);
     await ensureTenantFeatureFlags(pool);
     await ensureMemoryTables(pool);
     await ensureDecisionLogsTable(pool);
@@ -69,7 +69,9 @@ async function main(): Promise<void> {
     await ensureInternalDiagnosticAuditTable(pool);
     const sharedDealerActivated = await ensureSharedDealerPolicy(pool);
     await ensureTenantRowLevelSecurity(pool);
-    console.log(`Database migration completed: webhooks, identity, tenant flags, facts, objectives, Sofia state, qualification signals, Meta messaging, and shared dealer policy baseline are ready (shared_dealer_activated=${sharedDealerActivated}).`);
+    console.log(
+      `Database migration completed: webhooks, identity, tenant flags, facts, objectives, Sofia state, qualification signals, Meta messaging, and shared dealer policy baseline are ready (shared_dealer_activated=${sharedDealerActivated}).`,
+    );
   } finally {
     await pool.end();
   }
@@ -79,11 +81,13 @@ main().catch((error: unknown) => {
   if (error instanceof Error) {
     const databaseError = error as Error & { code?: string };
     console.error("Database migration failed:", {
-      code: typeof databaseError.code === "string" && /^[A-Z0-9]{1,10}$/.test(databaseError.code) ? databaseError.code : "unknown",
+      code:
+        typeof databaseError.code === "string" && /^[A-Z0-9]{1,10}$/.test(databaseError.code)
+          ? databaseError.code
+          : "unknown",
     });
   } else {
     console.error("Database migration failed: unknown error");
   }
   process.exitCode = 1;
 });
-

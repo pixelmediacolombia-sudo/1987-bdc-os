@@ -15,9 +15,18 @@ export async function hashScryptPassword(password: string): Promise<string> {
   return `scrypt$32768$8$1$${salt.toString("base64url")}$${derived.toString("base64url")}`;
 }
 
-export async function verifyScryptPassword(password: string, encodedHash: string): Promise<boolean> {
+export async function verifyScryptPassword(
+  password: string,
+  encodedHash: string,
+): Promise<boolean> {
   const parts = encodedHash.split("$");
-  if (parts.length !== 6 || parts[0] !== "scrypt" || parts[1] !== "32768" || parts[2] !== "8" || parts[3] !== "1") {
+  if (
+    parts.length !== 6 ||
+    parts[0] !== "scrypt" ||
+    parts[1] !== "32768" ||
+    parts[2] !== "8" ||
+    parts[3] !== "1"
+  ) {
     return false;
   }
 

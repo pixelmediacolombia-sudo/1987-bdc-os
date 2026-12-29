@@ -8,14 +8,20 @@ import { createIdentityRouter } from "@/features/identity/presentation/http/iden
 type AccountType = "admin" | "user";
 const sessionCookie = "bdc_os_session=health-test-session";
 
-function createApp(accountType: AccountType | undefined, redisPing: () => Promise<string>, failHealthQuery = false) {
+function createApp(
+  accountType: AccountType | undefined,
+  redisPing: () => Promise<string>,
+  failHealthQuery = false,
+) {
   let redisCalls = 0;
-  const user = accountType ? {
-    id: "health-user",
-    email: "health@example.test",
-    display_name: "Health Test",
-    account_type: accountType,
-  } : undefined;
+  const user = accountType
+    ? {
+        id: "health-user",
+        email: "health@example.test",
+        display_name: "Health Test",
+        account_type: accountType,
+      }
+    : undefined;
   const pool = {
     query: async (sql: string) => {
       if (sql.includes("FROM public.app_sessions")) return { rows: user ? [user] : [] };
@@ -27,20 +33,31 @@ function createApp(accountType: AccountType | undefined, redisPing: () => Promis
     },
   } as unknown as Pool;
   const app = express();
-  app.use("/auth", createIdentityRouter(pool, {
-    production: false,
-    redisPing: async () => {
-      redisCalls += 1;
-      return redisPing();
-    },
-  }));
+  app.use(
+    "/auth",
+    createIdentityRouter(pool, {
+      production: false,
+      redisPing: async () => {
+        redisCalls += 1;
+        return redisPing();
+      },
+    }),
+  );
   return { app, redisCalls: () => redisCalls };
 }
 
-async function openServer(app: express.Express, context: { after(callback: () => void | Promise<void>): void }) {
+async function openServer(
+  app: express.Express,
+  context: { after(callback: () => void | Promise<void>): void },
+) {
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
-  context.after(() => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())));
+  context.after(
+    () =>
+      new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+      ),
+  );
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   return "http://127.0.0.1:" + address.port + "/auth/admin/system/health";
@@ -67,7 +84,11 @@ test("admin receives healthy API, PostgreSQL and Redis status", async (context) 
   const url = await openServer(app, context);
   const response = await fetch(url, { headers: { cookie: sessionCookie } });
   assert.equal(response.status, 200);
-  const payload = await response.json() as { overall: string; checked_at: string; services: { api: string; postgresql: string; redis: string } };
+  const payload = (await response.json()) as {
+    overall: string;
+    checked_at: string;
+    services: { api: string; postgresql: string; redis: string };
+  };
   assert.equal(payload.overall, "healthy");
   assert.equal(typeof payload.checked_at, "string");
   assert.ok(!Number.isNaN(Date.parse(payload.checked_at)));
@@ -75,7 +96,9 @@ test("admin receives healthy API, PostgreSQL and Redis status", async (context) 
 });
 
 test("Redis failure is reported as degraded without leaking connection errors", async (context) => {
-  const { app } = createApp("admin", async () => { throw new Error("redis://private-host:6379/password"); });
+  const { app } = createApp("admin", async () => {
+    throw new Error("redis://private-host:6379/password");
+  });
   const url = await openServer(app, context);
   const response = await fetch(url, { headers: { cookie: sessionCookie } });
   assert.equal(response.status, 200);
@@ -90,6 +113,8 @@ test("database health failures return a generic service error", async (context) 
   const url = await openServer(app, context);
   const response = await fetch(url, { headers: { cookie: sessionCookie } });
   assert.equal(response.status, 503);
-  assert.deepEqual(await response.json(), { error: "No pudimos consultar el estado global del sistema." });
+  assert.deepEqual(await response.json(), {
+    error: "No pudimos consultar el estado global del sistema.",
+  });
   assert.equal(redisCalls(), 0);
 });

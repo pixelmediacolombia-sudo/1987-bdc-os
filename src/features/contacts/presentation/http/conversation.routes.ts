@@ -7,7 +7,10 @@ import { createConversationWorkflowRouter } from "./conversation-workflow.routes
 import { createCommercialQualificationRouter } from "./commercial-qualification.routes";
 import { createCommercialSignalRouter } from "./commercial-signal.routes";
 
-export function createConversationRouter(pool: Pool, replySender?: ConversationReplySender): express.Router {
+export function createConversationRouter(
+  pool: Pool,
+  replySender?: ConversationReplySender,
+): express.Router {
   const router = express.Router();
   router.use(createConversationListRouter(pool));
   router.use(createConversationMessageRouter(pool, replySender));

@@ -12,15 +12,20 @@ export class OutboundDeliveryReconciliationService {
     private readonly provider: OutboundDeliveryReconciliationProviderPort,
   ) {}
 
-  async runOnce(tenantId: string, reviewer: string): Promise<{
+  async runOnce(
+    tenantId: string,
+    reviewer: string,
+  ): Promise<{
     inspected: number;
     confirmed: number;
     notFound: number;
     stillUnknown: number;
   }> {
-    if (!this.registry.listDeliveryUncertainties ||
-        !this.registry.recordDeliveryReconciliationAttempt ||
-        !this.registry.resolveDeliveryUncertainty) {
+    if (
+      !this.registry.listDeliveryUncertainties ||
+      !this.registry.recordDeliveryReconciliationAttempt ||
+      !this.registry.resolveDeliveryUncertainty
+    ) {
       throw new Error("Outbound delivery reconciliation is not configured");
     }
     const pending = await this.registry.listDeliveryUncertainties(tenantId);

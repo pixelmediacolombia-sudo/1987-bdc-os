@@ -5,7 +5,10 @@ import { QuestionLedgerService } from "@/modules/decisions/application/QuestionL
 import { PolicyEvaluationService } from "@/modules/decisions/application/policy-evaluation.service";
 import { PolicyEngine } from "@/modules/decisions/application/policy-engine";
 import { SemanticRepetitionValidator } from "@/modules/control/application/SemanticRepetitionValidator";
-import { OutboundMessageRejectedError, RegisteredOutboundMessageSender } from "@/modules/control/application/registered-outbound-message-sender";
+import {
+  OutboundMessageRejectedError,
+  RegisteredOutboundMessageSender,
+} from "@/modules/control/application/registered-outbound-message-sender";
 import { QualificationFlowService } from "@/modules/control/application/qualification-flow.service";
 import { createInboundConversationOrchestrator } from "@/modules/control/infrastructure/composition/inbound-conversation-orchestrator.composer";
 
@@ -18,10 +21,18 @@ class Ticket8FakeClient {
   decisionLogCount = 0;
   recentMessages: Array<{ content: string }> = [];
 
-  async query<T extends QueryResultRow>(sql: string, values: unknown[] = []): Promise<{ rows: T[]; rowCount: number }> {
+  async query<T extends QueryResultRow>(
+    sql: string,
+    values: unknown[] = [],
+  ): Promise<{ rows: T[]; rowCount: number }> {
     const normalized = sql.replace(/\s+/g, " ").trim();
     this.calls.push(normalized);
-    if (normalized.startsWith("SELECT set_config") || normalized === "BEGIN" || normalized === "COMMIT" || normalized === "ROLLBACK") {
+    if (
+      normalized.startsWith("SELECT set_config") ||
+      normalized === "BEGIN" ||
+      normalized === "COMMIT" ||
+      normalized === "ROLLBACK"
+    ) {
       return { rows: [] as T[], rowCount: 0 };
     }
     if (normalized.includes("FROM public.contacts")) {
@@ -71,23 +82,34 @@ test("Ticket 8 / Ledger AC-03 blocks ASK_OBJECTIVE after down_payment is answere
   const state = await ledger.checkObjectiveState(TENANT_ID, CONTACT_ID, "down_payment");
   const decision = ledger.guardAction(state, "ASK_OBJECTIVE");
 
-  console.info(`[Ticket8] ledger objective=${state.objectiveType} answered=${state.answered} action=${decision.action}`);
+  console.info(
+    `[Ticket8] ledger objective=${state.objectiveType} answered=${state.answered} action=${decision.action}`,
+  );
   assert.equal(state.answered, true);
   assert.equal(decision.allowed, false);
   assert.equal(decision.action, "WAIT");
   assert.match(decision.reason, /already answered or skipped/);
 
-  const setConfigIndex = pool.client.calls.findIndex((call) => call.startsWith("SELECT set_config"));
-  const objectiveWriteIndex = pool.client.calls.findIndex((call) => call.startsWith("INSERT INTO public.objectives"));
+  const setConfigIndex = pool.client.calls.findIndex((call) =>
+    call.startsWith("SELECT set_config"),
+  );
+  const objectiveWriteIndex = pool.client.calls.findIndex((call) =>
+    call.startsWith("INSERT INTO public.objectives"),
+  );
   assert.ok(setConfigIndex >= 0);
-  assert.ok(objectiveWriteIndex > setConfigIndex, "RLS tenant context must precede the objective write");
+  assert.ok(
+    objectiveWriteIndex > setConfigIndex,
+    "RLS tenant context must precede the objective write",
+  );
 });
 
 test("Ticket 8.5 persists completion without enqueueing when the tenant signal flag is off", async () => {
   const pool = new Ticket8FakePool();
   let enqueueCount = 0;
   const ledger = new QuestionLedgerService(pool as never, {
-    enqueueWithinTransaction: async () => { enqueueCount += 1; },
+    enqueueWithinTransaction: async () => {
+      enqueueCount += 1;
+    },
   });
 
   await ledger.updateObjectiveState(TENANT_ID, CONTACT_ID, "qualification_completed", {
@@ -98,12 +120,20 @@ test("Ticket 8.5 persists completion without enqueueing when the tenant signal f
   });
 
   assert.equal(enqueueCount, 0);
-  assert.equal(pool.client.calls.some((call) => call.startsWith("INSERT INTO public.objectives")), true);
+  assert.equal(
+    pool.client.calls.some((call) => call.startsWith("INSERT INTO public.objectives")),
+    true,
+  );
 });
 
 test("Ticket 8 / integrated decision flow logs WAIT when ASK_OBJECTIVE is terminal", async () => {
   const pool = new Ticket8FakePool();
-  pool.client.objective = { objective_type: "down_payment", asked: true, answered: true, skipped: false };
+  pool.client.objective = {
+    objective_type: "down_payment",
+    asked: true,
+    answered: true,
+    skipped: false,
+  };
   const logged: Array<{ decision: { selectedAction: string | null; reason: string } }> = [];
   const service = new PolicyEvaluationService(
     {
@@ -120,14 +150,23 @@ test("Ticket 8 / integrated decision flow logs WAIT when ASK_OBJECTIVE is termin
             humanHandoff: { enabled: true, triggers: [] },
           },
         },
-        contact: { id: CONTACT_ID, providerContactId: "provider-contact-2", consentState: "unknown" },
+        contact: {
+          id: CONTACT_ID,
+          providerContactId: "provider-contact-2",
+          consentState: "unknown",
+        },
         activeFacts: {},
       }),
     },
     new PolicyEngine(),
     {
       append: async (input) => {
-        logged.push({ decision: { selectedAction: input.decision.selectedAction, reason: input.decision.reason } });
+        logged.push({
+          decision: {
+            selectedAction: input.decision.selectedAction,
+            reason: input.decision.reason,
+          },
+        });
         return { rlsEnforced: true };
       },
     },
@@ -152,9 +191,11 @@ test("Ticket 8 / integrated decision flow logs WAIT when ASK_OBJECTIVE is termin
 
 test("Ticket 8 / semantic filter rejects an almost identical recent follow-up and logs the veto", async () => {
   const pool = new Ticket8FakePool();
-  pool.client.recentMessages = [{
-    content: "Este será mi último seguimiento por ahora... si ya no le interesa, solo dígamelo",
-  }];
+  pool.client.recentMessages = [
+    {
+      content: "Este será mi último seguimiento por ahora... si ya no le interesa, solo dígamelo",
+    },
+  ];
   const validator = new SemanticRepetitionValidator(pool as never, { threshold: 0.8 });
   const result = await validator.validate({
     tenantId: TENANT_ID,
@@ -162,14 +203,22 @@ test("Ticket 8 / semantic filter rejects an almost identical recent follow-up an
     content: "Este será mi último seguimiento... si ya no le interesa, por favor dígamelo",
   });
 
-  console.info(`[Ticket8] candidateHash=${result.candidateHash} similarity=${result.match?.similarity.toFixed(3)} action=${result.action}`);
+  console.info(
+    `[Ticket8] candidateHash=${result.candidateHash} similarity=${result.match?.similarity.toFixed(3)} action=${result.action}`,
+  );
   assert.equal(result.accepted, false);
   assert.equal(result.action, "WAIT");
   assert.ok((result.match?.similarity ?? 0) > 0.8);
   assert.equal(pool.client.decisionLogCount, 1);
-  const setConfigIndex = pool.client.calls.findIndex((call) => call.startsWith("SELECT set_config"));
-  const messageReadIndex = pool.client.calls.findIndex((call) => call.includes("FROM public.messages"));
-  const decisionLogIndex = pool.client.calls.findIndex((call) => call.startsWith("INSERT INTO public.decision_logs"));
+  const setConfigIndex = pool.client.calls.findIndex((call) =>
+    call.startsWith("SELECT set_config"),
+  );
+  const messageReadIndex = pool.client.calls.findIndex((call) =>
+    call.includes("FROM public.messages"),
+  );
+  const decisionLogIndex = pool.client.calls.findIndex((call) =>
+    call.startsWith("INSERT INTO public.decision_logs"),
+  );
   assert.ok(setConfigIndex >= 0);
   assert.ok(messageReadIndex > setConfigIndex);
   assert.ok(decisionLogIndex > messageReadIndex);
@@ -177,9 +226,11 @@ test("Ticket 8 / semantic filter rejects an almost identical recent follow-up an
 
 test("Ticket 8 / rejected candidates do not reach the outbound provider", async () => {
   const pool = new Ticket8FakePool();
-  pool.client.recentMessages = [{
-    content: "Este será mi último seguimiento por ahora... si ya no le interesa, solo dígamelo",
-  }];
+  pool.client.recentMessages = [
+    {
+      content: "Este será mi último seguimiento por ahora... si ya no le interesa, solo dígamelo",
+    },
+  ];
   const providerCalls: string[] = [];
   let registryCalls = 0;
   const sender = new RegisteredOutboundMessageSender(
@@ -201,15 +252,22 @@ test("Ticket 8 / rejected candidates do not reach the outbound provider", async 
     new SemanticRepetitionValidator(pool as never, { threshold: 0.8 }),
   );
 
-  const qualificationFlow = new QualificationFlowService({
-    evaluateForContact: async (input) => {
-      assert.equal(input.source, "qualification-flow");
-      if (input.requestedAction === "REPLY") {
-        return { selectedAction: "REPLY", allowedActions: ["REPLY"], replyBlocked: false } as never;
-      }
-      return { selectedAction: "ASK_OBJECTIVE" } as never;
+  const qualificationFlow = new QualificationFlowService(
+    {
+      evaluateForContact: async (input) => {
+        assert.equal(input.source, "qualification-flow");
+        if (input.requestedAction === "REPLY") {
+          return {
+            selectedAction: "REPLY",
+            allowedActions: ["REPLY"],
+            replyBlocked: false,
+          } as never;
+        }
+        return { selectedAction: "ASK_OBJECTIVE" } as never;
+      },
     },
-  }, sender);
+    sender,
+  );
   const decision = await qualificationFlow.evaluateObjective({
     tenantId: TENANT_ID,
     contactId: CONTACT_ID,
@@ -235,10 +293,11 @@ test("Ticket 8 / rejected candidates do not reach the outbound provider", async 
 
 test("Ticket 8 / enabled composition fails closed without QualificationFlowService", () => {
   assert.throws(
-    () => createInboundConversationOrchestrator({
-      hydrator: {} as never,
-      qualificationFlowEnabled: true,
-    }),
+    () =>
+      createInboundConversationOrchestrator({
+        hydrator: {} as never,
+        qualificationFlowEnabled: true,
+      }),
     /requires QualificationFlowService composition/,
   );
 
@@ -264,11 +323,13 @@ test("Ticket 8 / enabled composition passes QualificationFlowService to the orch
   const orchestrator = createInboundConversationOrchestrator({
     hydrator: {
       hydrate: async () => ({
-        tenant: { flags: {
-          sofiaEnabled: false,
-          qualificationFlowEnabled: true,
-          qualificationSignalEnabled: false,
-        } },
+        tenant: {
+          flags: {
+            sofiaEnabled: false,
+            qualificationFlowEnabled: true,
+            qualificationSignalEnabled: false,
+          },
+        },
         conversation: { state: "active" },
       }),
     } as never,

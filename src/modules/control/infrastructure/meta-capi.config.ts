@@ -10,18 +10,24 @@ export function loadMetaCapiEnvConfig(env: NodeJS.ProcessEnv = process.env): {
 } {
   let parsed: unknown = {};
   if (env.META_CAPI_DEALERS_JSON?.trim()) {
-    try { parsed = JSON.parse(env.META_CAPI_DEALERS_JSON); }
-    catch { throw new Error("META_CAPI_DEALERS_JSON must be valid JSON"); }
+    try {
+      parsed = JSON.parse(env.META_CAPI_DEALERS_JSON);
+    } catch {
+      throw new Error("META_CAPI_DEALERS_JSON must be valid JSON");
+    }
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error("META_CAPI_DEALERS_JSON must be an object keyed by tenant ID");
   }
   const dealers = Object.entries(parsed as Record<string, unknown>).map(([tenantId, raw]) => {
-    const pair = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+    const pair =
+      raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
     const datasetId = typeof pair.datasetId === "string" ? pair.datasetId.trim() : "";
     const accessToken = typeof pair.accessToken === "string" ? pair.accessToken.trim() : "";
     if (!tenantId.trim() || !datasetId || !accessToken) {
-      throw new Error(`META_CAPI_DEALERS_JSON entry ${tenantId || "<empty>"} must include datasetId and accessToken`);
+      throw new Error(
+        `META_CAPI_DEALERS_JSON entry ${tenantId || "<empty>"} must include datasetId and accessToken`,
+      );
     }
     return { tenantId: tenantId.trim(), datasetId, accessToken };
   });

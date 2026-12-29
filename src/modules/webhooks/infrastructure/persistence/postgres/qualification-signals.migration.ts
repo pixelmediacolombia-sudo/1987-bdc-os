@@ -175,12 +175,18 @@ GRANT EXECUTE ON FUNCTION public.list_qualification_signal_dealers() TO __RUNTIM
 `;
 
 export function buildQualificationSignalTablesSql(runtimeRole = "bdc"): string {
-  return CREATE_QUALIFICATION_SIGNAL_TABLES_SQL_TEMPLATE.replaceAll("__RUNTIME_ROLE__", quotePostgresIdentifier(runtimeRole));
+  return CREATE_QUALIFICATION_SIGNAL_TABLES_SQL_TEMPLATE.replaceAll(
+    "__RUNTIME_ROLE__",
+    quotePostgresIdentifier(runtimeRole),
+  );
 }
 
 export const CREATE_QUALIFICATION_SIGNAL_TABLES_SQL = buildQualificationSignalTablesSql();
 
-export async function ensureQualificationSignalTables(pool: Pool, runtimeRole = "bdc"): Promise<void> {
+export async function ensureQualificationSignalTables(
+  pool: Pool,
+  runtimeRole = "bdc",
+): Promise<void> {
   await pool.query("BEGIN");
   try {
     await pool.query(buildQualificationSignalTablesSql(runtimeRole));

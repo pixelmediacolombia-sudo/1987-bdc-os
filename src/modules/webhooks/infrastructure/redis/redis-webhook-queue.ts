@@ -35,20 +35,38 @@ export class RedisWebhookQueue implements WebhookQueuePort {
   private readonly claimTtlMs: number;
   private readonly clock: () => number;
 
-  constructor(private readonly redis: RedisClientPort, options: RedisWebhookQueueOptions = {}) {
-    this.maxAttempts = options.maxAttempts ?? readPositiveIntegerEnv("WEBHOOK_QUEUE_MAX_ATTEMPTS", DEFAULT_MAX_ATTEMPTS);
-    this.backoffMs = options.backoffMs ?? readPositiveIntegerEnv("WEBHOOK_QUEUE_BACKOFF_MS", DEFAULT_BACKOFF_MS);
-    this.maxBackoffMs = options.maxBackoffMs ?? readPositiveIntegerEnv("WEBHOOK_QUEUE_MAX_BACKOFF_MS", DEFAULT_MAX_BACKOFF_MS);
+  constructor(
+    private readonly redis: RedisClientPort,
+    options: RedisWebhookQueueOptions = {},
+  ) {
+    this.maxAttempts =
+      options.maxAttempts ??
+      readPositiveIntegerEnv("WEBHOOK_QUEUE_MAX_ATTEMPTS", DEFAULT_MAX_ATTEMPTS);
+    this.backoffMs =
+      options.backoffMs ?? readPositiveIntegerEnv("WEBHOOK_QUEUE_BACKOFF_MS", DEFAULT_BACKOFF_MS);
+    this.maxBackoffMs =
+      options.maxBackoffMs ??
+      readPositiveIntegerEnv("WEBHOOK_QUEUE_MAX_BACKOFF_MS", DEFAULT_MAX_BACKOFF_MS);
     this.claimTtlMs = options.claimTtlMs ?? CLAIM_TTL_MS;
     this.clock = options.clock ?? (() => Date.now());
-    if (this.maxAttempts < 1 || this.backoffMs < 1 || this.maxBackoffMs < this.backoffMs || this.claimTtlMs < 1) {
+    if (
+      this.maxAttempts < 1 ||
+      this.backoffMs < 1 ||
+      this.maxBackoffMs < this.backoffMs ||
+      this.claimTtlMs < 1
+    ) {
       throw new Error("Redis webhook queue options are invalid");
     }
   }
 
   async enqueue(rawBody: Buffer, signature: string): Promise<boolean> {
     const id = createHash("sha256").update(rawBody).digest("hex");
-    const stored: StoredWebhook = { id, rawBody: rawBody.toString("base64"), signature, attempts: 0 };
+    const stored: StoredWebhook = {
+      id,
+      rawBody: rawBody.toString("base64"),
+      signature,
+      attempts: 0,
+    };
     await this.redis.zadd(PENDING_KEY, this.clock(), JSON.stringify(stored));
     return true;
   }
@@ -89,13 +107,18 @@ export class RedisWebhookQueue implements WebhookQueuePort {
         if (claimed !== "OK") continue;
 
         try {
-          await this.handler({ rawBody: Buffer.from(stored.rawBody, "base64"), signature: stored.signature });
+          await this.handler({
+            rawBody: Buffer.from(stored.rawBody, "base64"),
+            signature: stored.signature,
+          });
           // ACK only after the consumer succeeds.
           await this.redis.zrem(PENDING_KEY, member);
         } catch (error) {
           const attempts = stored.attempts + 1;
           const failure = safeErrorLabel(error);
-          console.error(`Meta webhook processing failed id=${stored.id} attempt=${attempts}/${this.maxAttempts}: ${failure}`);
+          console.error(
+            `Meta webhook processing failed id=${stored.id} attempt=${attempts}/${this.maxAttempts}: ${failure}`,
+          );
           const replacement = JSON.stringify({ ...stored, attempts });
           if (attempts >= this.maxAttempts) {
             const deadLetter = JSON.stringify({
@@ -104,11 +127,22 @@ export class RedisWebhookQueue implements WebhookQueuePort {
               deadLetteredAt: new Date(this.clock()).toISOString(),
               lastError: failure,
             });
-            await this.redis.moveSortedSetMember(PENDING_KEY, DEAD_LETTER_KEY, member, this.clock(), deadLetter);
+            await this.redis.moveSortedSetMember(
+              PENDING_KEY,
+              DEAD_LETTER_KEY,
+              member,
+              this.clock(),
+              deadLetter,
+            );
             console.error(`Meta webhook moved to dead letter id=${stored.id} attempts=${attempts}`);
           } else {
-            const delay = Math.min(this.maxBackoffMs, this.backoffMs * (2 ** (attempts - 1)));
-            await this.redis.replaceSortedSetMember(PENDING_KEY, member, this.clock() + delay, replacement);
+            const delay = Math.min(this.maxBackoffMs, this.backoffMs * 2 ** (attempts - 1));
+            await this.redis.replaceSortedSetMember(
+              PENDING_KEY,
+              member,
+              this.clock() + delay,
+              replacement,
+            );
           }
         } finally {
           await this.redis.deleteIfValue(`${CLAIM_KEY_PREFIX}${stored.id}`, claimToken);
@@ -122,9 +156,14 @@ export class RedisWebhookQueue implements WebhookQueuePort {
 
 function parseStoredWebhook(value: string): StoredWebhook {
   const parsed: unknown = JSON.parse(value);
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Redis webhook queue contains an invalid job");
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+    throw new Error("Redis webhook queue contains an invalid job");
   const job = parsed as Partial<StoredWebhook>;
-  if (typeof job.id !== "string" || typeof job.rawBody !== "string" || typeof job.signature !== "string") {
+  if (
+    typeof job.id !== "string" ||
+    typeof job.rawBody !== "string" ||
+    typeof job.signature !== "string"
+  ) {
     throw new Error("Redis webhook queue job is missing required fields");
   }
   if (job.attempts !== undefined && (!Number.isInteger(job.attempts) || job.attempts < 0)) {

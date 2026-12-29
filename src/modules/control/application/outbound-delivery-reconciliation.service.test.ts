@@ -6,23 +6,32 @@ test("reconciliation confirms provider acceptance after restart without sending 
   const calls: string[] = [];
   const resolved: string[] = [];
   const registry = {
-    listDeliveryUncertainties: async () => [{
-      tenantId: "tenant-a",
-      attemptId: "attempt-a",
-      contactId: "contact-a",
-      providerMessageId: "meta-test-message-a",
-      correlationId: "inbound-correlation-a",
-      content: "Hola",
-      uncertaintyReason: "local association failed",
-      detectedAt: new Date(),
-      reconciliationAttempts: 0,
-    }],
-    recordDeliveryReconciliationAttempt: async (input: { result: string }) => { calls.push(input.result); },
-    resolveDeliveryUncertainty: async (input: { resolution: string }) => { resolved.push(input.resolution); },
+    listDeliveryUncertainties: async () => [
+      {
+        tenantId: "tenant-a",
+        attemptId: "attempt-a",
+        contactId: "contact-a",
+        providerMessageId: "meta-test-message-a",
+        correlationId: "inbound-correlation-a",
+        content: "Hola",
+        uncertaintyReason: "local association failed",
+        detectedAt: new Date(),
+        reconciliationAttempts: 0,
+      },
+    ],
+    recordDeliveryReconciliationAttempt: async (input: { result: string }) => {
+      calls.push(input.result);
+    },
+    resolveDeliveryUncertainty: async (input: { resolution: string }) => {
+      resolved.push(input.resolution);
+    },
   };
   let lookupCorrelationId: string | undefined;
   const service = new OutboundDeliveryReconciliationService(registry as never, {
-    lookup: async (input) => { lookupCorrelationId = input.correlationId; return { result: "found", providerStatus: "delivered" }; },
+    lookup: async (input) => {
+      lookupCorrelationId = input.correlationId;
+      return { result: "found", providerStatus: "delivered" };
+    },
   });
 
   const summary = await service.runOnce("tenant-a", "ops@example.com");
@@ -35,13 +44,24 @@ test("reconciliation confirms provider acceptance after restart without sending 
 test("provider timeout keeps uncertainty open and records the reason", async () => {
   const calls: Array<Record<string, unknown>> = [];
   const registry = {
-    listDeliveryUncertainties: async () => [{
-      tenantId: "tenant-a", attemptId: "attempt-a", contactId: "contact-a",
-      providerMessageId: "meta-test-message-a", content: "Hola", uncertaintyReason: "timeout",
-      detectedAt: new Date(), reconciliationAttempts: 0,
-    }],
-    recordDeliveryReconciliationAttempt: async (input: Record<string, unknown>) => { calls.push(input); },
-    resolveDeliveryUncertainty: async () => { throw new Error("must remain open"); },
+    listDeliveryUncertainties: async () => [
+      {
+        tenantId: "tenant-a",
+        attemptId: "attempt-a",
+        contactId: "contact-a",
+        providerMessageId: "meta-test-message-a",
+        content: "Hola",
+        uncertaintyReason: "timeout",
+        detectedAt: new Date(),
+        reconciliationAttempts: 0,
+      },
+    ],
+    recordDeliveryReconciliationAttempt: async (input: Record<string, unknown>) => {
+      calls.push(input);
+    },
+    resolveDeliveryUncertainty: async () => {
+      throw new Error("must remain open");
+    },
   };
   const service = new OutboundDeliveryReconciliationService(registry as never, {
     lookup: async () => ({ result: "unknown", error: "provider timeout" }),

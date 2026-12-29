@@ -4,7 +4,10 @@ import { test } from "node:test";
 import { ProcessInboundWebhookUseCase } from "@/modules/webhooks/application/process-inbound-webhook.use-case";
 import type { BurstBufferPort } from "@/modules/control/application/ports/burst-buffer.port";
 import type { InboundMessage } from "@/modules/webhooks/domain/inbound-webhook-event";
-import type { WebhookRepository, WebhookProcessResult } from "@/modules/webhooks/application/ports/webhook-repository.port";
+import type {
+  WebhookRepository,
+  WebhookProcessResult,
+} from "@/modules/webhooks/application/ports/webhook-repository.port";
 import { SofiaConversationEngine } from "@/modules/decisions/domain/sofia-conversation";
 import { LocalPolicyPackProvider } from "@/modules/memory/infrastructure/policies/local-policy-pack.provider";
 import { testMetaEvent } from "@/modules/webhooks/test-meta-event";
@@ -14,7 +17,8 @@ test("shared dealer entry matrix ignores advertisement metadata before the real 
   assert.ok(policy.sofia);
   const result = new SofiaConversationEngine(policy.sofia).processTurn({
     dealerName: "Dealer Demo Inc.",
-    latestMessage: "*Headline:* $200 Seguro + $500 de Bono GRATIS\n*Source URL:* https://fb.me/example\n\n¡Hola! Quiero un Toyota Corolla",
+    latestMessage:
+      "*Headline:* $200 Seguro + $500 de Bono GRATIS\n*Source URL:* https://fb.me/example\n\n¡Hola! Quiero un Toyota Corolla",
     priorFacts: {},
     turnCount: 1,
     isFirstTurn: true,
@@ -48,24 +52,27 @@ test("shared dealer entry matrix logs duplicate Meta deliveries but buffers one 
     },
   };
   const burstBuffer: BurstBufferPort = {
-    add: async (message) => { buffered.push(message); },
+    add: async (message) => {
+      buffered.push(message);
+    },
   };
   const useCase = new ProcessInboundWebhookUseCase(repository, burstBuffer);
-  const delivery = (externalId: string) => testMetaEvent({
-    externalId,
-    contactId: "provider-contact-entry-duplicate",
-    conversationId: "whatsapp:provider-contact-entry-duplicate",
-    eventType: "meta.message.received",
-    inboundMessage: {
+  const delivery = (externalId: string) =>
+    testMetaEvent({
       externalId,
-      providerMessageId: "provider-message-duplicate-001",
       contactId: "provider-contact-entry-duplicate",
       conversationId: "whatsapp:provider-contact-entry-duplicate",
-      channel: "whatsapp",
-      content: "Hola, busco una RAV4",
-      semanticHash: "same-semantic-message",
-    },
-  });
+      eventType: "meta.message.received",
+      inboundMessage: {
+        externalId,
+        providerMessageId: "provider-message-duplicate-001",
+        contactId: "provider-contact-entry-duplicate",
+        conversationId: "whatsapp:provider-contact-entry-duplicate",
+        channel: "whatsapp",
+        content: "Hola, busco una RAV4",
+        semanticHash: "same-semantic-message",
+      },
+    });
 
   const first = await useCase.execute(delivery("delivery-001"));
   const second = await useCase.execute(delivery("delivery-002"));
@@ -76,5 +83,10 @@ test("shared dealer entry matrix logs duplicate Meta deliveries but buffers one 
   assert.equal(inboundLog[0]?.providerMessageId, inboundLog[1]?.providerMessageId);
   assert.equal(buffered.length, 1);
   assert.equal(buffered[0]?.content, "Hola, busco una RAV4");
-  assert.equal(createHash("sha256").update(buffered[0]?.content ?? "").digest("hex").length, 64);
+  assert.equal(
+    createHash("sha256")
+      .update(buffered[0]?.content ?? "")
+      .digest("hex").length,
+    64,
+  );
 });

@@ -29,6 +29,8 @@ export class HumanSuppressionService implements HumanSuppressionPort {
 
     await this.burstBuffer.cancel(tenantId, contactId);
     await this.mutex.release(tenantId, contactId);
-    this.logger.info(`Human suppression completed for tenant ${tenantId}, correlation=${safeCorrelationId(tenantId + ":" + contactId)}; trigger=${input.trigger}`);
+    this.logger.info(
+      `Human suppression completed for tenant ${tenantId}, correlation=${safeCorrelationId(tenantId + ":" + contactId)}; trigger=${input.trigger}`,
+    );
   }
 }

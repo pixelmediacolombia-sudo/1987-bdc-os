@@ -1,6 +1,10 @@
 import express, { type Request, type Response } from "express";
 import type { Pool, PoolClient } from "pg";
-import { loadAdminDealerDirectory, requireAdmin, type IdentityRouteOptions } from "../route-helpers";
+import {
+  loadAdminDealerDirectory,
+  requireAdmin,
+  type IdentityRouteOptions,
+} from "../route-helpers";
 
 type AdminUserDirectoryEntry = {
   record_type: string;
@@ -14,7 +18,10 @@ type AdminUserDirectoryEntry = {
   dealers: unknown;
 };
 
-async function withPlatformAdmin<T>(pool: Pool, action: (client: PoolClient) => Promise<T>): Promise<T> {
+async function withPlatformAdmin<T>(
+  pool: Pool,
+  action: (client: PoolClient) => Promise<T>,
+): Promise<T> {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -30,19 +37,20 @@ async function withPlatformAdmin<T>(pool: Pool, action: (client: PoolClient) => 
   }
 }
 
-
-
 export class AdminOverviewController {
-  constructor(private readonly pool: Pool, private readonly options: IdentityRouteOptions) {}
+  constructor(
+    private readonly pool: Pool,
+    private readonly options: IdentityRouteOptions,
+  ) {}
 
   async getAdminSystemHealth(request: Request, response: Response): Promise<void> {
     try {
-      if (!await requireAdmin(this.pool, request, response)) return;
+      if (!(await requireAdmin(this.pool, request, response))) return;
       await this.pool.query("SELECT 1");
 
       let redisStatus: "healthy" | "unavailable" = "unavailable";
       try {
-        redisStatus = await this.options.redisPing?.() === "PONG" ? "healthy" : "unavailable";
+        redisStatus = (await this.options.redisPing?.()) === "PONG" ? "healthy" : "unavailable";
       } catch {
         redisStatus = "unavailable";
       }
@@ -66,30 +74,54 @@ export class AdminOverviewController {
 
   async getAdminUsers(request: Request, response: Response): Promise<void> {
     try {
-      if (!await requireAdmin(this.pool, request, response)) return;
+      if (!(await requireAdmin(this.pool, request, response))) return;
       const search = typeof request.query.search === "string" ? request.query.search.trim() : "";
       const dealerId = typeof request.query.dealerId === "string" ? request.query.dealerId : "";
       const status = typeof request.query.status === "string" ? request.query.status : "";
-      const accountType = typeof request.query.accountType === "string" ? request.query.accountType : "";
+      const accountType =
+        typeof request.query.accountType === "string" ? request.query.accountType : "";
       const limitValue = Number(request.query.limit ?? 50);
       const offsetValue = Number(request.query.offset ?? 0);
-      const validUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+      const validUuid =
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
       const validStatuses = ["active", "disabled", "invited", "pending", "expired"];
-      if (search.length > 180 || (dealerId && !validUuid.test(dealerId))
-          || (status && !validStatuses.includes(status)) || (accountType && !["admin", "user"].includes(accountType))
-          || !Number.isInteger(limitValue) || limitValue < 1 || limitValue > 100
-          || !Number.isInteger(offsetValue) || offsetValue < 0 || offsetValue > 1000000) {
+      if (
+        search.length > 180 ||
+        (dealerId && !validUuid.test(dealerId)) ||
+        (status && !validStatuses.includes(status)) ||
+        (accountType && !["admin", "user"].includes(accountType)) ||
+        !Number.isInteger(limitValue) ||
+        limitValue < 1 ||
+        limitValue > 100 ||
+        !Number.isInteger(offsetValue) ||
+        offsetValue < 0 ||
+        offsetValue > 1000000
+      ) {
         response.status(400).json({ error: "Los filtros de usuarios no son válidos." });
         return;
       }
 
       const dealerDirectory = await loadAdminDealerDirectory(this.pool);
-      const dealerNames = new Map(dealerDirectory.map((dealer) => [dealer.id, dealer.name] as const));
+      const dealerNames = new Map(
+        dealerDirectory.map((dealer) => [dealer.id, dealer.name] as const),
+      );
       const clauses: string[] = [];
       const values: unknown[] = [];
-      const add = (sql: (index: number) => string, value: unknown) => { values.push(value); clauses.push(sql(values.length)); };
-      if (search) add((i) => `(display_name ILIKE $${i} OR email ILIKE $${i} OR dealers::text ILIKE $${i})`, `%${search}%`);
-      if (dealerId) add((i) => `EXISTS (SELECT 1 FROM jsonb_array_elements(dealers) AS dealer_entry(value) WHERE dealer_entry.value->>'id' = $${i})`, dealerId);
+      const add = (sql: (index: number) => string, value: unknown) => {
+        values.push(value);
+        clauses.push(sql(values.length));
+      };
+      if (search)
+        add(
+          (i) => `(display_name ILIKE $${i} OR email ILIKE $${i} OR dealers::text ILIKE $${i})`,
+          `%${search}%`,
+        );
+      if (dealerId)
+        add(
+          (i) =>
+            `EXISTS (SELECT 1 FROM jsonb_array_elements(dealers) AS dealer_entry(value) WHERE dealer_entry.value->>'id' = $${i})`,
+          dealerId,
+        );
       if (status) add((i) => `status = $${i}`, status);
       if (accountType) add((i) => `account_type = $${i}`, accountType);
       const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
@@ -119,7 +151,10 @@ export class AdminOverviewController {
           SELECT * FROM invitation_entries
         )`;
       const directoryPage = await withPlatformAdmin(this.pool, async (client) => {
-        const count = await client.query<{ total: string }>(`WITH ${directoryCte} SELECT COUNT(*)::text AS total FROM directory ${where}`, values);
+        const count = await client.query<{ total: string }>(
+          `WITH ${directoryCte} SELECT COUNT(*)::text AS total FROM directory ${where}`,
+          values,
+        );
         const entries = await client.query<AdminUserDirectoryEntry>(
           `WITH ${directoryCte}
            SELECT record_type, id, display_name, email, account_type, status, created_at, expires_at, dealers
@@ -132,10 +167,17 @@ export class AdminOverviewController {
       });
       const mappedEntries = directoryPage.entries.map((entry) => ({
         ...entry,
-        dealers: (Array.isArray(entry.dealers) ? entry.dealers as Array<{ id: string; name: string | null }> : [])
-          .map((dealer) => ({ ...dealer, name: dealerNames.get(dealer.id) ?? null })),
+        dealers: (Array.isArray(entry.dealers)
+          ? (entry.dealers as Array<{ id: string; name: string | null }>)
+          : []
+        ).map((dealer) => ({ ...dealer, name: dealerNames.get(dealer.id) ?? null })),
       }));
-      response.status(200).json({ entries: mappedEntries, total: directoryPage.total, limit: limitValue, offset: offsetValue });
+      response.status(200).json({
+        entries: mappedEntries,
+        total: directoryPage.total,
+        limit: limitValue,
+        offset: offsetValue,
+      });
     } catch {
       response.status(500).json({ error: "No pudimos cargar los usuarios de la plataforma." });
     }
@@ -143,7 +185,7 @@ export class AdminOverviewController {
 
   async getAdminAudit(request: Request, response: Response): Promise<void> {
     try {
-      if (!await requireAdmin(this.pool, request, response)) return;
+      if (!(await requireAdmin(this.pool, request, response))) return;
       const dealerId = typeof request.query.dealerId === "string" ? request.query.dealerId : "";
       const actor = typeof request.query.actor === "string" ? request.query.actor.trim() : "";
       const category = typeof request.query.category === "string" ? request.query.category : "";
@@ -152,26 +194,61 @@ export class AdminOverviewController {
       const search = typeof request.query.search === "string" ? request.query.search.trim() : "";
       const limitValue = Number(request.query.limit ?? 50);
       const offsetValue = Number(request.query.offset ?? 0);
-      const validUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-      const validDate = (value: string) => { if (!value) return true; if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false; const parsed = new Date(`${value}T00:00:00Z`); return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value; };
-      if ((dealerId && !validUuid.test(dealerId)) || (category && !["dealers", "users", "invitations", "settings", "security", "contacts"].includes(category))
-          || actor.length > 254 || search.length > 180 || !validDate(from) || !validDate(to)
-          || (from && to && from > to) || !Number.isInteger(limitValue) || limitValue < 1 || limitValue > 100
-          || !Number.isInteger(offsetValue) || offsetValue < 0 || offsetValue > 1000000) {
+      const validUuid =
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+      const validDate = (value: string) => {
+        if (!value) return true;
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+        const parsed = new Date(`${value}T00:00:00Z`);
+        return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+      };
+      if (
+        (dealerId && !validUuid.test(dealerId)) ||
+        (category &&
+          !["dealers", "users", "invitations", "settings", "security", "contacts"].includes(
+            category,
+          )) ||
+        actor.length > 254 ||
+        search.length > 180 ||
+        !validDate(from) ||
+        !validDate(to) ||
+        (from && to && from > to) ||
+        !Number.isInteger(limitValue) ||
+        limitValue < 1 ||
+        limitValue > 100 ||
+        !Number.isInteger(offsetValue) ||
+        offsetValue < 0 ||
+        offsetValue > 1000000
+      ) {
         response.status(400).json({ error: "Los filtros de auditoría no son válidos." });
         return;
       }
       const clauses: string[] = [];
       const values: unknown[] = [];
-      const add = (sql: (index: number) => string, value: unknown) => { values.push(value); clauses.push(sql(values.length)); };
+      const add = (sql: (index: number) => string, value: unknown) => {
+        values.push(value);
+        clauses.push(sql(values.length));
+      };
       if (dealerId) add((i) => `target_tenant_id = $${i}::uuid`, dealerId);
-      if (actor) add((i) => `(lower(actor_email) LIKE lower($${i}) OR lower(actor_name) LIKE lower($${i}))`, `%${actor}%`);
+      if (actor)
+        add(
+          (i) => `(lower(actor_email) LIKE lower($${i}) OR lower(actor_name) LIKE lower($${i}))`,
+          `%${actor}%`,
+        );
       if (category) add((i) => `category = $${i}`, category);
       if (from) add((i) => `created_at >= $${i}::date`, from);
       if (to) add((i) => `created_at < ($${i}::date + interval '1 day')`, to);
-      if (search) add((i) => `concat_ws(' ', actor_name, actor_email, dealer_name, action, summary, reference_id) ILIKE $${i}`, `%${search}%`);
+      if (search)
+        add(
+          (i) =>
+            `concat_ws(' ', actor_name, actor_email, dealer_name, action, summary, reference_id) ILIKE $${i}`,
+          `%${search}%`,
+        );
       const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
-      const count = await this.pool.query<{ total: string }>(`SELECT COUNT(*)::text AS total FROM public.admin_audit_events ${where}`, values);
+      const count = await this.pool.query<{ total: string }>(
+        `SELECT COUNT(*)::text AS total FROM public.admin_audit_events ${where}`,
+        values,
+      );
       const pageValues = [...values, limitValue, offsetValue];
       const events = await this.pool.query(
         `SELECT id::text, actor_email, actor_name, target_tenant_id::text AS dealer_id, dealer_name,
@@ -181,7 +258,12 @@ export class AdminOverviewController {
           LIMIT $${values.length + 1} OFFSET $${values.length + 2}`,
         pageValues,
       );
-      response.status(200).json({ events: events.rows, total: Number(count.rows[0]?.total ?? 0), limit: limitValue, offset: offsetValue });
+      response.status(200).json({
+        events: events.rows,
+        total: Number(count.rows[0]?.total ?? 0),
+        limit: limitValue,
+        offset: offsetValue,
+      });
     } catch {
       response.status(500).json({ error: "No pudimos cargar la auditoría administrativa." });
     }

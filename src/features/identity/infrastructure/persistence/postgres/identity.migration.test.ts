@@ -7,13 +7,22 @@ import { CREATE_IDENTITY_TABLES_SQL, ensureIdentityTables } from "./identity.mig
 test("identity schema separates global accounts from dealer tenants and permits one admin", () => {
   assert.match(CREATE_IDENTITY_TABLES_SQL, /CREATE TABLE IF NOT EXISTS public\.app_users/);
   assert.match(CREATE_IDENTITY_TABLES_SQL, /account_type IN \('admin', 'user'\)/);
-  assert.match(CREATE_IDENTITY_TABLES_SQL, /app_users_single_platform_admin_uq[\s\S]*WHERE account_type = 'admin'/);
+  assert.match(
+    CREATE_IDENTITY_TABLES_SQL,
+    /app_users_single_platform_admin_uq[\s\S]*WHERE account_type = 'admin'/,
+  );
   assert.match(CREATE_IDENTITY_TABLES_SQL, /public\.user_tenant_memberships/);
-  assert.match(CREATE_IDENTITY_TABLES_SQL, /CREATE UNIQUE INDEX IF NOT EXISTS user_tenant_memberships_single_dealer_uq[\s\S]*ON public\.user_tenant_memberships \(user_id\)/);
+  assert.match(
+    CREATE_IDENTITY_TABLES_SQL,
+    /CREATE UNIQUE INDEX IF NOT EXISTS user_tenant_memberships_single_dealer_uq[\s\S]*ON public\.user_tenant_memberships \(user_id\)/,
+  );
   assert.match(CREATE_IDENTITY_TABLES_SQL, /REFERENCES public\.tenants\(dealer_id\)/);
   assert.match(CREATE_IDENTITY_TABLES_SQL, /public\.app_sessions/);
   assert.match(CREATE_IDENTITY_TABLES_SQL, /token_hash TEXT NOT NULL UNIQUE/);
-  assert.match(CREATE_IDENTITY_TABLES_SQL, /ALTER TABLE public\.tenants ALTER COLUMN ghl_location_id DROP NOT NULL/);
+  assert.match(
+    CREATE_IDENTITY_TABLES_SQL,
+    /ALTER TABLE public\.tenants ALTER COLUMN ghl_location_id DROP NOT NULL/,
+  );
   assert.match(CREATE_IDENTITY_TABLES_SQL, /DROP TRIGGER IF EXISTS tenants_sync_location_route/);
   assert.match(CREATE_IDENTITY_TABLES_SQL, /public\.dealer_invitations/);
   assert.match(CREATE_IDENTITY_TABLES_SQL, /accepted_at IS NULL AND revoked_at IS NULL/);
@@ -22,13 +31,22 @@ test("identity schema separates global accounts from dealer tenants and permits 
 
 test("identity migration runs in one transaction", async () => {
   const calls: string[] = [];
-  const pool = { query: async (sql: string) => { calls.push(sql); return { rows: [] }; } } as unknown as Pool;
+  const pool = {
+    query: async (sql: string) => {
+      calls.push(sql);
+      return { rows: [] };
+    },
+  } as unknown as Pool;
   await ensureIdentityTables(pool);
   assert.deepEqual(calls, ["BEGIN", CREATE_IDENTITY_TABLES_SQL, "COMMIT"]);
 });
 
 test("admin bootstrap refuses unsupported environments and incomplete credentials", async () => {
-  const pool = { query: async () => { throw new Error("must not query"); } } as unknown as Pool;
+  const pool = {
+    query: async () => {
+      throw new Error("must not query");
+    },
+  } as unknown as Pool;
   await assert.rejects(
     bootstrapLocalAdmin(pool, { NODE_ENV: "test", BDC_ADMIN_EMAIL: "admin@example.com" }),
     /NODE_ENV=development or production/,
@@ -76,14 +94,29 @@ test("admin bootstrap is idempotent and never replaces a different production ad
     BDC_ADMIN_NAME: "Test Admin",
     BDC_ADMIN_PASSWORD_HASH: hash,
   });
-  const existingAdmin = (email: string) => ({
-    query: async () => ({ rows: [{ id: "platform-admin", email, account_type: "admin" as const }] }),
-  }) as unknown as Pool;
+  const existingAdmin = (email: string) =>
+    ({
+      query: async () => ({
+        rows: [{ id: "platform-admin", email, account_type: "admin" as const }],
+      }),
+    }) as unknown as Pool;
 
-  assert.equal(await bootstrapLocalAdmin(existingAdmin("ADMIN@example.com"), environment("development")), false);
-  assert.equal(await bootstrapLocalAdmin(existingAdmin("ADMIN@example.com"), environment("production")), false);
-  await assert.rejects(bootstrapLocalAdmin(existingAdmin("other@example.com"), environment("development")), /already exists locally/);
-  assert.equal(await bootstrapLocalAdmin(existingAdmin("other@example.com"), environment("production")), false);
+  assert.equal(
+    await bootstrapLocalAdmin(existingAdmin("ADMIN@example.com"), environment("development")),
+    false,
+  );
+  assert.equal(
+    await bootstrapLocalAdmin(existingAdmin("ADMIN@example.com"), environment("production")),
+    false,
+  );
+  await assert.rejects(
+    bootstrapLocalAdmin(existingAdmin("other@example.com"), environment("development")),
+    /already exists locally/,
+  );
+  assert.equal(
+    await bootstrapLocalAdmin(existingAdmin("other@example.com"), environment("production")),
+    false,
+  );
 });
 
 test("production admin bootstrap never elevates an existing regular account", async () => {
@@ -91,7 +124,8 @@ test("production admin bootstrap never elevates an existing regular account", as
   let insertCalled = false;
   const pool = {
     query: async (sql: string) => {
-      if (sql.startsWith("SELECT")) return { rows: [{ id: "user-id", email: "admin@example.com", account_type: "user" }] };
+      if (sql.startsWith("SELECT"))
+        return { rows: [{ id: "user-id", email: "admin@example.com", account_type: "user" }] };
       insertCalled = true;
       return { rows: [] };
     },

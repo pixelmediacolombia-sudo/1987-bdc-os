@@ -46,10 +46,16 @@ export class PolicyEngine {
       return this.stopDecision(localTimestamp, "AI stopped: compliance signal 'stop_ai' detected");
     }
     if (["denied", "revoked"].includes(context.contact.consentState.trim().toLowerCase())) {
-      return this.stopDecision(localTimestamp, `AI stopped: consent_state=${context.contact.consentState}`);
+      return this.stopDecision(
+        localTimestamp,
+        `AI stopped: consent_state=${context.contact.consentState}`,
+      );
     }
     if (lastInboundMessage && OPT_OUT_PATTERN.test(lastInboundMessage)) {
-      return this.stopDecision(localTimestamp, "AI stopped: opt-out keyword detected in latest inbound message");
+      return this.stopDecision(
+        localTimestamp,
+        "AI stopped: opt-out keyword detected in latest inbound message",
+      );
     }
 
     if (isQuietHours(now, context.tenant.timezone, context.tenant.policies.quietHours)) {

@@ -13,7 +13,10 @@ export type MetaMessagingConnection = {
 
 export interface MetaMessagingConnectionPort {
   getForTenant(tenantId: string): Promise<MetaMessagingConnection | undefined>;
-  updateHealthState(tenantId: string, healthState: MetaMessagingConnection["healthState"]): Promise<void>;
+  updateHealthState(
+    tenantId: string,
+    healthState: MetaMessagingConnection["healthState"],
+  ): Promise<void>;
 }
 
 export function senderIdForChannel(

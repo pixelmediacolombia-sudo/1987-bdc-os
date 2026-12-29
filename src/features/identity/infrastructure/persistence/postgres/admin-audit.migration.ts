@@ -50,4 +50,3 @@ CREATE TRIGGER admin_audit_events_immutable
 export async function ensureAdminAuditTable(pool: Pool): Promise<void> {
   await pool.query(CREATE_ADMIN_AUDIT_SQL);
 }
-

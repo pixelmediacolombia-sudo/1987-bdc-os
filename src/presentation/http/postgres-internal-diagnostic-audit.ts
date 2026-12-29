@@ -11,7 +11,14 @@ export class PostgresInternalDiagnosticAudit implements InternalDiagnosticAuditP
            (tenant_id, actor, request_id, method, route, remote_address)
          VALUES ($1, $2, $3, $4, $5, $6)
          RETURNING id::text AS id`,
-        [input.tenantId, input.actor, input.requestId, input.method, input.route, input.remoteAddress],
+        [
+          input.tenantId,
+          input.actor,
+          input.requestId,
+          input.method,
+          input.route,
+          input.remoteAddress,
+        ],
       );
       const id = result.rows[0]?.id;
       if (!id) throw new Error("Internal diagnostic audit insert returned no id");
@@ -31,7 +38,10 @@ export class PostgresInternalDiagnosticAudit implements InternalDiagnosticAuditP
     });
   }
 
-  private async withTenantContext<T>(tenantId: string, operation: (client: import("pg").PoolClient) => Promise<T>): Promise<T> {
+  private async withTenantContext<T>(
+    tenantId: string,
+    operation: (client: import("pg").PoolClient) => Promise<T>,
+  ): Promise<T> {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");

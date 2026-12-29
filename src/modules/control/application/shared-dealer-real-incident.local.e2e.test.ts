@@ -23,58 +23,87 @@ const messages = [
   "Si no te he dicho que auto es",
 ];
 
-test("LOCAL DB E2E: reproduce la captura y no repite ni inventa categoría", { skip: !DATABASE_URL }, async () => {
-  const pool = createPostgresPool(DATABASE_URL as string, false);
-  const outbound: string[] = [];
-  try {
-    await seed(pool);
-    const hydrator = new ConversationHydrator(new PostgresHydrationRepository(pool), new LocalPolicyPackProvider());
-    const fakeOutbound = {
-      sendSofiaResponse: async (input: { content: string }) => {
-        outbound.push(input.content);
-        return { providerMessageId: `local-incident-${outbound.length}` };
-      },
-    } as unknown as QualificationFlowService;
-    const orchestrator = new HydratingInboundConversationOrchestrator(
-      hydrator,
-      fakeOutbound,
-      { engine: new SofiaConversationEngine(), repository: new PostgresSofiaStateRepository(pool), dealerName: "Dealer Demo Inc." },
-      undefined,
-      false,
-      { info: () => undefined, error: (message) => { throw new Error(message); } },
-    );
+test(
+  "LOCAL DB E2E: reproduce la captura y no repite ni inventa categoría",
+  { skip: !DATABASE_URL },
+  async () => {
+    const pool = createPostgresPool(DATABASE_URL as string, false);
+    const outbound: string[] = [];
+    try {
+      await seed(pool);
+      const hydrator = new ConversationHydrator(
+        new PostgresHydrationRepository(pool),
+        new LocalPolicyPackProvider(),
+      );
+      const fakeOutbound = {
+        sendSofiaResponse: async (input: { content: string }) => {
+          outbound.push(input.content);
+          return { providerMessageId: `local-incident-${outbound.length}` };
+        },
+      } as unknown as QualificationFlowService;
+      const orchestrator = new HydratingInboundConversationOrchestrator(
+        hydrator,
+        fakeOutbound,
+        {
+          engine: new SofiaConversationEngine(),
+          repository: new PostgresSofiaStateRepository(pool),
+          dealerName: "Dealer Demo Inc.",
+        },
+        undefined,
+        false,
+        {
+          info: () => undefined,
+          error: (message) => {
+            throw new Error(message);
+          },
+        },
+      );
 
-    for (const [index, message] of messages.entries()) {
-      await orchestrator.process({
-        tenantId: TENANT_ID,
-        contactId: CONTACT_ID,
-        consolidatedText: message,
-        messages: [{ externalId: `incident-${index + 1}`, contactId: CONTACT_ID, channel: "whatsapp", content: message, semanticHash: `incident-${index + 1}`, receivedAt: new Date().toISOString() }],
-      });
+      for (const [index, message] of messages.entries()) {
+        await orchestrator.process({
+          tenantId: TENANT_ID,
+          contactId: CONTACT_ID,
+          consolidatedText: message,
+          messages: [
+            {
+              externalId: `incident-${index + 1}`,
+              contactId: CONTACT_ID,
+              channel: "whatsapp",
+              content: message,
+              semanticHash: `incident-${index + 1}`,
+              receivedAt: new Date().toISOString(),
+            },
+          ],
+        });
+      }
+
+      assert.equal(outbound.length, messages.length);
+      assert.doesNotMatch(outbound[0] ?? "", /\$1,?500|Quiero financiar un auto|sedan|sedán/i);
+      assert.match(outbound[1] ?? "", /¿Qué vehículo está buscando financiar\?/i);
+      assert.match(outbound[2] ?? "", /Andrés/i);
+      assert.match(outbound[3] ?? "", /toda la razón|carro.*SUV.*troca/i);
+      assert.notEqual(outbound[4], outbound[3]);
+      assert.match(outbound[4] ?? "", /vehículo|carro|SUV|troca/i);
+
+      const state = await pool.query<{ fields: Record<string, unknown>; last_response: string }>(
+        "SELECT fields, last_response FROM public.sofia_conversation_state WHERE tenant_id = $1::uuid AND contact_id = $2::uuid",
+        [TENANT_ID, CONTACT_UUID],
+      );
+      assert.equal(state.rows[0]?.fields.vehicle_category, undefined);
+      assert.equal(state.rows[0]?.fields.vehicle_model_interest, undefined);
+      assert.equal(state.rows[0]?.fields.contact_name, "Andrés");
+      assert.equal(state.rows[0]?.last_response, outbound[4]);
+      console.log(
+        `LOCAL_REAL_INCIDENT ${JSON.stringify({ policyVersion: "shared_dealer_v1", turns: messages.length, outbound: outbound.length, categoryAfterCorrection: state.rows[0]?.fields.vehicle_category ?? null })}`,
+      );
+    } finally {
+      await pool
+        .query("DELETE FROM public.tenants WHERE dealer_id = $1::uuid", [TENANT_ID])
+        .catch(() => undefined);
+      await pool.end();
     }
-
-    assert.equal(outbound.length, messages.length);
-    assert.doesNotMatch(outbound[0] ?? "", /\$1,?500|Quiero financiar un auto|sedan|sedán/i);
-    assert.match(outbound[1] ?? "", /¿Qué vehículo está buscando financiar\?/i);
-    assert.match(outbound[2] ?? "", /Andrés/i);
-    assert.match(outbound[3] ?? "", /toda la razón|carro.*SUV.*troca/i);
-    assert.notEqual(outbound[4], outbound[3]);
-    assert.match(outbound[4] ?? "", /vehículo|carro|SUV|troca/i);
-
-    const state = await pool.query<{ fields: Record<string, unknown>; last_response: string }>(
-      "SELECT fields, last_response FROM public.sofia_conversation_state WHERE tenant_id = $1::uuid AND contact_id = $2::uuid",
-      [TENANT_ID, CONTACT_UUID],
-    );
-    assert.equal(state.rows[0]?.fields.vehicle_category, undefined);
-    assert.equal(state.rows[0]?.fields.vehicle_model_interest, undefined);
-    assert.equal(state.rows[0]?.fields.contact_name, "Andrés");
-    assert.equal(state.rows[0]?.last_response, outbound[4]);
-    console.log(`LOCAL_REAL_INCIDENT ${JSON.stringify({ policyVersion: "shared_dealer_v1", turns: messages.length, outbound: outbound.length, categoryAfterCorrection: state.rows[0]?.fields.vehicle_category ?? null })}`);
-  } finally {
-    await pool.query("DELETE FROM public.tenants WHERE dealer_id = $1::uuid", [TENANT_ID]).catch(() => undefined);
-    await pool.end();
-  }
-});
+  },
+);
 
 async function seed(pool: Pool): Promise<void> {
   await pool.query("DELETE FROM public.tenants WHERE dealer_id = $1::uuid", [TENANT_ID]);

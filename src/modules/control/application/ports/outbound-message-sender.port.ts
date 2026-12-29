@@ -1,6 +1,7 @@
 import type { OutboundMessageRegistryEntry } from "@/modules/control/application/ports/outbound-message-registry.port";
 
-export type OutboundMessageChannel = "SMS" | "Email" | "WhatsApp" | "IG" | "FB" | "Custom" | "Live_Chat" | "InternalComment";
+export type OutboundMessageChannel =
+  "SMS" | "Email" | "WhatsApp" | "IG" | "FB" | "Custom" | "Live_Chat" | "InternalComment";
 
 import type { MediaFile } from "@/modules/media/domain/conversation-media";
 
@@ -18,7 +19,10 @@ export type ProviderOutboundMessage = {
   providerStatus?: string;
 };
 
-export type PreparedOutboundMessage = { send: () => Promise<ProviderOutboundMessage>; onFailure: (error: unknown) => Promise<void> };
+export type PreparedOutboundMessage = {
+  send: () => Promise<ProviderOutboundMessage>;
+  onFailure: (error: unknown) => Promise<void>;
+};
 
 export interface OutboundMessageProviderPort {
   prepareSend?(input: OutboundMessageRequest): Promise<PreparedOutboundMessage>;
@@ -26,7 +30,10 @@ export interface OutboundMessageProviderPort {
 }
 
 export class RetryableOutboundMessageError extends Error {
-  constructor(message: string, readonly retryAfterSeconds?: number) {
+  constructor(
+    message: string,
+    readonly retryAfterSeconds?: number,
+  ) {
     super(message);
     this.name = "RetryableOutboundMessageError";
   }

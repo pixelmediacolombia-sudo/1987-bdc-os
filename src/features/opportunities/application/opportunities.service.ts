@@ -1,5 +1,5 @@
 export const OPPORTUNITY_STAGES = ["new", "working", "closing", "won", "lost"] as const;
-export type OpportunityStage = typeof OPPORTUNITY_STAGES[number];
+export type OpportunityStage = (typeof OPPORTUNITY_STAGES)[number];
 
 export const DEFAULT_OPPORTUNITY_STAGES = [
   { stageKey: "new", label: "Nuevo", position: 0 },
@@ -11,6 +11,6 @@ export const DEFAULT_OPPORTUNITY_STAGES = [
 
 export function parseOpportunityStage(value: unknown): OpportunityStage | undefined {
   return typeof value === "string" && (OPPORTUNITY_STAGES as readonly string[]).includes(value)
-    ? value as OpportunityStage
+    ? (value as OpportunityStage)
     : undefined;
 }

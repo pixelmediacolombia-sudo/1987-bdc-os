@@ -8,12 +8,7 @@ export type WebhookProcessResult = {
 };
 
 export type WebhookStage =
-  | "received"
-  | "policy_pending"
-  | "policy_applied"
-  | "suppression_applied"
-  | "processed"
-  | "failed";
+  "received" | "policy_pending" | "policy_applied" | "suppression_applied" | "processed" | "failed";
 
 export type WebhookStageClaim = {
   tenantId: string;

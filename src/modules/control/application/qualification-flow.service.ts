@@ -60,7 +60,9 @@ export class QualificationFlowService {
     return this.sendAuthorizedReply(input);
   }
 
-  private async sendAuthorizedReply(input: OutboundMessageRequest): Promise<ProviderOutboundMessage> {
+  private async sendAuthorizedReply(
+    input: OutboundMessageRequest,
+  ): Promise<ProviderOutboundMessage> {
     const decision = await this.policyEvaluator.evaluateForContact({
       tenantId: input.tenantId,
       providerContactId: input.contactId,
@@ -70,7 +72,10 @@ export class QualificationFlowService {
     });
     if (decision.replyBlocked || !decision.allowedActions?.includes("REPLY")) {
       const action = decision.selectedAction === "HANDOFF" ? "HANDOFF" : "WAIT";
-      throw new OutboundMessageRejectedError(action, `Final outbound policy blocked Sofia response: ${decision.reason}`);
+      throw new OutboundMessageRejectedError(
+        action,
+        `Final outbound policy blocked Sofia response: ${decision.reason}`,
+      );
     }
     return this.outboundSender.send(input);
   }

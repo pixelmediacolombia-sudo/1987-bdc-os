@@ -35,7 +35,4 @@ export const QUIET_HOURS_ACTIONS: readonly NextBestAction[] = [
   "HANDOFF",
 ] as const;
 
-export const FINANCIAL_BOUNDARY_ACTIONS: readonly NextBestAction[] = [
-  "HANDOFF",
-  "REPLY",
-] as const;
+export const FINANCIAL_BOUNDARY_ACTIONS: readonly NextBestAction[] = ["HANDOFF", "REPLY"] as const;

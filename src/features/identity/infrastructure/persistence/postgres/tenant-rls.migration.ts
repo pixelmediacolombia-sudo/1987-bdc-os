@@ -132,5 +132,3 @@ CREATE POLICY user_tenant_memberships_write_scope ON public.user_tenant_membersh
 export async function ensureTenantRowLevelSecurity(pool: Pool): Promise<void> {
   await pool.query(TENANT_RLS_SQL);
 }
-
-

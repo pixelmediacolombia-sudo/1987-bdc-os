@@ -25,9 +25,10 @@ async function withTransaction<T>(
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    const contextQuery = setting === "app.tenant_id"
-      ? "SELECT set_config('app.tenant_id', $1, true)"
-      : "SELECT set_config('app.user_id', $1, true)";
+    const contextQuery =
+      setting === "app.tenant_id"
+        ? "SELECT set_config('app.tenant_id', $1, true)"
+        : "SELECT set_config('app.user_id', $1, true)";
     await client.query(contextQuery, [value]);
     const result = await action(client);
     await client.query("COMMIT");

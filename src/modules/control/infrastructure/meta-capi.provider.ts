@@ -45,16 +45,16 @@ export class MetaCapiProvider {
         { headers: { Accept: "application/json", "Content-Type": "application/json" } },
       );
       if (response.data?.events_received !== input.payload.data.length) {
-        throw new QualificationDeliveryError("Meta CAPI did not confirm every submitted event", 502);
+        throw new QualificationDeliveryError(
+          "Meta CAPI did not confirm every submitted event",
+          502,
+        );
       }
       return { ...(response.data.fbtrace_id ? { fbtraceId: response.data.fbtrace_id } : {}) };
     } catch (error) {
       if (axios.isAxiosError(error)) {
         const status = error.response?.status;
-        throw new QualificationDeliveryError(
-          "Meta CAPI request failed",
-          status,
-        );
+        throw new QualificationDeliveryError("Meta CAPI request failed", status);
       }
       throw error;
     }

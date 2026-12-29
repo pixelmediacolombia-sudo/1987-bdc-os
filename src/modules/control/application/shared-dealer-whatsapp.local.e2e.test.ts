@@ -80,10 +80,19 @@ test(
       const orchestrator = new HydratingInboundConversationOrchestrator(
         hydrator,
         fakeLocalOutbound,
-        { engine: new SofiaConversationEngine(), repository: new PostgresSofiaStateRepository(pool), dealerName: "Dealer Demo Inc." },
+        {
+          engine: new SofiaConversationEngine(),
+          repository: new PostgresSofiaStateRepository(pool),
+          dealerName: "Dealer Demo Inc.",
+        },
         questionLedger,
         true,
-        { info: () => undefined, error: (message) => { throw new Error(message); } },
+        {
+          info: () => undefined,
+          error: (message) => {
+            throw new Error(message);
+          },
+        },
       );
 
       const spanishResponses = await runCustomerConversation(pool, orchestrator, {
@@ -106,7 +115,11 @@ test(
 
       assert.equal(spanishResponses.length, 8);
       assert.match(spanishResponses[0] ?? "", /requisitos|documentos|identificación|comprobante/i);
-      assert.doesNotMatch(spanishResponses[0] ?? "", /2,?500/, "no down-payment minimum is configured for this dealer");
+      assert.doesNotMatch(
+        spanishResponses[0] ?? "",
+        /2,?500/,
+        "no down-payment minimum is configured for this dealer",
+      );
       assert.match(spanishResponses[2] ?? "", /mil|1,?000|2,?500|llegar/i);
       assert.match(spanishResponses[4] ?? "", /mensualidad|números exactos/i);
       assert.match(spanishResponses[5] ?? "", /revisando opciones|cuando esté listo/i);
@@ -156,7 +169,10 @@ test(
       assert.equal(unknownModelResponses.length, 7);
       assert.match(unknownModelResponses[0] ?? "", /qué vehículo|qué carro|SUV/i);
       assert.match(unknownModelResponses[2] ?? "", /identificación|comprobante/i);
-      assert.doesNotMatch(unknownModelResponses[6] ?? "", /¿En cuánto tiempo|¿Le interesaría venir/i);
+      assert.doesNotMatch(
+        unknownModelResponses[6] ?? "",
+        /¿En cuánto tiempo|¿Le interesaría venir/i,
+      );
       assertNoRepeatedResponseLines(unknownModelResponses);
 
       const coSignerResponses = await runCustomerConversation(pool, orchestrator, {
@@ -176,8 +192,15 @@ test(
         ],
       });
       assert.equal(coSignerResponses.length, 7);
-      assert.match(coSignerResponses[0] ?? "", /crédito sea limitado|crédito.*limitado|requisitos exactos/i);
-      assert.doesNotMatch(coSignerResponses[0] ?? "", /2,?500/, "no down-payment minimum is configured for this dealer");
+      assert.match(
+        coSignerResponses[0] ?? "",
+        /crédito sea limitado|crédito.*limitado|requisitos exactos/i,
+      );
+      assert.doesNotMatch(
+        coSignerResponses[0] ?? "",
+        /2,?500/,
+        "no down-payment minimum is configured for this dealer",
+      );
       assert.match(coSignerResponses[2] ?? "", /parte de pago|carro/i);
       assert.match(coSignerResponses[6] ?? "", /asesor|información|gerente/i);
       assertNoRepeatedResponseLines(coSignerResponses);
@@ -200,7 +223,11 @@ test(
       assert.equal(typoResponses.length, 6);
       assert.match(typoResponses[0] ?? "", /identificación|comprobante|requisitos/i);
       assert.match(typoResponses[2] ?? "", /1,?000.*enganche/i);
-      assert.doesNotMatch(typoResponses[2] ?? "", /2,?500/, "no down-payment minimum is configured for this dealer");
+      assert.doesNotMatch(
+        typoResponses[2] ?? "",
+        /2,?500/,
+        "no down-payment minimum is configured for this dealer",
+      );
       assert.match(typoResponses[3] ?? "", /mensualidad|números exactos|primera vez/i);
       assertNoRepeatedResponseLines(typoResponses);
 
@@ -254,7 +281,10 @@ test(
         ],
       });
       assert.equal(familyTradeInResponses.length, 6);
-      assert.match(familyTradeInResponses[0] ?? "", /confirmo con el asesor|información pendiente/i);
+      assert.match(
+        familyTradeInResponses[0] ?? "",
+        /confirmo con el asesor|información pendiente/i,
+      );
       assert.doesNotMatch(familyTradeInResponses[0] ?? "", /8606 Wise|Baltimore/i);
       assert.match(familyTradeInResponses[2] ?? "", /mensualidad|números exactos|parte de pago/i);
       assert.doesNotMatch(familyTradeInResponses[2] ?? "", /¿Con cuánto|¿Tiene un vehículo/i);
@@ -289,7 +319,12 @@ test(
       assert.ok(outbound.every((message) => message.channel === "WhatsApp"));
       assert.ok(outbound.every((message) => message.tenantId === TENANT_ID));
       assert.ok(outbound.every((message) => message.content.trim().length > 0));
-      const qualificationRows = await pool.query<{ event_name: string; status: string; ctwa_clid: string | null; payload_sent: Record<string, unknown> }>(
+      const qualificationRows = await pool.query<{
+        event_name: string;
+        status: string;
+        ctwa_clid: string | null;
+        payload_sent: Record<string, unknown>;
+      }>(
         `SELECT event.event_name, event.status, contact.ctwa_clid, event.payload_sent
            FROM public.capi_events AS event
            JOIN public.contacts AS contact ON contact.id = event.contact_id
@@ -297,9 +332,18 @@ test(
           ORDER BY contact.provider_contact_id`,
         [TENANT_ID],
       );
-      assert.ok(stateRows.rows.every((row) => row.lead_level !== "A"), "a dealer without a minimum cannot qualify a lead as A");
-      assert.equal(qualificationRows.rowCount, 0, "no qualification event is queued without an A lead");
-      console.log(`LOCAL_WHATSAPP_SIMULATION ${JSON.stringify({ ids: { tenantId: TENANT_ID, contacts: [CONTACT_ONE_ID, CONTACT_TWO_ID, CONTACT_THREE_ID, CONTACT_FOUR_ID, CONTACT_FIVE_ID, CONTACT_SIX_ID, CONTACT_SEVEN_ID, CONTACT_EIGHT_ID] }, conversations: [spanishResponses.length, englishResponses.length, unknownModelResponses.length, coSignerResponses.length, typoResponses.length, terseResponses.length, selfEmployedResponses.length, familyTradeInResponses.length], outboundCaptured: outbound.length, stateLevels: stateRows.rows.map((row) => row.lead_level) })}`);
+      assert.ok(
+        stateRows.rows.every((row) => row.lead_level !== "A"),
+        "a dealer without a minimum cannot qualify a lead as A",
+      );
+      assert.equal(
+        qualificationRows.rowCount,
+        0,
+        "no qualification event is queued without an A lead",
+      );
+      console.log(
+        `LOCAL_WHATSAPP_SIMULATION ${JSON.stringify({ ids: { tenantId: TENANT_ID, contacts: [CONTACT_ONE_ID, CONTACT_TWO_ID, CONTACT_THREE_ID, CONTACT_FOUR_ID, CONTACT_FIVE_ID, CONTACT_SIX_ID, CONTACT_SEVEN_ID, CONTACT_EIGHT_ID] }, conversations: [spanishResponses.length, englishResponses.length, unknownModelResponses.length, coSignerResponses.length, typoResponses.length, terseResponses.length, selfEmployedResponses.length, familyTradeInResponses.length], outboundCaptured: outbound.length, stateLevels: stateRows.rows.map((row) => row.lead_level) })}`,
+      );
     } finally {
       try {
         await pool.query("DELETE FROM public.tenants WHERE dealer_id = $1::uuid", [TENANT_ID]);
@@ -312,7 +356,10 @@ test(
 
 function assertNoRepeatedResponseLines(responses: string[]): void {
   for (const response of responses) {
-    const lines = response.split("\n").map((line) => line.trim()).filter(Boolean);
+    const lines = response
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean);
     assert.equal(new Set(lines).size, lines.length, `Respuesta repetida: ${response}`);
   }
   for (let index = 1; index < responses.length; index += 1) {
@@ -323,7 +370,14 @@ function assertNoRepeatedResponseLines(responses: string[]): void {
 async function runCustomerConversation(
   pool: Pool,
   orchestrator: HydratingInboundConversationOrchestrator,
-  input: { contactId: string; conversationId: string; conversationUuid: string; phone: string; language: string; messages: string[] },
+  input: {
+    contactId: string;
+    conversationId: string;
+    conversationUuid: string;
+    phone: string;
+    language: string;
+    messages: string[];
+  },
 ): Promise<string[]> {
   const responses: string[] = [];
   for (const [index, content] of input.messages.entries()) {
@@ -347,7 +401,12 @@ async function runCustomerConversation(
       [TENANT_ID, input.conversationUuid, content, message.receivedAt],
     );
     const localFlow = orchestrator as unknown as { process: (value: unknown) => Promise<void> };
-    await localFlow.process({ tenantId: TENANT_ID, contactId: input.contactId, messages: [message], consolidatedText: content });
+    await localFlow.process({
+      tenantId: TENANT_ID,
+      contactId: input.contactId,
+      messages: [message],
+      consolidatedText: content,
+    });
     const current = await latestLocalResponse(pool, input.contactId);
     if (!current) throw new Error(`No se generó respuesta local en turno ${index + 1}: ${content}`);
     responses.push(current);
@@ -365,19 +424,28 @@ async function runCustomerConversation(
 async function runBurstCustomerConversation(
   pool: Pool,
   orchestrator: HydratingInboundConversationOrchestrator,
-  input: { contactId: string; conversationId: string; conversationUuid: string; phone: string; language: string; messages: string[] },
+  input: {
+    contactId: string;
+    conversationId: string;
+    conversationUuid: string;
+    phone: string;
+    language: string;
+    messages: string[];
+  },
 ): Promise<string[]> {
-  const messages = input.messages.map((content, index): InboundMessage & { receivedAt: string } => ({
-    externalId: `meta-test-wa-burst-${input.contactId}-${String(index + 1).padStart(3, "0")}`,
-    providerMessageId: `meta-test-provider-burst-message-${input.contactId}-${index + 1}`,
-    contactId: input.contactId,
-    conversationId: input.conversationId,
-    phone: input.phone,
-    channel: "WhatsApp",
-    content,
-    semanticHash: createHash("sha256").update(content, "utf8").digest("hex"),
-    receivedAt: new Date(Date.UTC(2026, 7, 30, 17, index)).toISOString(),
-  }));
+  const messages = input.messages.map(
+    (content, index): InboundMessage & { receivedAt: string } => ({
+      externalId: `meta-test-wa-burst-${input.contactId}-${String(index + 1).padStart(3, "0")}`,
+      providerMessageId: `meta-test-provider-burst-message-${input.contactId}-${index + 1}`,
+      contactId: input.contactId,
+      conversationId: input.conversationId,
+      phone: input.phone,
+      channel: "WhatsApp",
+      content,
+      semanticHash: createHash("sha256").update(content, "utf8").digest("hex"),
+      receivedAt: new Date(Date.UTC(2026, 7, 30, 17, index)).toISOString(),
+    }),
+  );
   for (const message of messages) {
     await pool.query(
       `INSERT INTO public.messages (tenant_id, conversation_id, direction, sender_type, content, created_at)

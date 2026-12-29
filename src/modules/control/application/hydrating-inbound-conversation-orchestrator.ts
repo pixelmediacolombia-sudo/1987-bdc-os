@@ -1,11 +1,18 @@
 import { createHash, randomUUID } from "node:crypto";
 import { safeCorrelationId, safeErrorLabel } from "@/infrastructure/logging/safe-error";
 import { ConversationHydrator } from "@/modules/memory/application/conversation-hydrator";
-import type { ConsolidatedInboundConversation, InboundConversationOrchestratorPort } from "@/modules/control/application/ports/inbound-conversation-orchestrator.port";
+import type {
+  ConsolidatedInboundConversation,
+  InboundConversationOrchestratorPort,
+} from "@/modules/control/application/ports/inbound-conversation-orchestrator.port";
 import { QualificationFlowService } from "@/modules/control/application/qualification-flow.service";
 import type { SofiaStateRepositoryPort } from "@/modules/control/application/ports/sofia-state-repository.port";
 import type { OutboundMessageChannel } from "@/modules/control/application/ports/outbound-message-sender.port";
-import { SofiaConversationEngine, sofiaPolicyFromPolicyPack, type SofiaFacts } from "@/modules/decisions/domain/sofia-conversation";
+import {
+  SofiaConversationEngine,
+  sofiaPolicyFromPolicyPack,
+  type SofiaFacts,
+} from "@/modules/decisions/domain/sofia-conversation";
 import type { QuestionLedgerService } from "@/modules/decisions/application/QuestionLedgerService";
 import {
   OutboundMessageDeliveryUncertainError,
@@ -31,7 +38,11 @@ export class HydratingInboundConversationOrchestrator implements InboundConversa
   constructor(
     private readonly hydrator: ConversationHydrator,
     private readonly qualificationFlow?: QualificationFlowService,
-    private readonly sofia?: { engine: SofiaConversationEngine; repository: SofiaStateRepositoryPort; dealerName?: string },
+    private readonly sofia?: {
+      engine: SofiaConversationEngine;
+      repository: SofiaStateRepositoryPort;
+      dealerName?: string;
+    },
     private readonly qualificationLedger?: QuestionLedgerService,
     private readonly qualificationSignalEnabled = false,
     private readonly logger: SofiaConversationLogger = defaultLogger,
@@ -42,8 +53,14 @@ export class HydratingInboundConversationOrchestrator implements InboundConversa
   async process(input: ConsolidatedInboundConversation): Promise<void> {
     const contactCorrelation = safeCorrelationId(input.tenantId + ":" + input.contactId);
     const context = await this.hydrator.hydrate(input.tenantId, input.contactId);
-    if (context.conversation.state !== "open" || context.conversation.assistanceMode === "human" || context.contact.consentState === "denied") {
-      this.logger.info(`Sofia inbound skipped tenant=${input.tenantId} correlation=${contactCorrelation} reason=conversation_paused`);
+    if (
+      context.conversation.state !== "open" ||
+      context.conversation.assistanceMode === "human" ||
+      context.contact.consentState === "denied"
+    ) {
+      this.logger.info(
+        `Sofia inbound skipped tenant=${input.tenantId} correlation=${contactCorrelation} reason=conversation_paused`,
+      );
       return;
     }
 
@@ -62,47 +79,65 @@ export class HydratingInboundConversationOrchestrator implements InboundConversa
     if (sofiaEnabledForTenant && this.sofia) {
       const dealerName = context.tenant.dealerName ?? this.sofia.dealerName;
       if (!dealerName) {
-        this.logger.info(`Sofia inbound skipped dealer=${context.tenant.id} correlation=${contactCorrelation} reason=dealer_not_identified`);
+        this.logger.info(
+          `Sofia inbound skipped dealer=${context.tenant.id} correlation=${contactCorrelation} reason=dealer_not_identified`,
+        );
         return;
       }
       const previous = await this.sofia.repository.load(input.tenantId, input.contactId);
-      const engine = this.sofia.engine.withPolicy(sofiaPolicyFromPolicyPack(context.tenant.policies));
+      const engine = this.sofia.engine.withPolicy(
+        sofiaPolicyFromPolicyPack(context.tenant.policies),
+      );
       const priorFacts = {
         ...(previous?.facts ?? {}),
         ...factsFromContext(context.activeFacts),
       };
-      const ruleTurn = (facts: SofiaFacts) => engine.processTurn({
-        dealerName,
-        latestMessage: input.consolidatedText,
-        contactChannel: input.messages.at(-1)?.channel,
-        language: context.contact.preferredLanguage,
-        priorFacts: facts,
-        mediaContext: input.mediaContext,
-        turnCount: (previous?.turnCount ?? 0) + 1,
-        isFirstTurn: !previous,
-        lastResponse: previous?.lastResponse,
-      });
-      const aiShadowEnabled = Boolean(this.conversationalAi && tenantFlags.conversationalAiShadowEnabled);
+      const ruleTurn = (facts: SofiaFacts) =>
+        engine.processTurn({
+          dealerName,
+          latestMessage: input.consolidatedText,
+          contactChannel: input.messages.at(-1)?.channel,
+          language: context.contact.preferredLanguage,
+          priorFacts: facts,
+          mediaContext: input.mediaContext,
+          turnCount: (previous?.turnCount ?? 0) + 1,
+          isFirstTurn: !previous,
+          lastResponse: previous?.lastResponse,
+        });
+      const aiShadowEnabled = Boolean(
+        this.conversationalAi && tenantFlags.conversationalAiShadowEnabled,
+      );
       let result = ruleTurn(priorFacts);
       if (aiShadowEnabled && this.conversationalAi) {
         try {
           const aiResult = await this.conversationalAi.process({
             tenantId: input.tenantId,
             contactId: input.contactId,
-            ...(input.messages.at(-1)?.externalId ? { inboundExternalId: input.messages.at(-1)?.externalId } : {}),
+            ...(input.messages.at(-1)?.externalId
+              ? { inboundExternalId: input.messages.at(-1)?.externalId }
+              : {}),
             latestMessage: input.consolidatedText,
-            transcript: context.transcript.map((message) => ({ direction: message.direction, content: message.content })),
+            transcript: context.transcript.map((message) => ({
+              direction: message.direction,
+              content: message.content,
+            })),
             channel: input.messages.at(-1)?.channel ?? context.conversation.channel,
             language: context.contact.preferredLanguage,
             dealerName,
             priorFacts,
-            missingObjectives: context.objectivesLedger.filter((objective) => !objective.answered && !objective.skipped).map((objective) => objective.objectiveType),
+            missingObjectives: context.objectivesLedger
+              .filter((objective) => !objective.answered && !objective.skipped)
+              .map((objective) => objective.objectiveType),
             ruleTurn,
           });
           result = aiResult.ruleResult;
-          this.logger.info(`Sofia conversational shadow tenant=${input.tenantId} correlation=${contactCorrelation} extraction=${aiResult.extractionSucceeded ? "ok" : "fallback"} response_source=${aiResult.responseSource} issues=${aiResult.extractionIssues.length}`);
+          this.logger.info(
+            `Sofia conversational shadow tenant=${input.tenantId} correlation=${contactCorrelation} extraction=${aiResult.extractionSucceeded ? "ok" : "fallback"} response_source=${aiResult.responseSource} issues=${aiResult.extractionIssues.length}`,
+          );
         } catch {
-          this.logger.error(`Sofia conversational shadow failed tenant=${input.tenantId} correlation=${contactCorrelation}; deterministic response retained`);
+          this.logger.error(
+            `Sofia conversational shadow failed tenant=${input.tenantId} correlation=${contactCorrelation}; deterministic response retained`,
+          );
         }
       }
       const inboundChannel = input.messages.at(-1)?.channel ?? "missing";
@@ -119,8 +154,12 @@ export class HydratingInboundConversationOrchestrator implements InboundConversa
         turnCount: (previous?.turnCount ?? 0) + 1,
         facts: result.facts,
         leadLevel: result.leadLevel,
-        ...(result.facts.push_accepted === undefined ? {} : { pushAccepted: result.facts.push_accepted }),
-        ...(result.facts.has_trade_in === undefined ? {} : { hasTradeIn: result.facts.has_trade_in }),
+        ...(result.facts.push_accepted === undefined
+          ? {}
+          : { pushAccepted: result.facts.push_accepted }),
+        ...(result.facts.has_trade_in === undefined
+          ? {}
+          : { hasTradeIn: result.facts.has_trade_in }),
         hardRuleFailure: result.hardRuleFailure,
         ...(result.response ? { lastResponse: result.response } : {}),
       });
@@ -128,19 +167,19 @@ export class HydratingInboundConversationOrchestrator implements InboundConversa
       // commercial review may advance the commercial state; PO-M03 owns any
       // later CAPI signal from that state.
       let handoffFailed = false;
-      if (
-        handoffRequested &&
-        qualificationFlowEnabledForTenant &&
-        this.qualificationFlow
-      ) {
-        const handoffDecision = typeof this.qualificationFlow.authorizeHandoff === "function"
-          ? await this.qualificationFlow.authorizeHandoff({
-              tenantId: input.tenantId,
-              contactId: input.contactId,
-              externalId: input.messages.at(-1)?.externalId,
-            })
-          : { selectedAction: "HANDOFF" as const, allowedActions: ["HANDOFF" as const] };
-        if (handoffDecision.selectedAction === "STOP" || !handoffDecision.allowedActions.includes("HANDOFF")) {
+      if (handoffRequested && qualificationFlowEnabledForTenant && this.qualificationFlow) {
+        const handoffDecision =
+          typeof this.qualificationFlow.authorizeHandoff === "function"
+            ? await this.qualificationFlow.authorizeHandoff({
+                tenantId: input.tenantId,
+                contactId: input.contactId,
+                externalId: input.messages.at(-1)?.externalId,
+              })
+            : { selectedAction: "HANDOFF" as const, allowedActions: ["HANDOFF" as const] };
+        if (
+          handoffDecision.selectedAction === "STOP" ||
+          !handoffDecision.allowedActions.includes("HANDOFF")
+        ) {
           this.logger.info(
             `Sofia handoff suppressed tenant=${input.tenantId} correlation=${contactCorrelation} reason=not_allowed`,
           );
@@ -150,22 +189,35 @@ export class HydratingInboundConversationOrchestrator implements InboundConversa
               turnCount: (previous?.turnCount ?? 0) + 1,
               facts: { ...result.facts, handoff_completed: true },
               leadLevel: result.leadLevel,
-              ...(result.facts.push_accepted === undefined ? {} : { pushAccepted: result.facts.push_accepted }),
-              ...(result.facts.has_trade_in === undefined ? {} : { hasTradeIn: result.facts.has_trade_in }),
+              ...(result.facts.push_accepted === undefined
+                ? {}
+                : { pushAccepted: result.facts.push_accepted }),
+              ...(result.facts.has_trade_in === undefined
+                ? {}
+                : { hasTradeIn: result.facts.has_trade_in }),
               hardRuleFailure: result.hardRuleFailure,
               ...(result.response ? { lastResponse: result.response } : {}),
             });
-            this.logger.info(`Sofia internal qualification handoff recorded tenant=${input.tenantId} correlation=${contactCorrelation} stage=Calificado`);
+            this.logger.info(
+              `Sofia internal qualification handoff recorded tenant=${input.tenantId} correlation=${contactCorrelation} stage=Calificado`,
+            );
           } catch (error) {
             handoffFailed = true;
-            this.logger.error(`Sofia qualification handoff failed tenant=${input.tenantId} correlation=${contactCorrelation} code=${safeErrorLabel(error)}`);
+            this.logger.error(
+              `Sofia qualification handoff failed tenant=${input.tenantId} correlation=${contactCorrelation} code=${safeErrorLabel(error)}`,
+            );
           }
         }
       }
       if (handoffFailed) return;
       const outboundChannel = toOutboundChannel(input.messages.at(-1)?.channel);
       const correlationId = input.messages.at(-1)?.externalId || randomUUID();
-      if (response && outboundChannel && qualificationFlowEnabledForTenant && this.qualificationFlow) {
+      if (
+        response &&
+        outboundChannel &&
+        qualificationFlowEnabledForTenant &&
+        this.qualificationFlow
+      ) {
         try {
           await this.qualificationFlow.sendSofiaResponse({
             conversationId: context.conversation.id,
@@ -177,7 +229,9 @@ export class HydratingInboundConversationOrchestrator implements InboundConversa
             externalId: input.messages.at(-1)?.externalId,
             channel: outboundChannel,
           });
-          this.logger.info(`Sofia outbound sent tenant=${input.tenantId} correlation=${contactCorrelation} channel=${outboundChannel} messageCorrelation=${safeCorrelationId(correlationId)}`);
+          this.logger.info(
+            `Sofia outbound sent tenant=${input.tenantId} correlation=${contactCorrelation} channel=${outboundChannel} messageCorrelation=${safeCorrelationId(correlationId)}`,
+          );
         } catch (error) {
           if (error instanceof OutboundMessageDeliveryUncertainError) {
             this.logger.error(
@@ -191,20 +245,36 @@ export class HydratingInboundConversationOrchestrator implements InboundConversa
             );
             return;
           }
-          this.logger.error(`Sofia outbound failed tenant=${input.tenantId} correlation=${contactCorrelation} channel=${outboundChannel} code=${safeErrorLabel(error)}`);
+          this.logger.error(
+            `Sofia outbound failed tenant=${input.tenantId} correlation=${contactCorrelation} channel=${outboundChannel} code=${safeErrorLabel(error)}`,
+          );
           throw error;
         }
-      } else if (response && qualificationFlowEnabledForTenant && this.qualificationFlow && !outboundChannel) {
-        this.logger.error(`Sofia outbound skipped unsupported channel tenant=${input.tenantId} correlation=${contactCorrelation}`);
+      } else if (
+        response &&
+        qualificationFlowEnabledForTenant &&
+        this.qualificationFlow &&
+        !outboundChannel
+      ) {
+        this.logger.error(
+          `Sofia outbound skipped unsupported channel tenant=${input.tenantId} correlation=${contactCorrelation}`,
+        );
       } else if (response && !qualificationFlowEnabledForTenant) {
-        this.logger.error(`Sofia outbound blocked tenant=${input.tenantId} correlation=${contactCorrelation} channel=${inboundChannel} reason=qualification_flow_disabled`);
+        this.logger.error(
+          `Sofia outbound blocked tenant=${input.tenantId} correlation=${contactCorrelation} channel=${inboundChannel} reason=qualification_flow_disabled`,
+        );
       }
     }
 
     // The webhook/buffer path can provide a selected action and candidate once
     // the qualification layer has produced them. Both safeguards remain in
     // this application boundary before any provider call is possible.
-    if (qualificationFlowEnabledForTenant && this.qualificationFlow && input.objectiveType && input.requestedAction) {
+    if (
+      qualificationFlowEnabledForTenant &&
+      this.qualificationFlow &&
+      input.objectiveType &&
+      input.requestedAction
+    ) {
       const decision = await this.qualificationFlow.evaluateObjective({
         tenantId: input.tenantId,
         contactId: input.contactId,
@@ -228,7 +298,11 @@ export class HydratingInboundConversationOrchestrator implements InboundConversa
 }
 
 function toOutboundChannel(channel: string | undefined): OutboundMessageChannel | undefined {
-  const normalized = channel?.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+  const normalized = channel
+    ?.trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_|_$/g, "");
   const channels: Record<string, OutboundMessageChannel> = {
     whatsapp: "WhatsApp",
     whatsapp_business: "WhatsApp",
@@ -249,10 +323,29 @@ function toOutboundChannel(channel: string | undefined): OutboundMessageChannel 
 function factsFromContext(activeFacts: Record<string, string>): SofiaFacts {
   const facts: SofiaFacts = {};
   for (const [key, value] of Object.entries(activeFacts)) {
-    if (key === "down_payment_declared" || key === "down_payment_accepted" || key === "down_payment_push_target" || key === "employment_months" || key === "vehicle_year" || key === "trade_in_year") {
+    if (
+      key === "down_payment_declared" ||
+      key === "down_payment_accepted" ||
+      key === "down_payment_push_target" ||
+      key === "employment_months" ||
+      key === "vehicle_year" ||
+      key === "trade_in_year"
+    ) {
       const parsed = Number(value);
       if (Number.isFinite(parsed)) facts[key] = parsed;
-    } else if (key === "push_accepted" || key === "has_trade_in" || key === "negotiation_other_options_accepted" || key === "first_time_buyer" || key === "has_income_proof" || key === "has_id_document" || key === "has_income_proof_document" || key === "trade_in_financed" || key === "has_co_signer" || key === "visit_intent" || key === "handoff_completed") {
+    } else if (
+      key === "push_accepted" ||
+      key === "has_trade_in" ||
+      key === "negotiation_other_options_accepted" ||
+      key === "first_time_buyer" ||
+      key === "has_income_proof" ||
+      key === "has_id_document" ||
+      key === "has_income_proof_document" ||
+      key === "trade_in_financed" ||
+      key === "has_co_signer" ||
+      key === "visit_intent" ||
+      key === "handoff_completed"
+    ) {
       if (value === "true" || value === "false") facts[key] = value === "true";
     } else if (key in factsFromContextKeys()) {
       facts[key as keyof SofiaFacts] = value as never;

@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { SofiaConversationEngine, classifyLead } from "@/modules/decisions/domain/sofia-conversation";
+import {
+  SofiaConversationEngine,
+  classifyLead,
+} from "@/modules/decisions/domain/sofia-conversation";
 import { LocalPolicyPackProvider } from "@/modules/memory/infrastructure/policies/local-policy-pack.provider";
 
 async function sharedDealerEngine(): Promise<SofiaConversationEngine> {
@@ -8,7 +11,11 @@ async function sharedDealerEngine(): Promise<SofiaConversationEngine> {
   assert.ok(policy.sofia);
   return new SofiaConversationEngine({
     ...policy.sofia,
-    downPaymentRanges: { sedan: { min: 1500, max: 2000 }, suv: { min: 2000, max: 3000 }, "work truck": { min: 2500 } },
+    downPaymentRanges: {
+      sedan: { min: 1500, max: 2000 },
+      suv: { min: 2000, max: 3000 },
+      "work truck": { min: 2500 },
+    },
   });
 }
 
@@ -63,7 +70,11 @@ test("Dealer Demo normalizes 1k, does not reopen the down-payment box, and start
   const result = engine.processTurn({
     dealerName: "Dealer Demo Inc.",
     latestMessage: "1k",
-    priorFacts: { contact_name: "Juan", vehicle_category: "work truck", down_payment_declared: undefined },
+    priorFacts: {
+      contact_name: "Juan",
+      vehicle_category: "work truck",
+      down_payment_declared: undefined,
+    },
     turnCount: 2,
     contactChannel: "WhatsApp",
     language: "es",
@@ -101,7 +112,10 @@ test("Dealer Demo advances the below-floor negotiation staircase one card at a t
     language: "es",
   });
   assert.equal(stepTwo.facts.negotiation_step, "trade_in");
-  assert.match(stepTwo.response ?? "", /¿Y no tiene un carro que pueda entregar\? Eso le ayudaría con el enganche\./i);
+  assert.match(
+    stepTwo.response ?? "",
+    /¿Y no tiene un carro que pueda entregar\? Eso le ayudaría con el enganche\./i,
+  );
   assert.doesNotMatch(stepTwo.response ?? "", /alrededor de|\$2,000/i);
   assert.equal((stepTwo.response?.match(/\?/g) ?? []).length, 1);
 
@@ -133,11 +147,17 @@ test("Dealer Demo advances the below-floor negotiation staircase one card at a t
 
 test("Dealer deterministic repetition guard changes a repeated staircase floor output", async () => {
   const engine = await sharedDealerEngine();
-  const previous = "Para SUVs normalmente andamos alrededor de $2,000 de enganche. El enganche final depende del financiamiento, pero no se preocupe, nosotros le ayudamos - ¿cree que pueda llegar a esa cantidad?";
+  const previous =
+    "Para SUVs normalmente andamos alrededor de $2,000 de enganche. El enganche final depende del financiamiento, pero no se preocupe, nosotros le ayudamos - ¿cree que pueda llegar a esa cantidad?";
   const result = engine.processTurn({
     dealerName: "Dealer Demo Inc.",
     latestMessage: "todavía no",
-    priorFacts: { contact_name: "Juan", vehicle_category: "suv", down_payment_declared: 1000, negotiation_step: "none" },
+    priorFacts: {
+      contact_name: "Juan",
+      vehicle_category: "suv",
+      down_payment_declared: 1000,
+      negotiation_step: "none",
+    },
     turnCount: 3,
     contactChannel: "WhatsApp",
     language: "es",
@@ -224,8 +244,22 @@ test("Dealer Demo asks for a phone only on Messenger and skips it on WhatsApp", 
     purchase_timeline: "this_week" as const,
     has_income_proof: true,
   };
-  const messenger = engine.processTurn({ dealerName: "Dealer Demo Inc.", latestMessage: "Gracias", priorFacts: facts, turnCount: 8, contactChannel: "Messenger", language: "es" });
-  const whatsapp = engine.processTurn({ dealerName: "Dealer Demo Inc.", latestMessage: "Gracias", priorFacts: facts, turnCount: 8, contactChannel: "WhatsApp", language: "es" });
+  const messenger = engine.processTurn({
+    dealerName: "Dealer Demo Inc.",
+    latestMessage: "Gracias",
+    priorFacts: facts,
+    turnCount: 8,
+    contactChannel: "Messenger",
+    language: "es",
+  });
+  const whatsapp = engine.processTurn({
+    dealerName: "Dealer Demo Inc.",
+    latestMessage: "Gracias",
+    priorFacts: facts,
+    turnCount: 8,
+    contactChannel: "WhatsApp",
+    language: "es",
+  });
   assert.match(messenger.response ?? "", /número de teléfono/i);
   assert.doesNotMatch(whatsapp.response ?? "", /número de teléfono/i);
 });
@@ -249,9 +283,37 @@ test("Dealer Demo classification follows A/B/C and does not ask employment lengt
   const policy = await new LocalPolicyPackProvider().load("shared_dealer_v1");
   assert.ok(policy.sofia);
   const dealerPolicy = { ...policy.sofia, downPaymentRanges: { suv: { min: 2000 } } };
-  const a = classifyLead({ contact_name: "Juan", contact_channel: "whatsapp", vehicle_category: "suv", down_payment_declared: 2000, has_income_proof: true, purchase_timeline: "this_month" }, dealerPolicy);
-  const b = classifyLead({ contact_name: "Juan", contact_channel: "whatsapp", vehicle_category: "suv", down_payment_declared: 1000, has_trade_in: true }, dealerPolicy);
-  const c = classifyLead({ contact_name: "Juan", contact_channel: "whatsapp", vehicle_category: "suv", down_payment_declared: 1000, purchase_timeline: "none" }, dealerPolicy);
+  const a = classifyLead(
+    {
+      contact_name: "Juan",
+      contact_channel: "whatsapp",
+      vehicle_category: "suv",
+      down_payment_declared: 2000,
+      has_income_proof: true,
+      purchase_timeline: "this_month",
+    },
+    dealerPolicy,
+  );
+  const b = classifyLead(
+    {
+      contact_name: "Juan",
+      contact_channel: "whatsapp",
+      vehicle_category: "suv",
+      down_payment_declared: 1000,
+      has_trade_in: true,
+    },
+    dealerPolicy,
+  );
+  const c = classifyLead(
+    {
+      contact_name: "Juan",
+      contact_channel: "whatsapp",
+      vehicle_category: "suv",
+      down_payment_declared: 1000,
+      purchase_timeline: "none",
+    },
+    dealerPolicy,
+  );
   assert.equal(a, "A");
   assert.equal(b, "B");
   assert.equal(c, "C");
@@ -260,7 +322,13 @@ test("Dealer Demo classification follows A/B/C and does not ask employment lengt
   const result = engine.processTurn({
     dealerName: "Dealer Demo Inc.",
     latestMessage: "Esta semana",
-    priorFacts: { contact_name: "Juan", vehicle_category: "suv", down_payment_declared: 2000, has_trade_in: false, first_time_buyer: true },
+    priorFacts: {
+      contact_name: "Juan",
+      vehicle_category: "suv",
+      down_payment_declared: 2000,
+      has_trade_in: false,
+      first_time_buyer: true,
+    },
     turnCount: 5,
     contactChannel: "WhatsApp",
     language: "es",
@@ -274,7 +342,13 @@ test("Dealer Demo keeps timeline neutral and does not disqualify a customer who 
   const filter = engine.processTurn({
     dealerName: "Dealer Demo Inc.",
     latestMessage: "Solo estoy mirando, todavía no tengo fecha.",
-    priorFacts: { contact_name: "Laura", vehicle_category: "suv", down_payment_declared: 2000, has_trade_in: false, first_time_buyer: true },
+    priorFacts: {
+      contact_name: "Laura",
+      vehicle_category: "suv",
+      down_payment_declared: 2000,
+      has_trade_in: false,
+      first_time_buyer: true,
+    },
     turnCount: 6,
     contactChannel: "WhatsApp",
     language: "es",
@@ -300,7 +374,13 @@ test("Dealer Demo handles a photo without commenting on price, condition or avai
   const result = engine.processTurn({
     dealerName: "Dealer Demo Inc.",
     latestMessage: "Le mando la foto de mi carro.",
-    priorFacts: { contact_name: "Laura", vehicle_category: "suv", down_payment_declared: 2000, has_trade_in: false, first_time_buyer: true },
+    priorFacts: {
+      contact_name: "Laura",
+      vehicle_category: "suv",
+      down_payment_declared: 2000,
+      has_trade_in: false,
+      first_time_buyer: true,
+    },
     turnCount: 3,
     contactChannel: "WhatsApp",
     language: "es",

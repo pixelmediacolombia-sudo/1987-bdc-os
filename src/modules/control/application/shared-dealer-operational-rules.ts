@@ -21,12 +21,15 @@ export function buildSharedDealerFollowUp(input: {
       : "Cualquier cosa aquí estamos, con mucho gusto le ayudamos cuando esté listo.";
   }
   const pendingQuestion = input.pendingQuestion?.trim();
-  if (!pendingQuestion) throw new Error("A pending question is required before the third follow-up");
+  if (!pendingQuestion)
+    throw new Error("A pending question is required before the third follow-up");
   return input.language === "en"
     ? `Just following up on this: ${pendingQuestion}`
     : `Solo doy seguimiento a esto: ${pendingQuestion}`;
 }
 
-export function canSendSharedDealerFollowUp(attempt: number): attempt is SharedDealerFollowUpAttempt {
+export function canSendSharedDealerFollowUp(
+  attempt: number,
+): attempt is SharedDealerFollowUpAttempt {
   return Number.isInteger(attempt) && attempt >= 1 && attempt <= 3;
 }

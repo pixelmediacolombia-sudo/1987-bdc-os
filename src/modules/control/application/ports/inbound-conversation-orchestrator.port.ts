@@ -17,7 +17,8 @@ export type ConsolidatedInboundConversation = {
   outboundCandidate?: {
     content: string;
     semanticHash: string;
-    channel?: "SMS" | "Email" | "WhatsApp" | "IG" | "FB" | "Custom" | "Live_Chat" | "InternalComment";
+    channel?:
+      "SMS" | "Email" | "WhatsApp" | "IG" | "FB" | "Custom" | "Live_Chat" | "InternalComment";
   };
 };
 

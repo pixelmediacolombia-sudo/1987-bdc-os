@@ -14,7 +14,7 @@ export class RedisLoginAttemptLimiter {
   }
 
   async isLimited(identifier: string): Promise<boolean> {
-    return Number(await this.redis.get(this.key(identifier)) ?? 0) >= MAX_FAILED_ATTEMPTS;
+    return Number((await this.redis.get(this.key(identifier))) ?? 0) >= MAX_FAILED_ATTEMPTS;
   }
 
   async recordFailure(identifier: string): Promise<void> {

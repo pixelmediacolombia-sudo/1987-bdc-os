@@ -1,6 +1,9 @@
 import type { Pool } from "pg";
 import type { SecretCryptor } from "@/modules/security/application/secret-cryptor.port";
-import type { MetaMessagingConnection, MetaMessagingConnectionPort } from "@/features/meta/application/meta-messaging-connection.port";
+import type {
+  MetaMessagingConnection,
+  MetaMessagingConnectionPort,
+} from "@/features/meta/application/meta-messaging-connection.port";
 
 export type SaveMetaMessagingConnectionInput = {
   tenantId: string;
@@ -14,7 +17,10 @@ export type SaveMetaMessagingConnectionInput = {
 };
 
 export class PostgresMetaMessagingConnectionRepository implements MetaMessagingConnectionPort {
-  constructor(private readonly pool: Pool, private readonly cryptor: SecretCryptor) {}
+  constructor(
+    private readonly pool: Pool,
+    private readonly cryptor: SecretCryptor,
+  ) {}
 
   async getForTenant(tenantId: string): Promise<MetaMessagingConnection | undefined> {
     const client = await this.pool.connect();
@@ -41,11 +47,17 @@ export class PostgresMetaMessagingConnectionRepository implements MetaMessagingC
       return {
         healthState: row.health_state,
         grantedScopes: row.granted_scopes,
-        ...(row.encrypted_page_access_token ? { pageAccessToken: this.cryptor.decrypt(row.encrypted_page_access_token) } : {}),
-        ...(row.encrypted_whatsapp_access_token ? { whatsappAccessToken: this.cryptor.decrypt(row.encrypted_whatsapp_access_token) } : {}),
+        ...(row.encrypted_page_access_token
+          ? { pageAccessToken: this.cryptor.decrypt(row.encrypted_page_access_token) }
+          : {}),
+        ...(row.encrypted_whatsapp_access_token
+          ? { whatsappAccessToken: this.cryptor.decrypt(row.encrypted_whatsapp_access_token) }
+          : {}),
         ...(row.facebook_page_id ? { pageId: row.facebook_page_id } : {}),
         ...(row.instagram_business_id ? { instagramBusinessId: row.instagram_business_id } : {}),
-        ...(row.whatsapp_phone_number_id ? { whatsappPhoneNumberId: row.whatsapp_phone_number_id } : {}),
+        ...(row.whatsapp_phone_number_id
+          ? { whatsappPhoneNumberId: row.whatsapp_phone_number_id }
+          : {}),
       };
     } catch (error) {
       await client.query("ROLLBACK").catch(() => undefined);
@@ -73,11 +85,16 @@ export class PostgresMetaMessagingConnectionRepository implements MetaMessagingC
            encrypted_whatsapp_access_token = EXCLUDED.encrypted_whatsapp_access_token,
            granted_scopes = EXCLUDED.granted_scopes,
            health_state = EXCLUDED.health_state, connected_at = now(), updated_at = now()`,
-        [input.tenantId, input.facebookPageId ?? null, input.instagramBusinessId ?? null,
+        [
+          input.tenantId,
+          input.facebookPageId ?? null,
+          input.instagramBusinessId ?? null,
           input.whatsappPhoneNumberId ?? null,
           input.pageAccessToken ? this.cryptor.encrypt(input.pageAccessToken) : null,
           input.whatsappAccessToken ? this.cryptor.encrypt(input.whatsappAccessToken) : null,
-          input.grantedScopes, input.healthState ?? "healthy"],
+          input.grantedScopes,
+          input.healthState ?? "healthy",
+        ],
       );
       await client.query("COMMIT");
     } catch (error) {
@@ -88,7 +105,10 @@ export class PostgresMetaMessagingConnectionRepository implements MetaMessagingC
     }
   }
 
-  async updateHealthState(tenantId: string, healthState: MetaMessagingConnection["healthState"]): Promise<void> {
+  async updateHealthState(
+    tenantId: string,
+    healthState: MetaMessagingConnection["healthState"],
+  ): Promise<void> {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");

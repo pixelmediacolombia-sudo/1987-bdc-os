@@ -1,5 +1,8 @@
 import type { Pool } from "pg";
-import type { DecisionLogRepositoryPort, DecisionLogInput } from "@/modules/decisions/application/ports/decision-log-repository.port";
+import type {
+  DecisionLogRepositoryPort,
+  DecisionLogInput,
+} from "@/modules/decisions/application/ports/decision-log-repository.port";
 
 export class PostgresDecisionLogRepository implements DecisionLogRepositoryPort {
   constructor(private readonly pool: Pool) {}

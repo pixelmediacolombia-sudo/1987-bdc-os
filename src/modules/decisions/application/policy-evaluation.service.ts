@@ -1,6 +1,10 @@
 import type { DecisionLogRepositoryPort } from "@/modules/decisions/application/ports/decision-log-repository.port";
 import type { PolicyContextRepositoryPort } from "@/modules/decisions/application/ports/policy-context-repository.port";
-import { PolicyEngine, type PolicyDecision, type PolicyEvaluationOverrides } from "@/modules/decisions/application/policy-engine";
+import {
+  PolicyEngine,
+  type PolicyDecision,
+  type PolicyEvaluationOverrides,
+} from "@/modules/decisions/application/policy-engine";
 import { QuestionLedgerService } from "@/modules/decisions/application/QuestionLedgerService";
 
 export type PolicyEvaluationRequest = PolicyEvaluationOverrides & {
@@ -51,8 +55,10 @@ export class PolicyEvaluationService implements PolicyEvaluatorPort {
     input: PolicyEvaluationRequest,
   ): Promise<PolicyDecision> {
     if (!input.requestedAction) return decision;
-    if (!input.objectiveType) throw new Error("objectiveType is required when requestedAction is provided");
-    if (!this.questionLedger) throw new Error("Question ledger is unavailable for objective validation");
+    if (!input.objectiveType)
+      throw new Error("objectiveType is required when requestedAction is provided");
+    if (!this.questionLedger)
+      throw new Error("Question ledger is unavailable for objective validation");
     if (decision.selectedAction === "STOP") return decision;
 
     const state = await this.questionLedger.checkObjectiveState(
@@ -62,7 +68,9 @@ export class PolicyEvaluationService implements PolicyEvaluatorPort {
     );
     const fallbackAction = decision.gate === "FINANCIAL" ? "HANDOFF" : "WAIT";
     const guarded = this.questionLedger.guardAction(state, input.requestedAction, fallbackAction);
-    const allowedActions = decision.allowedActions.filter((action) => action !== input.requestedAction);
+    const allowedActions = decision.allowedActions.filter(
+      (action) => action !== input.requestedAction,
+    );
     if (!allowedActions.includes(guarded.action)) allowedActions.push(guarded.action);
 
     return {

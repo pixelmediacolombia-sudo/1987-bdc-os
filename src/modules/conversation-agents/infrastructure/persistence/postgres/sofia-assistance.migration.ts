@@ -1,6 +1,7 @@
-import type { Pool } from 'pg';
-import { quotePostgresIdentifier } from '@/infrastructure/database/postgres-identifier';
-export async function ensureSofiaAssistance(pool: Pool, runtimeRole = 'bdc'): Promise<void> {
+import type { Pool } from "pg";
+import { quotePostgresIdentifier } from "@/infrastructure/database/postgres-identifier";
+
+export async function ensureSofiaAssistance(pool: Pool, runtimeRole = "bdc"): Promise<void> {
   await pool.query(`CREATE TABLE IF NOT EXISTS public.conversation_assistance (
     tenant_id uuid NOT NULL REFERENCES public.tenants(dealer_id) ON DELETE CASCADE,
     conversation_id uuid NOT NULL REFERENCES public.conversations(id) ON DELETE CASCADE,

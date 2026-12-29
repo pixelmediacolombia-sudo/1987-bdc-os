@@ -1,21 +1,48 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DEFAULT_SOFIA_POLICY, SofiaConversationEngine, classifyLead } from "@/modules/decisions/domain/sofia-conversation";
+import {
+  DEFAULT_SOFIA_POLICY,
+  SofiaConversationEngine,
+  classifyLead,
+} from "@/modules/decisions/domain/sofia-conversation";
 
 test("Sofia classifies using dealer-set thresholds without shared employment or document rules", () => {
   const policy = { ...DEFAULT_SOFIA_POLICY, downPaymentRanges: { suv: { min: 2000 } } };
-  assert.equal(classifyLead({ contact_value: "15715550134", vehicle_category: "suv", down_payment_declared: 2500, employment_months: 3, has_income_proof: false }, policy), "A");
+  assert.equal(
+    classifyLead(
+      {
+        contact_value: "15715550134",
+        vehicle_category: "suv",
+        down_payment_declared: 2500,
+        employment_months: 3,
+        has_income_proof: false,
+      },
+      policy,
+    ),
+    "A",
+  );
 });
 
 test("Sofia classifies a declared but insufficient down payment as B", () => {
-  assert.equal(classifyLead({ contact_value: "15715550134", vehicle_category: "suv", down_payment_declared: 1000 }, { ...DEFAULT_SOFIA_POLICY, downPaymentRanges: { suv: { min: 1500 } } }), "B");
+  assert.equal(
+    classifyLead(
+      { contact_value: "15715550134", vehicle_category: "suv", down_payment_declared: 1000 },
+      { ...DEFAULT_SOFIA_POLICY, downPaymentRanges: { suv: { min: 1500 } } },
+    ),
+    "B",
+  );
 });
 
 test("Sofia records short tenure and missing documents without marking a hard failure", () => {
   const result = new SofiaConversationEngine().processTurn({
     dealerName: "Koons",
     latestMessage: "Llevo 3 meses y no tengo comprobantes de ingresos.",
-    priorFacts: { contact_name: "Ana", contact_value: "15715550134", vehicle_category: "suv", down_payment_declared: 2500 },
+    priorFacts: {
+      contact_name: "Ana",
+      contact_value: "15715550134",
+      vehicle_category: "suv",
+      down_payment_declared: 2500,
+    },
     turnCount: 3,
   });
   assert.equal(result.facts.employment_months, 3);
@@ -69,13 +96,17 @@ test("Sofia opens with dealer identity and reacts before asking", () => {
     turnCount: 1,
     isFirstTurn: true,
   });
-  assert.equal(result.response, "Hola! Te saludamos desde Koons Automotive of Culpeper. Soy Sofía.\nPerfecto, te ayudo con esa SUV. ¿Es para ti o para la familia?");
+  assert.equal(
+    result.response,
+    "Hola! Te saludamos desde Koons Automotive of Culpeper. Soy Sofía.\nPerfecto, te ayudo con esa SUV. ¿Es para ti o para la familia?",
+  );
 });
 
 test("Sofia ignores Facebook promotional metadata when opening a WhatsApp conversation", () => {
   const result = new SofiaConversationEngine().processTurn({
     dealerName: "Dealer Demo Inc.",
-    latestMessage: "*Headline:* $200 Seguro + $500 de Bono GRATIS\n*Source URL:* https://fb.me/example\n\n¡Hola! Quiero más información",
+    latestMessage:
+      "*Headline:* $200 Seguro + $500 de Bono GRATIS\n*Source URL:* https://fb.me/example\n\n¡Hola! Quiero más información",
     priorFacts: {},
     turnCount: 1,
     isFirstTurn: true,
@@ -116,15 +147,47 @@ test("Sofia selects the explicit down payment instead of a vehicle model year", 
 
 test("Sofia reacts to each captured answer before asking the next question", () => {
   const engine = new SofiaConversationEngine();
-  const family = engine.processTurn({ dealerName: "Koons", latestMessage: "Es para mi familia", priorFacts: { vehicle_category: "suv" }, turnCount: 2 });
-  assert.equal(family.response, "Perfecto, para familia la SUV es buena opción.\n¿Con cuánto cuentas para el enganche?");
-  const downPayment = engine.processTurn({ dealerName: "Koons", latestMessage: "Cuento con $2,500", priorFacts: family.facts, turnCount: 3, contactChannel: "WhatsApp" });
+  const family = engine.processTurn({
+    dealerName: "Koons",
+    latestMessage: "Es para mi familia",
+    priorFacts: { vehicle_category: "suv" },
+    turnCount: 2,
+  });
+  assert.equal(
+    family.response,
+    "Perfecto, para familia la SUV es buena opción.\n¿Con cuánto cuentas para el enganche?",
+  );
+  const downPayment = engine.processTurn({
+    dealerName: "Koons",
+    latestMessage: "Cuento con $2,500",
+    priorFacts: family.facts,
+    turnCount: 3,
+    contactChannel: "WhatsApp",
+  });
   assert.match(downPayment.response ?? "", /^Va, con eso ya tenemos con qué trabajar\.\n/);
   assert.match(downPayment.response ?? "", /parte de pago/);
-  const noTrade = engine.processTurn({ dealerName: "Koons", latestMessage: "No tengo carro para darlo como parte de pago", priorFacts: downPayment.facts, turnCount: 4, contactChannel: "WhatsApp" });
-  assert.equal(noTrade.response, "Entendido, seguimos sin vehículo de cambio.\n¿Ya has financiado un carro antes en Estados Unidos?");
-  const firstTime = engine.processTurn({ dealerName: "Koons", latestMessage: "Es la primera vez que financio", priorFacts: noTrade.facts, turnCount: 5, contactChannel: "WhatsApp" });
-  assert.equal(firstTime.response, "Perfecto, muchos empiezan así. Trabajamos con bancos para primera compra.\n¿Tiene algún comprobante de ingresos que el asesor pueda revisar con usted?");
+  const noTrade = engine.processTurn({
+    dealerName: "Koons",
+    latestMessage: "No tengo carro para darlo como parte de pago",
+    priorFacts: downPayment.facts,
+    turnCount: 4,
+    contactChannel: "WhatsApp",
+  });
+  assert.equal(
+    noTrade.response,
+    "Entendido, seguimos sin vehículo de cambio.\n¿Ya has financiado un carro antes en Estados Unidos?",
+  );
+  const firstTime = engine.processTurn({
+    dealerName: "Koons",
+    latestMessage: "Es la primera vez que financio",
+    priorFacts: noTrade.facts,
+    turnCount: 5,
+    contactChannel: "WhatsApp",
+  });
+  assert.equal(
+    firstTime.response,
+    "Perfecto, muchos empiezan así. Trabajamos con bancos para primera compra.\n¿Tiene algún comprobante de ingresos que el asesor pueda revisar con usted?",
+  );
 });
 
 test("Sofia extracts all facts from the single-sentence audio transcript", () => {
@@ -145,10 +208,25 @@ test("Sofia extracts all facts from the single-sentence audio transcript", () =>
 });
 
 test("Sofia selects the trade-in wording from the vehicle down-payment range", () => {
-  const engine = new SofiaConversationEngine({ ...DEFAULT_SOFIA_POLICY, downPaymentRanges: { suv: { min: 2000, max: 3000 } } });
-  const nearMinimum = engine.processTurn({ dealerName: "Koons", latestMessage: "Cuento con $2,500", priorFacts: { vehicle_category: "suv", vehicle_use: "familia" }, turnCount: 3, contactChannel: "WhatsApp" });
+  const engine = new SofiaConversationEngine({
+    ...DEFAULT_SOFIA_POLICY,
+    downPaymentRanges: { suv: { min: 2000, max: 3000 } },
+  });
+  const nearMinimum = engine.processTurn({
+    dealerName: "Koons",
+    latestMessage: "Cuento con $2,500",
+    priorFacts: { vehicle_category: "suv", vehicle_use: "familia" },
+    turnCount: 3,
+    contactChannel: "WhatsApp",
+  });
   assert.match(nearMinimum.response ?? "", /Eso te ayudaría bastante con el enganche/);
-  const topOfRange = engine.processTurn({ dealerName: "Koons", latestMessage: "Cuento con $3,000", priorFacts: { vehicle_category: "suv", vehicle_use: "familia" }, turnCount: 3, contactChannel: "WhatsApp" });
+  const topOfRange = engine.processTurn({
+    dealerName: "Koons",
+    latestMessage: "Cuento con $3,000",
+    priorFacts: { vehicle_category: "suv", vehicle_use: "familia" },
+    turnCount: 3,
+    contactChannel: "WhatsApp",
+  });
   assert.match(topOfRange.response ?? "", /¿Traes algún carro para dar de cambio\?/);
 });
 
@@ -163,7 +241,10 @@ test("Sofia acknowledges a vehicle photo, records only the trade-in boolean and 
   });
   assert.equal(result.facts.has_trade_in, true);
   assert.equal(result.facts.trade_in_description, undefined);
-  assert.equal(result.response, "Se ve bien. El gerente lo tasa cuando vengas.\n¿De qué año, marca y modelo es?");
+  assert.equal(
+    result.response,
+    "Se ve bien. El gerente lo tasa cuando vengas.\n¿De qué año, marca y modelo es?",
+  );
 });
 
 test("Sofia uses a vehicle category identified by image without asking for the category again", () => {
@@ -193,26 +274,53 @@ test("Sofia records document classifications as booleans without document conten
   });
   assert.equal(result.facts.has_id_document, true);
   assert.equal(result.facts.has_income_proof_document, true);
-  assert.equal(Object.keys(result.facts).some((key) => /license|address|income_amount|document_text/i.test(key)), false);
+  assert.equal(
+    Object.keys(result.facts).some((key) =>
+      /license|address|income_amount|document_text/i.test(key),
+    ),
+    false,
+  );
 });
 
 test("Sofia uses only the dealer-configured minimum as a down-payment push target", () => {
-  const engine = new SofiaConversationEngine({ ...DEFAULT_SOFIA_POLICY, downPaymentRanges: { suv: { min: 5000 } } });
-  const from1000 = engine.processTurn({ dealerName: "Koons", latestMessage: "Tengo 1000", priorFacts: { vehicle_category: "suv", vehicle_use: "solo" }, turnCount: 2 });
+  const engine = new SofiaConversationEngine({
+    ...DEFAULT_SOFIA_POLICY,
+    downPaymentRanges: { suv: { min: 5000 } },
+  });
+  const from1000 = engine.processTurn({
+    dealerName: "Koons",
+    latestMessage: "Tengo 1000",
+    priorFacts: { vehicle_category: "suv", vehicle_use: "solo" },
+    turnCount: 2,
+  });
   assert.match(from1000.response ?? "", /5,000/);
   assert.equal(from1000.facts.down_payment_push_target, 5000);
-  const from1500 = engine.processTurn({ dealerName: "Koons", latestMessage: "Tengo 1500", priorFacts: { vehicle_category: "suv", vehicle_use: "solo" }, turnCount: 2 });
+  const from1500 = engine.processTurn({
+    dealerName: "Koons",
+    latestMessage: "Tengo 1500",
+    priorFacts: { vehicle_category: "suv", vehicle_use: "solo" },
+    turnCount: 2,
+  });
   assert.match(from1500.response ?? "", /5,000/);
   assert.equal(from1500.facts.down_payment_push_target, 5000);
-  const accepted = engine.processTurn({ dealerName: "Koons", latestMessage: "Sí.", priorFacts: from1500.facts, turnCount: 3 });
+  const accepted = engine.processTurn({
+    dealerName: "Koons",
+    latestMessage: "Sí.",
+    priorFacts: from1500.facts,
+    turnCount: 3,
+  });
   assert.equal(accepted.facts.push_accepted, true);
   assert.equal(accepted.facts.down_payment_accepted, 5000);
 });
 
 test("Sofia captures optional facts and uses only the dealer-configured payment target", () => {
-  const result = new SofiaConversationEngine({ ...DEFAULT_SOFIA_POLICY, downPaymentRanges: { suv: { min: 2000 } } }).processTurn({
+  const result = new SofiaConversationEngine({
+    ...DEFAULT_SOFIA_POLICY,
+    downPaymentRanges: { suv: { min: 2000 } },
+  }).processTurn({
     dealerName: "Koons",
-    latestMessage: "Tengo un Honda 2020 pagado, ya financie antes, llevo 2 años y tengo estados de cuenta.",
+    latestMessage:
+      "Tengo un Honda 2020 pagado, ya financie antes, llevo 2 años y tengo estados de cuenta.",
     priorFacts: {
       vehicle_category: "suv",
       vehicle_use: "familia",

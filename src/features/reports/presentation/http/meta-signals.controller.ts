@@ -3,7 +3,6 @@ import type { Request, Response } from "express";
 import type { Pool } from "pg";
 import { UUID, withTenant } from "@/features/contacts/presentation/http/contacts.route-helpers";
 
-
 const CHANNELS = new Set(["", "whatsapp", "messenger", "instagram"]);
 const STATES = new Set(["", "excluded", "pending", "compared", "sent", "confirmed", "failed"]);
 const PAGE_SIZE = 25;
@@ -13,32 +12,63 @@ export class MetaSignalsController {
 
   async get(request: Request, response: Response): Promise<void> {
     try {
-      const user = await reportingUser(this.pool, request, response); if (!user) return;
+      const user = await reportingUser(this.pool, request, response);
+      if (!user) return;
       const query = request.query;
       const dealerId = typeof query.dealerId === "string" ? query.dealerId : "";
       const channel = typeof query.channel === "string" ? query.channel : "";
       const status = typeof query.status === "string" ? query.status : "";
-      const offsetText = query.offset === undefined ? "0" : typeof query.offset === "string" ? query.offset : "invalid";
-      if (Object.keys(query).some(key => !["dealerId", "channel", "status", "offset"].includes(key))
-        || !UUID.test(dealerId) || !CHANNELS.has(channel) || !STATES.has(status)
-        || (query.channel !== undefined && typeof query.channel !== "string")
-        || (query.status !== undefined && typeof query.status !== "string")
-        || !/^\d{1,5}$/.test(offsetText) || Number(offsetText) > 10000) {
-        response.status(400).json({ error: "Revisa dealer, canal, estado y página de señales." }); return;
+      const offsetText =
+        query.offset === undefined
+          ? "0"
+          : typeof query.offset === "string"
+            ? query.offset
+            : "invalid";
+      if (
+        Object.keys(query).some(
+          (key) => !["dealerId", "channel", "status", "offset"].includes(key),
+        ) ||
+        !UUID.test(dealerId) ||
+        !CHANNELS.has(channel) ||
+        !STATES.has(status) ||
+        (query.channel !== undefined && typeof query.channel !== "string") ||
+        (query.status !== undefined && typeof query.status !== "string") ||
+        !/^\d{1,5}$/.test(offsetText) ||
+        Number(offsetText) > 10000
+      ) {
+        response.status(400).json({ error: "Revisa dealer, canal, estado y página de señales." });
+        return;
       }
       const manager = await canViewDealerReports(this.pool, user, dealerId);
-      if (!manager) { response.status(403).json({ error: "Los reportes de Meta requieren acceso de gestor o administrador global." }); return; }
+      if (!manager) {
+        response.status(403).json({
+          error: "Los reportes de Meta requieren acceso de gestor o administrador global.",
+        });
+        return;
+      }
       const advisorId: string | null = null;
       const offset = Number(offsetText);
-      const result = await withTenant(this.pool, dealerId, async client => {
-        const tenant = (await client.query<{ timeZone: string }>(
-          `SELECT timezone AS "timeZone" FROM public.tenants WHERE dealer_id=$1 AND status='active'`, [dealerId])).rows[0];
+      const result = await withTenant(this.pool, dealerId, async (client) => {
+        const tenant = (
+          await client.query<{ timeZone: string }>(
+            `SELECT timezone AS "timeZone" FROM public.tenants WHERE dealer_id=$1 AND status='active'`,
+            [dealerId],
+          )
+        ).rows[0];
         if (!tenant) return null;
-        const routes = manager ? (await client.query(
-          `SELECT channel,event_name AS "eventName",selected_emitter AS "selectedEmitter",
+        const routes = manager
+          ? (
+              await client.query(
+                `SELECT channel,event_name AS "eventName",selected_emitter AS "selectedEmitter",
              delivery_enabled AS "deliveryEnabled",version,changed_at AS "changedAt"
-           FROM public.commercial_signal_routes WHERE tenant_id=$1 AND event_name='LeadSubmitted' ORDER BY channel`, [dealerId])).rows : [];
-        const rows = (await client.query(`
+           FROM public.commercial_signal_routes WHERE tenant_id=$1 AND event_name='LeadSubmitted' ORDER BY channel`,
+                [dealerId],
+              )
+            ).rows
+          : [];
+        const rows = (
+          await client.query(
+            `
           SELECT l.id::text,l.status,l.reason_code AS "reasonCode",l.compared_at AS "comparedAt",
             l.channel,l.emitter,l.route_version AS "routeVersion",l.provider_ack_id AS "providerAckId",
             l.delivered_at AS "deliveredAt",l.delivery_error AS "deliveryError",
@@ -71,15 +101,36 @@ export class MetaSignalsController {
             AND ($2::uuid IS NULL OR (o.assigned_user_id=$2::uuid AND cv.assigned_user_id=$2::uuid))
             AND ($3::text='' OR l.channel=$3) AND ($4::text='' OR l.status=$4)
           ORDER BY l.compared_at DESC,l.id DESC LIMIT $5::int OFFSET $6::int`,
-          [dealerId, advisorId, channel, status, PAGE_SIZE + 1, offset])).rows;
-        return { timeZone: tenant.timeZone, routes, items: rows.slice(0, PAGE_SIZE), hasMore: rows.length > PAGE_SIZE };
+            [dealerId, advisorId, channel, status, PAGE_SIZE + 1, offset],
+          )
+        ).rows;
+        return {
+          timeZone: tenant.timeZone,
+          routes,
+          items: rows.slice(0, PAGE_SIZE),
+          hasMore: rows.length > PAGE_SIZE,
+        };
       });
-      if (!result) { response.status(404).json({ error: "No encontramos este dealer activo." }); return; }
-      response.json({ ...result, generatedAt: new Date().toISOString(), filters: { dealerId, channel, status, offset },
-        limit: PAGE_SIZE, canViewRoutes: manager,
-        evidence: { advertisedVehicle: "not_recorded", visits: "pending_source", sales: "pending_dms", adSpend: "not_connected" } });
+      if (!result) {
+        response.status(404).json({ error: "No encontramos este dealer activo." });
+        return;
+      }
+      response.json({
+        ...result,
+        generatedAt: new Date().toISOString(),
+        filters: { dealerId, channel, status, offset },
+        limit: PAGE_SIZE,
+        canViewRoutes: manager,
+        evidence: {
+          advertisedVehicle: "not_recorded",
+          visits: "pending_source",
+          sales: "pending_dms",
+          adSpend: "not_connected",
+        },
+      });
     } catch {
-      if (!response.headersSent) response.status(500).json({ error: "No pudimos consultar las señales de Meta." });
+      if (!response.headersSent)
+        response.status(500).json({ error: "No pudimos consultar las señales de Meta." });
     }
   }
 }

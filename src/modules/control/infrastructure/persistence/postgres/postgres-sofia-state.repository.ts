@@ -1,6 +1,9 @@
 import type { Pool } from "pg";
 import type { SofiaFacts, SofiaLeadLevel } from "@/modules/decisions/domain/sofia-conversation";
-import type { SofiaConversationState, SofiaStateRepositoryPort } from "@/modules/control/application/ports/sofia-state-repository.port";
+import type {
+  SofiaConversationState,
+  SofiaStateRepositoryPort,
+} from "@/modules/control/application/ports/sofia-state-repository.port";
 
 type SofiaStateRow = {
   turn_count: number;
@@ -71,7 +74,17 @@ export class PostgresSofiaStateRepository implements SofiaStateRepositoryPort {
            last_response = EXCLUDED.last_response,
            last_inbound_at = now(),
            updated_at = now()`,
-        [tenantId, contactId, state.turnCount, JSON.stringify(state.facts), state.leadLevel, state.pushAccepted ?? null, state.hasTradeIn ?? null, state.hardRuleFailure, state.lastResponse ?? null],
+        [
+          tenantId,
+          contactId,
+          state.turnCount,
+          JSON.stringify(state.facts),
+          state.leadLevel,
+          state.pushAccepted ?? null,
+          state.hasTradeIn ?? null,
+          state.hardRuleFailure,
+          state.lastResponse ?? null,
+        ],
       );
       for (const [key, value] of Object.entries(state.facts)) {
         if (!PERSISTED_FACT_KEYS.has(key) || value === undefined) continue;

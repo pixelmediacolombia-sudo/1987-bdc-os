@@ -108,7 +108,14 @@ import { CONVERSATION_MEDIA_SQL } from "@/modules/media/infrastructure/persisten
 import { META_DELIVERY_SQL } from "./meta-delivery.migration";
 
 export function buildMetaMessagingConnectionsSql(runtimeRole = "bdc"): string {
-  return CREATE_META_MESSAGING_CONNECTIONS_SQL_TEMPLATE.replaceAll("__RUNTIME_ROLE__", quotePostgresIdentifier(runtimeRole)) + META_DELIVERY_SQL + CONVERSATION_MEDIA_SQL.replaceAll("__RUNTIME_ROLE__",quotePostgresIdentifier(runtimeRole));
+  return (
+    CREATE_META_MESSAGING_CONNECTIONS_SQL_TEMPLATE.replaceAll(
+      "__RUNTIME_ROLE__",
+      quotePostgresIdentifier(runtimeRole),
+    ) +
+    META_DELIVERY_SQL +
+    CONVERSATION_MEDIA_SQL.replaceAll("__RUNTIME_ROLE__", quotePostgresIdentifier(runtimeRole))
+  );
 }
 
 export const CREATE_META_MESSAGING_CONNECTIONS_SQL = buildMetaMessagingConnectionsSql();

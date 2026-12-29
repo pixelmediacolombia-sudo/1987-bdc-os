@@ -1,4 +1,8 @@
-import type { MessageDirection, MessageSenderType, TenantFeatureFlags } from "@/modules/memory/domain/hydrated-context";
+import type {
+  MessageDirection,
+  MessageSenderType,
+  TenantFeatureFlags,
+} from "@/modules/memory/domain/hydrated-context";
 
 export type TenantProfile = {
   id: string;
@@ -44,8 +48,15 @@ export type ObjectiveLedgerEntry = {
 
 export interface HydrationRepositoryPort {
   loadTenant(tenantId: string): Promise<TenantProfile>;
-  loadContactConversation(tenantId: string, providerContactId: string): Promise<ContactConversation>;
-  loadRecentTranscript(tenantId: string, conversationId: string, limit: number): Promise<RecentTranscriptMessage[]>;
+  loadContactConversation(
+    tenantId: string,
+    providerContactId: string,
+  ): Promise<ContactConversation>;
+  loadRecentTranscript(
+    tenantId: string,
+    conversationId: string,
+    limit: number,
+  ): Promise<RecentTranscriptMessage[]>;
   loadActiveFacts(tenantId: string, contactId: string): Promise<ActiveFact[]>;
   loadObjectives(tenantId: string, contactId: string): Promise<ObjectiveLedgerEntry[]>;
 }

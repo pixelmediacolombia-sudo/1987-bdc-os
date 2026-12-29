@@ -23,9 +23,17 @@ export type SmtpInvitationEnvironment = {
 };
 
 function escapeHtml(value: string): string {
-  return value.replace(/[&<>"']/g, (character) => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;",
-  })[character]!);
+  return value.replace(
+    /[&<>"']/g,
+    (character) =>
+      ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#39;",
+      })[character]!,
+  );
 }
 
 export function createSmtpDealerInvitationMailer(
@@ -36,10 +44,12 @@ export function createSmtpDealerInvitationMailer(
   if (!fromEmail) throw new Error("SMTP_FROM_EMAIL is required when SMTP_HOST is configured");
 
   const port = Number(environment.SMTP_PORT || 587);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("SMTP_PORT must be a valid TCP port");
+  if (!Number.isInteger(port) || port < 1 || port > 65535)
+    throw new Error("SMTP_PORT must be a valid TCP port");
   const username = environment.SMTP_USER?.trim();
   const password = environment.SMTP_PASSWORD;
-  if (Boolean(username) !== Boolean(password)) throw new Error("SMTP_USER and SMTP_PASSWORD must both be configured or both be empty");
+  if (Boolean(username) !== Boolean(password))
+    throw new Error("SMTP_USER and SMTP_PASSWORD must both be configured or both be empty");
   const transporter = nodemailer.createTransport({
     host: environment.SMTP_HOST.trim(),
     port,

@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyDealerPolicyOverrides, DealerPolicyValidationError, normalizeDealerPolicyOverrides } from "./dealer-policy-overrides";
+import {
+  applyDealerPolicyOverrides,
+  DealerPolicyValidationError,
+  normalizeDealerPolicyOverrides,
+} from "./dealer-policy-overrides";
 import type { PolicyPack } from "@/modules/memory/domain/hydrated-context";
 
 const baseline: PolicyPack = {
@@ -8,7 +12,14 @@ const baseline: PolicyPack = {
   downPayment: { min: 1000, max: 30000, currency: "USD" },
   quietHours: { enabled: false, start: null, end: null },
   humanHandoff: { enabled: true, triggers: ["stop_ai"] },
-  sofia: { downPaymentRanges: { sedan: { min: 1500, max: 2000 }, suv: { min: 2000, max: 3000 }, "work truck": { min: 3500 }, default: { min: 1500 } } },
+  sofia: {
+    downPaymentRanges: {
+      sedan: { min: 1500, max: 2000 },
+      suv: { min: 2000, max: 3000 },
+      "work truck": { min: 3500 },
+      default: { min: 1500 },
+    },
+  },
 };
 
 test("dealer overrides inherit values and preserve protected policy sections", () => {
@@ -20,29 +31,50 @@ test("dealer overrides inherit values and preserve protected policy sections", (
 });
 
 test("dealer overrides reject protected groups, invalid ranges, and incomplete enabled hours", () => {
-  assert.throws(() => normalizeDealerPolicyOverrides({ sofia: { formalAddress: false } }), DealerPolicyValidationError);
-  assert.throws(() => applyDealerPolicyOverrides(baseline, { downPayment: { min: 40000 } }), DealerPolicyValidationError);
-  assert.throws(() => applyDealerPolicyOverrides(baseline, { quietHours: { enabled: true } }), DealerPolicyValidationError);
+  assert.throws(
+    () => normalizeDealerPolicyOverrides({ sofia: { formalAddress: false } }),
+    DealerPolicyValidationError,
+  );
+  assert.throws(
+    () => applyDealerPolicyOverrides(baseline, { downPayment: { min: 40000 } }),
+    DealerPolicyValidationError,
+  );
+  assert.throws(
+    () => applyDealerPolicyOverrides(baseline, { quietHours: { enabled: true } }),
+    DealerPolicyValidationError,
+  );
   for (const value of [0, -1, 1441, 1.5, "30", null]) {
-    assert.throws(() => normalizeDealerPolicyOverrides({ responseSlaMinutes: value }), DealerPolicyValidationError);
+    assert.throws(
+      () => normalizeDealerPolicyOverrides({ responseSlaMinutes: value }),
+      DealerPolicyValidationError,
+    );
   }
   assert.equal(normalizeDealerPolicyOverrides({ responseSlaMinutes: 30 }).responseSlaMinutes, 30);
 });
 
 test("BDC thresholds are optional, positive integer dealer values", () => {
   assert.deepEqual(normalizeDealerPolicyOverrides({}), {});
-  assert.deepEqual(normalizeDealerPolicyOverrides({ bdcAbandonedAfterMinutes: 45, bdcEscalateAfterMinutes: 90 }), {
-    bdcAbandonedAfterMinutes: 45, bdcEscalateAfterMinutes: 90,
-  });
+  assert.deepEqual(
+    normalizeDealerPolicyOverrides({ bdcAbandonedAfterMinutes: 45, bdcEscalateAfterMinutes: 90 }),
+    {
+      bdcAbandonedAfterMinutes: 45,
+      bdcEscalateAfterMinutes: 90,
+    },
+  );
   for (const field of ["bdcAbandonedAfterMinutes", "bdcEscalateAfterMinutes"] as const) {
     for (const value of [0, -1, 10081, 1.5, "30", null]) {
-      assert.throws(() => normalizeDealerPolicyOverrides({ [field]: value }), DealerPolicyValidationError);
+      assert.throws(
+        () => normalizeDealerPolicyOverrides({ [field]: value }),
+        DealerPolicyValidationError,
+      );
     }
   }
 });
 
 test("dealer quiet hours support overnight schedules", () => {
-  const effective = applyDealerPolicyOverrides(baseline, { quietHours: { enabled: true, start: "22:30", end: "06:15" } });
+  const effective = applyDealerPolicyOverrides(baseline, {
+    quietHours: { enabled: true, start: "22:30", end: "06:15" },
+  });
   assert.equal(effective.quietHours.start, "22:30");
   assert.equal(effective.quietHours.end, "06:15");
 });
@@ -71,7 +103,30 @@ test("dealer vehicle overrides do not inherit another category or a shared minim
 });
 
 test("dealer vehicle category names reject duplicates, reserved names, and invalid targets", () => {
-  assert.throws(() => normalizeDealerPolicyOverrides({ vehicleDownPayments: { other: [{ name: "Camión", min: 2000 }, { name: "camion", min: 3000 }] } }), DealerPolicyValidationError);
-  assert.throws(() => normalizeDealerPolicyOverrides({ vehicleDownPayments: { other: [{ name: "SUV", min: 2000 }] } }), DealerPolicyValidationError);
-  assert.throws(() => normalizeDealerPolicyOverrides({ vehicleDownPayments: { other: [{ name: "Camión", min: 5000, target: 4000 }] } }), DealerPolicyValidationError);
+  assert.throws(
+    () =>
+      normalizeDealerPolicyOverrides({
+        vehicleDownPayments: {
+          other: [
+            { name: "Camión", min: 2000 },
+            { name: "camion", min: 3000 },
+          ],
+        },
+      }),
+    DealerPolicyValidationError,
+  );
+  assert.throws(
+    () =>
+      normalizeDealerPolicyOverrides({
+        vehicleDownPayments: { other: [{ name: "SUV", min: 2000 }] },
+      }),
+    DealerPolicyValidationError,
+  );
+  assert.throws(
+    () =>
+      normalizeDealerPolicyOverrides({
+        vehicleDownPayments: { other: [{ name: "Camión", min: 5000, target: 4000 }] },
+      }),
+    DealerPolicyValidationError,
+  );
 });

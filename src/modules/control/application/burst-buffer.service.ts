@@ -58,21 +58,31 @@ export class BurstBufferService implements BurstBufferPort, BurstBufferCancellat
     options: BurstBufferOptions = {},
   ) {
     this.bufferSeconds = options.bufferSeconds ?? readPositiveNumberEnv("BURST_BUFFER_SECONDS", 15);
-    this.controlTtlSeconds = options.controlTtlSeconds ?? readPositiveNumberEnv("BURST_BUFFER_CONTROL_TTL_SECONDS", DEFAULT_CONTROL_TTL_SECONDS);
+    this.controlTtlSeconds =
+      options.controlTtlSeconds ??
+      readPositiveNumberEnv("BURST_BUFFER_CONTROL_TTL_SECONDS", DEFAULT_CONTROL_TTL_SECONDS);
     if (!Number.isFinite(this.bufferSeconds) || this.bufferSeconds <= 0) {
       throw new Error("BURST_BUFFER_SECONDS must be a positive number");
     }
-    if (!Number.isFinite(this.controlTtlSeconds) || this.controlTtlSeconds < this.bufferSeconds * 2) {
-      throw new Error("BURST_BUFFER_CONTROL_TTL_SECONDS must be at least twice BURST_BUFFER_SECONDS");
+    if (
+      !Number.isFinite(this.controlTtlSeconds) ||
+      this.controlTtlSeconds < this.bufferSeconds * 2
+    ) {
+      throw new Error(
+        "BURST_BUFFER_CONTROL_TTL_SECONDS must be at least twice BURST_BUFFER_SECONDS",
+      );
     }
-    this.timerScheduler = options.timerScheduler ?? ((callback, delayMs) => setTimeout(callback, delayMs));
+    this.timerScheduler =
+      options.timerScheduler ?? ((callback, delayMs) => setTimeout(callback, delayMs));
     this.durableQueue = options.durableQueue;
     this.clock = options.clock ?? (() => Date.now());
     this.logger = options.logger ?? defaultLogger;
   }
 
   async start(): Promise<void> {
-    await this.durableQueue?.start((job) => this.flushAfterTimer(job.tenantId, job.contactId, job.timerToken));
+    await this.durableQueue?.start((job) =>
+      this.flushAfterTimer(job.tenantId, job.contactId, job.timerToken),
+    );
   }
 
   async stop(): Promise<void> {
@@ -91,7 +101,9 @@ export class BurstBufferService implements BurstBufferPort, BurstBufferCancellat
     const timerKey = this.timerKey(normalizedTenantId, contactId);
 
     const bufferedMessages = await this.redis.lrange(messageKey, 0, -1);
-    const duplicate = bufferedMessages.some((serialized) => hasSameInboundIdentity(serialized, message));
+    const duplicate = bufferedMessages.some((serialized) =>
+      hasSameInboundIdentity(serialized, message),
+    );
     const count = duplicate
       ? bufferedMessages.length
       : await this.redis.rpush(messageKey, JSON.stringify(storedMessage));
@@ -106,8 +118,15 @@ export class BurstBufferService implements BurstBufferPort, BurstBufferCancellat
       const existingTimer = parseTimer(existingTimerValue);
       if (!existingTimer) throw new Error("Burst buffer timer contains an invalid state");
       if (this.durableQueue) {
-        this.logger.info(`Burst buffer timer already exists for tenant ${normalizedTenantId}, correlation=${safeCorrelationId(normalizedTenantId + ":" + contactId)}; ensuring durable schedule`);
-        await this.scheduleTimer(normalizedTenantId, contactId, existingTimer.token, existingTimer.runAt);
+        this.logger.info(
+          `Burst buffer timer already exists for tenant ${normalizedTenantId}, correlation=${safeCorrelationId(normalizedTenantId + ":" + contactId)}; ensuring durable schedule`,
+        );
+        await this.scheduleTimer(
+          normalizedTenantId,
+          contactId,
+          existingTimer.token,
+          existingTimer.runAt,
+        );
       }
       return;
     }
@@ -115,10 +134,18 @@ export class BurstBufferService implements BurstBufferPort, BurstBufferCancellat
     const timerToken = randomUUID();
     const runAt = this.clock() + this.bufferSeconds * 1000;
     const timerValue = serializeTimer({ token: timerToken, runAt });
-    const timerCreated = await this.redis.set(timerKey, timerValue, "NX", "EX", this.controlTtlSeconds);
+    const timerCreated = await this.redis.set(
+      timerKey,
+      timerValue,
+      "NX",
+      "EX",
+      this.controlTtlSeconds,
+    );
     if (timerCreated !== "OK") return;
 
-    this.logger.info(`Burst buffer timer scheduled for tenant ${normalizedTenantId}, correlation=${safeCorrelationId(normalizedTenantId + ":" + contactId)}; delay=${this.bufferSeconds}s controlTtl=${this.controlTtlSeconds}s`);
+    this.logger.info(
+      `Burst buffer timer scheduled for tenant ${normalizedTenantId}, correlation=${safeCorrelationId(normalizedTenantId + ":" + contactId)}; delay=${this.bufferSeconds}s controlTtl=${this.controlTtlSeconds}s`,
+    );
     await this.scheduleTimer(normalizedTenantId, contactId, timerToken, runAt);
   }
 
@@ -132,8 +159,13 @@ export class BurstBufferService implements BurstBufferPort, BurstBufferCancellat
       this.scheduledTimers.delete(scope);
     }
 
-    await this.redis.del(this.messageKey(normalizedTenantId, normalizedContactId), this.timerKey(normalizedTenantId, normalizedContactId));
-    this.logger.info(`Burst buffer cancelled for tenant ${normalizedTenantId}, correlation=${safeCorrelationId(normalizedTenantId + ":" + normalizedContactId)}`);
+    await this.redis.del(
+      this.messageKey(normalizedTenantId, normalizedContactId),
+      this.timerKey(normalizedTenantId, normalizedContactId),
+    );
+    this.logger.info(
+      `Burst buffer cancelled for tenant ${normalizedTenantId}, correlation=${safeCorrelationId(normalizedTenantId + ":" + normalizedContactId)}`,
+    );
   }
 
   async recoverPendingTimers(): Promise<void> {
@@ -145,11 +177,18 @@ export class BurstBufferService implements BurstBufferPort, BurstBufferCancellat
       const state = rawState ? parseTimer(rawState) : undefined;
       if (!state) continue;
       await this.scheduleTimer(parsed.tenantId, parsed.contactId, state.token, state.runAt);
-      this.logger.info(`Burst buffer timer recovered after restart for tenant ${parsed.tenantId}, correlation=${safeCorrelationId(parsed.tenantId + ":" + parsed.contactId)}; remaining=${Math.max(0, state.runAt - this.clock())}ms`);
+      this.logger.info(
+        `Burst buffer timer recovered after restart for tenant ${parsed.tenantId}, correlation=${safeCorrelationId(parsed.tenantId + ":" + parsed.contactId)}; remaining=${Math.max(0, state.runAt - this.clock())}ms`,
+      );
     }
   }
 
-  private async scheduleTimer(tenantId: string, contactId: string, timerToken: string, runAt: number): Promise<void> {
+  private async scheduleTimer(
+    tenantId: string,
+    contactId: string,
+    timerToken: string,
+    runAt: number,
+  ): Promise<void> {
     if (this.durableQueue) {
       await this.durableQueue.schedule({ tenantId, contactId, timerToken, runAt });
       return;
@@ -173,31 +212,50 @@ export class BurstBufferService implements BurstBufferPort, BurstBufferCancellat
     this.scheduledTimers.set(scope, timers);
   }
 
-  private async flushAfterTimer(tenantId: string, contactId: string, timerToken: string): Promise<void> {
+  private async flushAfterTimer(
+    tenantId: string,
+    contactId: string,
+    timerToken: string,
+  ): Promise<void> {
     const currentTimerValue = await this.redis.get(this.timerKey(tenantId, contactId));
     const currentTimer = currentTimerValue ? parseTimer(currentTimerValue) : undefined;
     if (!currentTimer || currentTimer.token !== timerToken) return;
 
     const acquired = await this.mutex.acquire(tenantId, contactId);
     if (!acquired) {
-      this.logger.info(`Burst buffer mutex busy for tenant ${tenantId}, correlation=${safeCorrelationId(tenantId + ":" + contactId)}; retrying in ${RETRY_DELAY_MS}ms`);
+      this.logger.info(
+        `Burst buffer mutex busy for tenant ${tenantId}, correlation=${safeCorrelationId(tenantId + ":" + contactId)}; retrying in ${RETRY_DELAY_MS}ms`,
+      );
       const retryRunAt = this.clock() + RETRY_DELAY_MS;
       const currentValue = serializeTimer(currentTimer);
       const retryValue = serializeTimer({ token: timerToken, runAt: retryRunAt });
       if (await this.redis.deleteIfValue(this.timerKey(tenantId, contactId), currentValue)) {
-        if (await this.redis.set(this.timerKey(tenantId, contactId), retryValue, "NX", "EX", this.controlTtlSeconds) === "OK") {
+        if (
+          (await this.redis.set(
+            this.timerKey(tenantId, contactId),
+            retryValue,
+            "NX",
+            "EX",
+            this.controlTtlSeconds,
+          )) === "OK"
+        ) {
           await this.scheduleTimer(tenantId, contactId, timerToken, retryRunAt);
         }
       }
       return;
     }
-    this.logger.info(`Burst buffer mutex acquired for tenant ${tenantId}, correlation=${safeCorrelationId(tenantId + ":" + contactId)}`);
+    this.logger.info(
+      `Burst buffer mutex acquired for tenant ${tenantId}, correlation=${safeCorrelationId(tenantId + ":" + contactId)}`,
+    );
 
     try {
       const messageKey = this.messageKey(tenantId, contactId);
       const serializedMessages = await this.redis.drainList(messageKey);
       if (serializedMessages.length === 0) {
-        await this.redis.deleteIfValue(this.timerKey(tenantId, contactId), serializeTimer(currentTimer));
+        await this.redis.deleteIfValue(
+          this.timerKey(tenantId, contactId),
+          serializeTimer(currentTimer),
+        );
         return;
       }
 
@@ -206,7 +264,8 @@ export class BurstBufferService implements BurstBufferPort, BurstBufferCancellat
         .sort((left, right) => left.receivedAt.localeCompare(right.receivedAt));
       try {
         const tenantIds = new Set(messages.map((item) => item.tenantId));
-        if (tenantIds.size !== 1) throw new Error("Burst buffer contains multiple tenant IDs for one contact");
+        if (tenantIds.size !== 1)
+          throw new Error("Burst buffer contains multiple tenant IDs for one contact");
         await this.orchestrator.process({
           tenantId: messages[0].tenantId,
           contactId,
@@ -216,26 +275,50 @@ export class BurstBufferService implements BurstBufferPort, BurstBufferCancellat
         });
       } catch (error) {
         await this.redis.lpush(messageKey, ...serializedMessages.reverse());
-        await this.redis.deleteIfValue(this.timerKey(tenantId, contactId), serializeTimer(currentTimer));
+        await this.redis.deleteIfValue(
+          this.timerKey(tenantId, contactId),
+          serializeTimer(currentTimer),
+        );
         const retryToken = randomUUID();
         const retryRunAt = this.clock() + this.bufferSeconds * 1000;
         const retryValue = serializeTimer({ token: retryToken, runAt: retryRunAt });
-        if (await this.redis.set(this.timerKey(tenantId, contactId), retryValue, "NX", "EX", this.controlTtlSeconds) === "OK") {
+        if (
+          (await this.redis.set(
+            this.timerKey(tenantId, contactId),
+            retryValue,
+            "NX",
+            "EX",
+            this.controlTtlSeconds,
+          )) === "OK"
+        ) {
           await this.scheduleTimer(tenantId, contactId, retryToken, retryRunAt);
         }
         throw error;
       }
 
-      await this.redis.deleteIfValue(this.timerKey(tenantId, contactId), serializeTimer(currentTimer));
+      await this.redis.deleteIfValue(
+        this.timerKey(tenantId, contactId),
+        serializeTimer(currentTimer),
+      );
       const pending = await this.redis.lrange(messageKey, 0, 0);
       if (pending.length > 0) {
         const nextToken = randomUUID();
         const nextRunAt = this.clock() + this.bufferSeconds * 1000;
-        if (await this.redis.set(this.timerKey(tenantId, contactId), serializeTimer({ token: nextToken, runAt: nextRunAt }), "NX", "EX", this.controlTtlSeconds) === "OK") {
+        if (
+          (await this.redis.set(
+            this.timerKey(tenantId, contactId),
+            serializeTimer({ token: nextToken, runAt: nextRunAt }),
+            "NX",
+            "EX",
+            this.controlTtlSeconds,
+          )) === "OK"
+        ) {
           await this.scheduleTimer(tenantId, contactId, nextToken, nextRunAt);
         }
       }
-      this.logger.info(`Burst buffer consolidated ${messages.length} messages for tenant ${tenantId}, correlation=${safeCorrelationId(tenantId + ":" + contactId)}`);
+      this.logger.info(
+        `Burst buffer consolidated ${messages.length} messages for tenant ${tenantId}, correlation=${safeCorrelationId(tenantId + ":" + contactId)}`,
+      );
     } finally {
       await this.mutex.release(tenantId, contactId);
     }
@@ -248,7 +331,12 @@ export class BurstBufferService implements BurstBufferPort, BurstBufferCancellat
     }
 
     const message = parsed as Partial<StoredMessage>;
-    if (typeof message.contactId !== "string" || typeof message.content !== "string" || typeof message.receivedAt !== "string" || typeof message.tenantId !== "string") {
+    if (
+      typeof message.contactId !== "string" ||
+      typeof message.content !== "string" ||
+      typeof message.receivedAt !== "string" ||
+      typeof message.tenantId !== "string"
+    ) {
       throw new Error("Burst buffer message is missing required fields");
     }
     return message as StoredMessage;
@@ -279,15 +367,30 @@ export class BurstBufferService implements BurstBufferPort, BurstBufferCancellat
   }
 }
 
-function mergeMediaContext(messages: BufferedInboundMessage[]): {
-  audioTranscriptionFailed?: boolean;
-  imageClassifications?: Array<"identity_document" | "income_proof_document" | "vehicle_photo" | "unrelated" | "unknown">;
-  imageVehicleCategories?: string[];
-} | undefined {
-  const imageClassifications = messages.flatMap((message) => message.mediaSignals?.imageClassifications ?? []);
-  const imageVehicleCategories = messages.flatMap((message) => message.mediaSignals?.imageVehicleCategories ?? []);
-  const audioTranscriptionFailed = messages.some((message) => message.mediaSignals?.audioTranscriptionFailed);
-  if (!audioTranscriptionFailed && imageClassifications.length === 0 && imageVehicleCategories.length === 0) return undefined;
+function mergeMediaContext(messages: BufferedInboundMessage[]):
+  | {
+      audioTranscriptionFailed?: boolean;
+      imageClassifications?: Array<
+        "identity_document" | "income_proof_document" | "vehicle_photo" | "unrelated" | "unknown"
+      >;
+      imageVehicleCategories?: string[];
+    }
+  | undefined {
+  const imageClassifications = messages.flatMap(
+    (message) => message.mediaSignals?.imageClassifications ?? [],
+  );
+  const imageVehicleCategories = messages.flatMap(
+    (message) => message.mediaSignals?.imageVehicleCategories ?? [],
+  );
+  const audioTranscriptionFailed = messages.some(
+    (message) => message.mediaSignals?.audioTranscriptionFailed,
+  );
+  if (
+    !audioTranscriptionFailed &&
+    imageClassifications.length === 0 &&
+    imageVehicleCategories.length === 0
+  )
+    return undefined;
   return {
     ...(audioTranscriptionFailed ? { audioTranscriptionFailed: true } : {}),
     ...(imageClassifications.length > 0 ? { imageClassifications } : {}),
@@ -299,11 +402,20 @@ function hasSameInboundIdentity(serialized: string, message: InboundMessage): bo
   try {
     const parsed: unknown = JSON.parse(serialized);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
-    const stored = parsed as { externalId?: unknown; providerMessageId?: unknown; semanticHash?: unknown; contactId?: unknown };
+    const stored = parsed as {
+      externalId?: unknown;
+      providerMessageId?: unknown;
+      semanticHash?: unknown;
+      contactId?: unknown;
+    };
     if (stored.contactId !== message.contactId) return false;
-    return stored.externalId === message.externalId ||
-      Boolean(message.providerMessageId && stored.providerMessageId === message.providerMessageId) ||
-      Boolean(message.semanticHash && stored.semanticHash === message.semanticHash);
+    return (
+      stored.externalId === message.externalId ||
+      Boolean(
+        message.providerMessageId && stored.providerMessageId === message.providerMessageId,
+      ) ||
+      Boolean(message.semanticHash && stored.semanticHash === message.semanticHash)
+    );
   } catch {
     return false;
   }
@@ -313,7 +425,10 @@ export function scopeSuffix(tenantId: string, contactId: string): string {
   return `tenant:${encodeURIComponent(tenantId)}:contact:${encodeURIComponent(contactId)}`;
 }
 
-function parseScopedKey(key: string, prefix: string): { tenantId: string; contactId: string } | undefined {
+function parseScopedKey(
+  key: string,
+  prefix: string,
+): { tenantId: string; contactId: string } | undefined {
   const match = key.match(new RegExp(`^${prefix}tenant:([^:]+):contact:(.+)$`));
   if (!match?.[1] || !match[2]) return undefined;
   return { tenantId: decodeURIComponent(match[1]), contactId: decodeURIComponent(match[2]) };
@@ -336,7 +451,13 @@ function parseTimer(value: string): TimerState | undefined {
     const parsed: unknown = JSON.parse(value);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
     const state = parsed as Partial<TimerState>;
-    if (typeof state.token !== "string" || !state.token || typeof state.runAt !== "number" || !Number.isFinite(state.runAt)) return undefined;
+    if (
+      typeof state.token !== "string" ||
+      !state.token ||
+      typeof state.runAt !== "number" ||
+      !Number.isFinite(state.runAt)
+    )
+      return undefined;
     return { token: state.token, runAt: state.runAt };
   } catch {
     return undefined;

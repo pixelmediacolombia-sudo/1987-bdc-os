@@ -46,7 +46,10 @@ import { RedisLoginAttemptLimiter } from "@/features/identity/infrastructure/red
 import { createSmtpDealerInvitationMailer } from "@/features/identity/infrastructure/email/smtp-dealer-invitation-mailer";
 import { MetaWebhookController } from "@/features/meta/presentation/http/meta-webhook.controller";
 import { PostgresMetaDeliveryRepository } from "@/features/meta/infrastructure/persistence/postgres/postgres-meta-delivery.repository";
-import { ArchivedConversationAttachmentReader,ConversationMediaArchiveWorker } from "@/modules/media/application/conversation-media-archive.service";
+import {
+  ArchivedConversationAttachmentReader,
+  ConversationMediaArchiveWorker,
+} from "@/modules/media/application/conversation-media-archive.service";
 import { ConversationMediaRepository } from "@/modules/media/infrastructure/persistence/conversation-media.repository";
 import { MetaAttachmentReader } from "@/features/meta/infrastructure/meta-attachment.reader";
 import { MetaGraphApiClient } from "@/features/meta/infrastructure/meta-graph-api.client";
@@ -58,24 +61,40 @@ import { AutomationEngineWorker } from "@/modules/automations/application/automa
 import { AutomationMessageDeliveryWorker } from "@/modules/automations/application/automation-message-delivery.worker";
 import { LocalAutomationMessageOutboxProvider } from "@/modules/automations/infrastructure/local-automation-message-outbox.provider";
 import { AutomationWebhookDeliveryWorker } from "@/modules/automations/application/automation-webhook-delivery.worker";
-import { SofiaOutboundGuard } from '@/modules/conversation-agents/application/sofia-outbound-guard';
+import { SofiaOutboundGuard } from "@/modules/conversation-agents/application/sofia-outbound-guard";
 import { ConversationAgentOpenAiAdapter } from "@/modules/conversation-agents/infrastructure/conversation-agent-openai.adapter";
 import { AppointmentReminderWorker } from "@/features/appointments/application/appointment-reminder.worker";
 
-export async function createBackendRuntime(config: AppConfig, pool: Pool, redis: IoredisClient): Promise<{
+export async function createBackendRuntime(
+  config: AppConfig,
+  pool: Pool,
+  redis: IoredisClient,
+): Promise<{
   app: ReturnType<typeof createHttpApp>;
   shutdown: () => Promise<void>;
 }> {
   const stateService = new HmacOAuthStateService(config.oauthStateSecret);
   const cryptor = new Aes256GcmTokenCryptor(config.encryptionSecret);
   const metaMessagingConnections = new PostgresMetaMessagingConnectionRepository(pool, cryptor);
-  const metaOAuthClient = config.metaAppId && config.metaAppSecret && config.metaOAuthRedirectUri
-    ? new MetaOAuthClient(config.metaAppId, config.metaAppSecret, config.metaOAuthRedirectUri,
-        config.metaGraphApiBaseUrl, config.metaGraphApiVersion, config.metaOAuthAuthorizationBaseUrl)
-    : undefined;
+  const metaOAuthClient =
+    config.metaAppId && config.metaAppSecret && config.metaOAuthRedirectUri
+      ? new MetaOAuthClient(
+          config.metaAppId,
+          config.metaAppSecret,
+          config.metaOAuthRedirectUri,
+          config.metaGraphApiBaseUrl,
+          config.metaGraphApiVersion,
+          config.metaOAuthAuthorizationBaseUrl,
+        )
+      : undefined;
   const metaOAuthController = new MetaOAuthController(
-    pool, stateService, metaOAuthClient, metaMessagingConnections,
-    config.metaOAuthRedirectUri, process.env.BDC_APP_URL, config.metaOAuthScopes,
+    pool,
+    stateService,
+    metaOAuthClient,
+    metaMessagingConnections,
+    config.metaOAuthRedirectUri,
+    process.env.BDC_APP_URL,
+    config.metaOAuthScopes,
   );
   const metaOutboundProvider = new MetaOutboundMessageProvider(
     metaMessagingConnections,
@@ -84,8 +103,16 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
   const automaticProvider = new SofiaOutboundGuard(pool, metaOutboundProvider);
   const manualProvider = new SofiaOutboundGuard(pool, metaOutboundProvider, true);
   const mediaRepository = new ConversationMediaRepository(pool);
-  const attachmentReader = new ArchivedConversationAttachmentReader(mediaRepository,new MetaAttachmentReader(metaMessagingConnections,config.mediaRemoteAllowedHosts,config.metaGraphApiBaseUrl,config.metaGraphApiVersion));
-  const mediaArchiveWorker = new ConversationMediaArchiveWorker(mediaRepository,attachmentReader);
+  const attachmentReader = new ArchivedConversationAttachmentReader(
+    mediaRepository,
+    new MetaAttachmentReader(
+      metaMessagingConnections,
+      config.mediaRemoteAllowedHosts,
+      config.metaGraphApiBaseUrl,
+      config.metaGraphApiVersion,
+    ),
+  );
+  const mediaArchiveWorker = new ConversationMediaArchiveWorker(mediaRepository, attachmentReader);
   mediaArchiveWorker.start();
   const policyPackProvider = new LocalPolicyPackProvider(
     resolve(process.cwd(), "policies"),
@@ -148,16 +175,11 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
     conversationalAiSendEnabled: config.conversationalAiSendEnabled,
   });
   const contactMutex = new ContactMutex(redis, config.contactMutexTtlMs);
-  const burstBuffer = new BurstBufferService(
-    redis,
-    contactMutex,
-    inboundConversationOrchestrator,
-    {
-      bufferSeconds: config.burstBufferSeconds,
-      controlTtlSeconds: config.burstBufferControlTtlSeconds,
-      durableQueue: new RedisBurstFlushQueue(redis),
-    },
-  );
+  const burstBuffer = new BurstBufferService(redis, contactMutex, inboundConversationOrchestrator, {
+    bufferSeconds: config.burstBufferSeconds,
+    controlTtlSeconds: config.burstBufferControlTtlSeconds,
+    durableQueue: new RedisBurstFlushQueue(redis),
+  });
   await burstBuffer.recoverPendingTimers();
   await burstBuffer.start();
   const humanSuppression = new HumanSuppressionService(burstBuffer, contactMutex);
@@ -180,7 +202,12 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
     undefined,
   );
   const webhookQueue = new RedisWebhookQueue(redis);
-  const metaWebhookController = new MetaWebhookController(processWebhook, webhookQueue, config.metaWebhookVerifyToken, new PostgresMetaDeliveryRepository(pool));
+  const metaWebhookController = new MetaWebhookController(
+    processWebhook,
+    webhookQueue,
+    config.metaWebhookVerifyToken,
+    new PostgresMetaDeliveryRepository(pool),
+  );
   await webhookQueue.start(async (job) => {
     await metaWebhookController.process(job.rawBody, job.signature);
   });
@@ -205,13 +232,17 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
     );
     await qualificationSignalWorker.start();
   } else {
-    console.info("[Ticket8.5] Qualification signal worker disabled reason=QUALIFICATION_SIGNAL_ENABLED_false");
+    console.info(
+      "[Ticket8.5] Qualification signal worker disabled reason=QUALIFICATION_SIGNAL_ENABLED_false",
+    );
   }
   const commercialSignalWorker = config.commercialSignalWorkerEnabled
     ? new CommercialSignalWorker(
         new PostgresCommercialSignalDeliveryRepository(pool),
         new MetaCapiProvider(config.metaGraphApiBaseUrl, config.metaGraphApiVersion),
-        cryptor, config.nodeEnv, config.qualificationSignalPollMs,
+        cryptor,
+        config.nodeEnv,
+        config.qualificationSignalPollMs,
       )
     : undefined;
   if (commercialSignalWorker) await commercialSignalWorker.start();
@@ -222,40 +253,50 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
     outboundDeliveryReconciliation,
   );
   // The internal operations dashboard reads HGS CRM-owned data.
-  const { createDashboardRouter } = require(resolve(process.cwd(), "dashboard/compiled/router.cjs"));
+  const { createDashboardRouter } = require(
+    resolve(process.cwd(), "dashboard/compiled/router.cjs"),
+  );
   const dashboardRouter = createDashboardRouter({
     pool,
     publicDirectory: resolve(process.cwd(), "dashboard/public"),
     outboundSender: new RegisteredOutboundMessageSender(outboundRegistry, manualProvider),
   });
-  const automationMessageDeliveryEnabled = config.automationMessageDeliveryEnabled || config.automationLocalMessageOutboxEnabled;
+  const automationMessageDeliveryEnabled =
+    config.automationMessageDeliveryEnabled || config.automationLocalMessageOutboxEnabled;
   const automationMessageDeliveryProvider = config.automationLocalMessageOutboxEnabled
     ? new LocalAutomationMessageOutboxProvider()
     : metaOutboundProvider;
   const guardedAutomationProvider = new SofiaOutboundGuard(pool, automationMessageDeliveryProvider);
-  const automationAiModel = config.automationAiClassificationEnabled || config.automationAiWorkflowBuilderEnabled
-    ? new OpenAICompatibleConversationalModel(
+  const automationAiModel =
+    config.automationAiClassificationEnabled || config.automationAiWorkflowBuilderEnabled
+      ? new OpenAICompatibleConversationalModel(
+          config.conversationalModelBaseUrl,
+          config.conversationalModelApiKey!,
+          config.conversationalExtractionModel,
+          config.conversationalDraftingModel,
+          config.conversationalModelTimeoutMs,
+        )
+      : undefined;
+  const conversationAgentAdapter = config.conversationalModelApiKey
+    ? new ConversationAgentOpenAiAdapter(
         config.conversationalModelBaseUrl,
-        config.conversationalModelApiKey!,
-        config.conversationalExtractionModel,
-        config.conversationalDraftingModel,
+        config.conversationalModelApiKey,
         config.conversationalModelTimeoutMs,
       )
-    : undefined;
-  const conversationAgentAdapter = config.conversationalModelApiKey
-    ? new ConversationAgentOpenAiAdapter(config.conversationalModelBaseUrl, config.conversationalModelApiKey, config.conversationalModelTimeoutMs)
     : undefined;
   const app = createHttpApp({
     policyDiagnosticController,
     redisDiagnosticController,
     outboundDeliveryReconciliationController,
     dashboardRouter,
-    internalDiagnostics: config.internalDiagnosticsEnabled ? {
-      credentials: config.internalDiagnosticCredentials,
-      audit: new PostgresInternalDiagnosticAudit(pool),
-      production: config.nodeEnv === "production",
-      allowedRemoteIps: config.internalDiagnosticAllowedRemoteIps,
-    } : undefined,
+    internalDiagnostics: config.internalDiagnosticsEnabled
+      ? {
+          credentials: config.internalDiagnosticCredentials,
+          audit: new PostgresInternalDiagnosticAudit(pool),
+          production: config.nodeEnv === "production",
+          allowedRemoteIps: config.internalDiagnosticAllowedRemoteIps,
+        }
+      : undefined,
     identityRouter: createIdentityRouter(pool, {
       production: config.nodeEnv === "production",
       loginAttemptLimiter: new RedisLoginAttemptLimiter(redis),
@@ -263,7 +304,9 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
       invitationMailer: createSmtpDealerInvitationMailer(),
       metaCapiDealers: config.metaCapiDealers,
       metaCapiEventName: config.metaCapiEventName,
-      metaOAuthStart: metaOAuthClient ? (tenantId) => metaOAuthController.authorizationUrl(tenantId) : undefined,
+      metaOAuthStart: metaOAuthClient
+        ? (tenantId) => metaOAuthController.authorizationUrl(tenantId)
+        : undefined,
       metaOAuthConfigured: Boolean(metaOAuthClient),
       metaSimulatorEnabled: config.metaLocalSimulatorEnabled,
       redisPing: () => redis.ping(),
@@ -274,14 +317,25 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
       },
       conversationAttachmentReader: attachmentReader,
       conversationReplySender: {
-        send: (input) => manualProvider.send({
-          tenantId: input.tenantId, conversationId: input.conversationId, contactId: input.contactId, content: input.content,
-          semanticHash: `human-reply:${input.clientMessageId}`, channel: input.channel, attachment: input.attachment,
-        }),
+        send: (input) =>
+          manualProvider.send({
+            tenantId: input.tenantId,
+            conversationId: input.conversationId,
+            contactId: input.contactId,
+            content: input.content,
+            semanticHash: `human-reply:${input.clientMessageId}`,
+            channel: input.channel,
+            attachment: input.attachment,
+          }),
       },
       automationAiClassificationEnabled: config.automationAiClassificationEnabled,
       automationAiWorkflowBuilderEnabled: config.automationAiWorkflowBuilderEnabled,
-      automationWorkflowGenerator: automationAiModel ? { generate: (prompt, validationFeedback) => automationAiModel.generateAutomationWorkflow(prompt, validationFeedback) } : undefined,
+      automationWorkflowGenerator: automationAiModel
+        ? {
+            generate: (prompt, validationFeedback) =>
+              automationAiModel.generateAutomationWorkflow(prompt, validationFeedback),
+          }
+        : undefined,
       automationMessageDeliveryEnabled,
       automationLocalMessageOutboxEnabled: config.automationLocalMessageOutboxEnabled,
       automationLocalWebhookDeliveryEnabled: config.automationLocalWebhookDeliveryEnabled,
@@ -290,7 +344,8 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
       conversationAgentsEnabled: config.conversationAgentsEnabled,
       conversationAgentModels: config.conversationAgentModels,
       conversationAgentPolicyProvider: policyPackProvider,
-      conversationAgentDraftGenerator: conversationAgentAdapter?.generate.bind(conversationAgentAdapter),
+      conversationAgentDraftGenerator:
+        conversationAgentAdapter?.generate.bind(conversationAgentAdapter),
     }),
     apiRouter: createScopedReadApiRouter(pool),
     crmInboundWebhook: { pool, enabled: config.crmLocalInboundWebhookEnabled },
@@ -311,12 +366,24 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
   const appointmentReminderWorker = config.appointmentReminderDispatchEnabled
     ? new AppointmentReminderWorker(pool, config.appointmentReminderPollMs)
     : undefined;
-  const automationMessageDeliveryWorker = config.automationEngineEnabled && automationMessageDeliveryEnabled
-    ? new AutomationMessageDeliveryWorker(pool, guardedAutomationProvider, config.automationEnginePollMs)
-    : undefined;
-  const automationWebhookDeliveryWorker = config.automationEngineEnabled && config.automationLocalWebhookDeliveryEnabled
-    ? new AutomationWebhookDeliveryWorker(pool, config.automationLocalWebhookReceiverUrl!, config.automationLocalWebhookSecret!, cryptor, config.automationEnginePollMs)
-    : undefined;
+  const automationMessageDeliveryWorker =
+    config.automationEngineEnabled && automationMessageDeliveryEnabled
+      ? new AutomationMessageDeliveryWorker(
+          pool,
+          guardedAutomationProvider,
+          config.automationEnginePollMs,
+        )
+      : undefined;
+  const automationWebhookDeliveryWorker =
+    config.automationEngineEnabled && config.automationLocalWebhookDeliveryEnabled
+      ? new AutomationWebhookDeliveryWorker(
+          pool,
+          config.automationLocalWebhookReceiverUrl!,
+          config.automationLocalWebhookSecret!,
+          cryptor,
+          config.automationEnginePollMs,
+        )
+      : undefined;
   if (automationEngine) {
     await automationEngine.start();
     console.info(`[Automations] durable engine enabled poll_ms=${config.automationEnginePollMs}`);
@@ -325,19 +392,30 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
   }
   if (automationMessageDeliveryWorker) {
     await automationMessageDeliveryWorker.start();
-    console.info(`[Automations] ${config.automationLocalMessageOutboxEnabled ? "local outbox" : "Meta delivery"} worker enabled poll_ms=${config.automationEnginePollMs}`);
+    console.info(
+      `[Automations] ${config.automationLocalMessageOutboxEnabled ? "local outbox" : "Meta delivery"} worker enabled poll_ms=${config.automationEnginePollMs}`,
+    );
   } else {
-    console.info("[Automations] Meta delivery worker disabled reason=AUTOMATION_MESSAGE_DELIVERY_ENABLED_false_or_engine_disabled");
+    console.info(
+      "[Automations] Meta delivery worker disabled reason=AUTOMATION_MESSAGE_DELIVERY_ENABLED_false_or_engine_disabled",
+    );
   }
   if (automationWebhookDeliveryWorker) {
     await automationWebhookDeliveryWorker.start();
-    console.info(`[Automations] local webhook receiver enabled poll_ms=${config.automationEnginePollMs}`);
+    console.info(
+      `[Automations] local webhook receiver enabled poll_ms=${config.automationEnginePollMs}`,
+    );
   }
   if (appointmentReminderWorker) {
     await appointmentReminderWorker.start();
-    console.info("[Appointments] local in-app reminder worker enabled poll_ms=" + config.appointmentReminderPollMs);
+    console.info(
+      "[Appointments] local in-app reminder worker enabled poll_ms=" +
+        config.appointmentReminderPollMs,
+    );
   } else {
-    console.info("[Appointments] reminder worker disabled reason=APPOINTMENT_REMINDER_DISPATCH_ENABLED_false");
+    console.info(
+      "[Appointments] reminder worker disabled reason=APPOINTMENT_REMINDER_DISPATCH_ENABLED_false",
+    );
   }
   return {
     app,

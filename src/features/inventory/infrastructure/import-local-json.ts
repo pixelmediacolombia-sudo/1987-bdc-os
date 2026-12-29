@@ -11,12 +11,17 @@ async function main(): Promise<void> {
   if (!path || !connectionString) throw new Error("file_and_database_required");
   if ((await stat(path)).size > 20_000_000) throw new Error("feed_too_large");
   const input = JSON.parse(await readFile(path, "utf8")) as unknown;
-  const pool = new Pool({ connectionString, ssl: process.env.PGSSL === "true" ? { rejectUnauthorized: true } : false });
+  const pool = new Pool({
+    connectionString,
+    ssl: process.env.PGSSL === "true" ? { rejectUnauthorized: true } : false,
+  });
   try {
     const result = await importInventoryFeed(pool, input);
     console.log(JSON.stringify(result));
     if (result.rejected) process.exitCode = 2;
-  } finally { await pool.end(); }
+  } finally {
+    await pool.end();
+  }
 }
 
 main().catch((error: unknown) => {

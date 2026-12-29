@@ -2,7 +2,9 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { enrichInboundMedia } = require("../dist/modules/media/application/enrich-inbound-media");
-const { FixtureMediaUnderstandingAdapter } = require("../dist/modules/media/application/fixture-media-understanding.adapter");
+const {
+  FixtureMediaUnderstandingAdapter,
+} = require("../dist/modules/media/application/fixture-media-understanding.adapter");
 const { SofiaConversationEngine } = require("../dist/modules/decisions/domain/sofia-conversation");
 const policy = require("../policies/shared_dealer_v1.json");
 
@@ -12,20 +14,32 @@ const samples = [
   {
     id: "01-family-suv",
     filename: "01-family-suv.wav",
-    transcript: "Soy Carlos, busco una SUV para mi familia y tengo dos mil quinientos dolares para el enganche.",
+    transcript:
+      "Soy Carlos, busco una SUV para mi familia y tengo dos mil quinientos dolares para el enganche.",
     expected: { contact_name: "Carlos", vehicle_category: "suv", down_payment_declared: 2500 },
   },
   {
     id: "02-corolla-no-trade",
     filename: "02-corolla-no-trade.wav",
-    transcript: "Buenas, busco una Toyota Corolla y tengo mil quinientos para el enganche. No tengo carro para dar de parte de pago.",
-    expected: { vehicle_model_interest: "Toyota Corolla", vehicle_category: "sedan", down_payment_declared: 1500, has_trade_in: false },
+    transcript:
+      "Buenas, busco una Toyota Corolla y tengo mil quinientos para el enganche. No tengo carro para dar de parte de pago.",
+    expected: {
+      vehicle_model_interest: "Toyota Corolla",
+      vehicle_category: "sedan",
+      down_payment_declared: 1500,
+      has_trade_in: false,
+    },
   },
   {
     id: "03-work-truck-income-letter",
     filename: "03-work-truck-income-letter.wav",
     transcript: "Soy Ana. Busco una troca, tengo dos mil de enganche y carta del trabajo.",
-    expected: { contact_name: "Ana", vehicle_category: "work truck", down_payment_declared: 2000, has_income_proof: true },
+    expected: {
+      contact_name: "Ana",
+      vehicle_category: "work truck",
+      down_payment_declared: 2000,
+      has_income_proof: true,
+    },
   },
 ];
 
@@ -76,7 +90,12 @@ async function main() {
         attachments: [{ kind: "audio", filename: sample.filename, localPath }],
       },
     };
-    const enriched = await enrichInboundMedia(event, adapter, { info() {}, error(message) { throw new Error(message); } });
+    const enriched = await enrichInboundMedia(event, adapter, {
+      info() {},
+      error(message) {
+        throw new Error(message);
+      },
+    });
     const transcript = enriched.inboundMessage.content;
     const turn = engine.processTurn({
       dealerName: "Dealer Demo Inc.",
@@ -87,14 +106,31 @@ async function main() {
       turnCount: 1,
       isFirstTurn: true,
     });
-    for (const [key, value] of Object.entries(sample.expected)) assert.deepEqual(turn.facts[key], value, `${sample.id} ${key}`);
-    results.push({ id: sample.id, file: sample.filename, bytes: fs.statSync(localPath).size, source: "fixture-synthetic-audio", transcript, facts: turn.facts, response: turn.response });
+    for (const [key, value] of Object.entries(sample.expected))
+      assert.deepEqual(turn.facts[key], value, `${sample.id} ${key}`);
+    results.push({
+      id: sample.id,
+      file: sample.filename,
+      bytes: fs.statSync(localPath).size,
+      source: "fixture-synthetic-audio",
+      transcript,
+      facts: turn.facts,
+      response: turn.response,
+    });
   }
-  const summary = { syntheticAudioFiles: results.length, mediaPipelinePassed: true, sofiaFactChecksPassed: results.length, realDealerAudio: false, results };
+  const summary = {
+    syntheticAudioFiles: results.length,
+    mediaPipelinePassed: true,
+    sofiaFactChecksPassed: results.length,
+    realDealerAudio: false,
+    results,
+  };
   console.log(`SYNTHETIC_AUDIO_LOCAL_SUMMARY ${JSON.stringify(summary)}`);
 }
 
 main().catch((error) => {
-  console.error(`SYNTHETIC_AUDIO_LOCAL_FAILED ${error instanceof Error ? error.message : String(error)}`);
+  console.error(
+    `SYNTHETIC_AUDIO_LOCAL_FAILED ${error instanceof Error ? error.message : String(error)}`,
+  );
   process.exitCode = 1;
 });

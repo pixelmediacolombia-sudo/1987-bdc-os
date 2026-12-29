@@ -40,7 +40,10 @@ export type IdentityRouteOptions = {
   conversationAgentsEnabled?: boolean;
   conversationAgentModels?: string[];
   conversationAgentPolicyProvider?: PolicyPackProviderPort;
-  conversationAgentDraftGenerator?: (model: string, input: import("@/modules/conversation-agents/presentation/http/conversation-agents.routes").ConversationAgentDraftInput) => Promise<string>;
+  conversationAgentDraftGenerator?: (
+    model: string,
+    input: import("@/modules/conversation-agents/presentation/http/conversation-agents.routes").ConversationAgentDraftInput,
+  ) => Promise<string>;
 };
 
 const SESSION_COOKIE = "bdc_os_session";
@@ -49,9 +52,27 @@ const MAX_FAILED_ATTEMPTS = 10;
 const FAILED_ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
 export const failedAttempts = new Map<string, { count: number; resetAt: number }>();
 
-export type IdentityUser = { id: string; email: string; display_name: string; account_type: "admin" | "user" };
-export type Invitation = { id: string; tenant_id: string; email: string; display_name: string; dealer_name: string; role: "manager" | "advisor" };
-export type AdminDealerDirectoryEntry = { id: string; name: string | null; status: string; user_count: number; pending_invitation_count: number };
+export type IdentityUser = {
+  id: string;
+  email: string;
+  display_name: string;
+  account_type: "admin" | "user";
+};
+export type Invitation = {
+  id: string;
+  tenant_id: string;
+  email: string;
+  display_name: string;
+  dealer_name: string;
+  role: "manager" | "advisor";
+};
+export type AdminDealerDirectoryEntry = {
+  id: string;
+  name: string | null;
+  status: string;
+  user_count: number;
+  pending_invitation_count: number;
+};
 
 export async function loadAdminDealerDirectory(pool: Pool): Promise<AdminDealerDirectoryEntry[]> {
   const result = await pool.query<AdminDealerDirectoryEntry>(
@@ -67,7 +88,11 @@ export function validEmail(value: string): boolean {
 
 export function invitationUrl(publicAppUrl: string, token: string): string {
   const origin = new URL(publicAppUrl);
-  if (origin.protocol !== "https:" && origin.hostname !== "localhost" && origin.hostname !== "127.0.0.1") {
+  if (
+    origin.protocol !== "https:" &&
+    origin.hostname !== "localhost" &&
+    origin.hostname !== "127.0.0.1"
+  ) {
     throw new Error("BDC_APP_URL must use HTTPS outside localhost");
   }
   const url = new URL("/auth/invitations/accept", origin);
@@ -75,7 +100,16 @@ export function invitationUrl(publicAppUrl: string, token: string): string {
   return url.toString();
 }
 
-type AuditCategory = "dealers" | "users" | "invitations" | "settings" | "security" | "contacts" | "opportunities" | "appointments" | "tasks";
+type AuditCategory =
+  | "dealers"
+  | "users"
+  | "invitations"
+  | "settings"
+  | "security"
+  | "contacts"
+  | "opportunities"
+  | "appointments"
+  | "tasks";
 type AuditInput = {
   actor: IdentityUser;
   dealerId?: string | null;
@@ -99,12 +133,26 @@ export async function appendAudit(client: PoolClient, input: AuditInput): Promis
     `INSERT INTO public.admin_audit_events
        (actor_user_id, actor_email, actor_name, target_tenant_id, dealer_name, category, action, outcome, summary, reference_id, entity_id)
      VALUES ($1, $2, $3, $4, $5, $6, $7, 'success', $8, $9, $10)`,
-    [input.actor.id, input.actor.email, input.actor.display_name, input.dealerId ?? null,
-      input.dealerName ?? null, input.category, input.action, input.summary, input.referenceId, input.entityId ?? null],
+    [
+      input.actor.id,
+      input.actor.email,
+      input.actor.display_name,
+      input.dealerId ?? null,
+      input.dealerName ?? null,
+      input.category,
+      input.action,
+      input.summary,
+      input.referenceId,
+      input.entityId ?? null,
+    ],
   );
 }
 
-export async function requireAdmin(pool: Pool, request: Request, response: Response): Promise<IdentityUser | undefined> {
+export async function requireAdmin(
+  pool: Pool,
+  request: Request,
+  response: Response,
+): Promise<IdentityUser | undefined> {
   const user = await activeSession(pool, request);
   if (!user) {
     response.status(401).json({ error: "Inicia sesión para continuar." });
@@ -119,7 +167,10 @@ export async function requireAdmin(pool: Pool, request: Request, response: Respo
 
 export function cookieValue(request: Request): string | undefined {
   const cookieHeader = request.headers.cookie ?? "";
-  const part = cookieHeader.split(";").map((item) => item.trim()).find((item) => item.startsWith(`${SESSION_COOKIE}=`));
+  const part = cookieHeader
+    .split(";")
+    .map((item) => item.trim())
+    .find((item) => item.startsWith(`${SESSION_COOKIE}=`));
   return part ? decodeURIComponent(part.slice(SESSION_COOKIE.length + 1)) : undefined;
 }
 
@@ -158,7 +209,10 @@ export function recordFailure(request: Request, email: string): void {
   current.count += 1;
 }
 
-export async function activeSession(pool: Pool, request: Request): Promise<IdentityUser | undefined> {
+export async function activeSession(
+  pool: Pool,
+  request: Request,
+): Promise<IdentityUser | undefined> {
   const token = cookieValue(request);
   if (!token || token.length > 256) return undefined;
   const result = await pool.query<IdentityUser>(
@@ -174,4 +228,3 @@ export async function activeSession(pool: Pool, request: Request): Promise<Ident
   );
   return result.rows[0];
 }
-

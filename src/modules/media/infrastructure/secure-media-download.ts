@@ -9,11 +9,17 @@ const DOWNLOAD_TIMEOUT_MS = 20_000;
 
 type DownloadDependencies = {
   resolveAddresses(hostname: string): Promise<string[]>;
-  requestMedia(url: URL, address: string, signal: AbortSignal, headers?: Record<string,string>): Promise<IncomingMessage>;
+  requestMedia(
+    url: URL,
+    address: string,
+    signal: AbortSignal,
+    headers?: Record<string, string>,
+  ): Promise<IncomingMessage>;
 };
 
 const defaultDependencies: DownloadDependencies = {
-  resolveAddresses: async (hostname) => (await lookup(hostname, { family: 4, all: true })).map(({ address }) => address),
+  resolveAddresses: async (hostname) =>
+    (await lookup(hostname, { family: 4, all: true })).map(({ address }) => address),
   requestMedia: requestPinned,
 };
 
@@ -22,7 +28,7 @@ export async function downloadRemoteMedia(
   rawUrl: string,
   allowedHosts: readonly string[],
   dependencies: DownloadDependencies = defaultDependencies,
-  headers: Record<string,string> = {},
+  headers: Record<string, string> = {},
 ): Promise<Buffer> {
   if (allowedHosts.length === 0) throw new Error("Remote media host is not configured");
   const signal = AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS);
@@ -37,9 +43,11 @@ export async function downloadRemoteMedia(
     if (isRedirect(response.statusCode)) {
       const location = response.headers.location;
       response.destroy();
-      if (!location || redirects === MAX_REDIRECTS) throw new Error("Media redirect is not allowed");
+      if (!location || redirects === MAX_REDIRECTS)
+        throw new Error("Media redirect is not allowed");
       const nextUrl = new URL(location, url);
-      if (headers.authorization && nextUrl.origin !== url.origin) throw new Error("Authenticated media redirect is not allowed");
+      if (headers.authorization && nextUrl.origin !== url.origin)
+        throw new Error("Authenticated media redirect is not allowed");
       url = nextUrl;
       continue;
     }
@@ -58,8 +66,14 @@ function withDeadline<T>(operation: Promise<T>, signal: AbortSignal): Promise<T>
     const onAbort = () => reject(new Error("Media download timed out"));
     signal.addEventListener("abort", onAbort, { once: true });
     operation.then(
-      (value) => { signal.removeEventListener("abort", onAbort); resolve(value); },
-      (error) => { signal.removeEventListener("abort", onAbort); reject(error); },
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
     );
   });
 }
@@ -67,7 +81,13 @@ function withDeadline<T>(operation: Promise<T>, signal: AbortSignal): Promise<T>
 export function validateMediaUrl(url: URL, allowedHosts: readonly string[]): void {
   const hostname = url.hostname.toLowerCase();
   if (url.href.length > 2048) throw new Error("Media URL is too long");
-  if (url.protocol !== "https:" || url.port || url.username || url.password || isIP(hostname) !== 0) {
+  if (
+    url.protocol !== "https:" ||
+    url.port ||
+    url.username ||
+    url.password ||
+    isIP(hostname) !== 0
+  ) {
     throw new Error("Media URL is not allowed");
   }
   if (!allowedHosts.some((host) => host.toLowerCase() === hostname)) {
@@ -89,14 +109,23 @@ export function isPublicIPv4(address: string): boolean {
   return true;
 }
 
-function requestPinned(url: URL, address: string, signal: AbortSignal, headers: Record<string,string> = {}): Promise<IncomingMessage> {
+function requestPinned(
+  url: URL,
+  address: string,
+  signal: AbortSignal,
+  headers: Record<string, string> = {},
+): Promise<IncomingMessage> {
   return new Promise((resolve, reject) => {
-    const connection = request(url, {
-      method: "GET",
-      signal,
-      lookup: (_hostname, _options, callback) => callback(null, address, 4),
-      headers: { Accept: "audio/*, image/*", ...headers },
-    }, resolve);
+    const connection = request(
+      url,
+      {
+        method: "GET",
+        signal,
+        lookup: (_hostname, _options, callback) => callback(null, address, 4),
+        headers: { Accept: "audio/*, image/*", ...headers },
+      },
+      resolve,
+    );
     connection.once("error", reject);
     connection.end();
   });
@@ -106,7 +135,10 @@ function isRedirect(status: number | undefined): boolean {
   return status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
 }
 
-export async function readBoundedResponse(response: IncomingMessage, maxBytes: number): Promise<Buffer> {
+export async function readBoundedResponse(
+  response: IncomingMessage,
+  maxBytes: number,
+): Promise<Buffer> {
   const declaredLength = Number(response.headers["content-length"]);
   if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
     response.destroy();

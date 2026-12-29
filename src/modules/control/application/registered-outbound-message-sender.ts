@@ -41,10 +41,12 @@ export class RegisteredOutboundMessageSender {
         throw new Error("Outbound provider returned an empty message id");
       }
     } catch (error) {
-      await this.registry.markFailed({
-        tenantId: input.tenantId,
-        attemptId: reservation.attemptId,
-      }).catch(() => undefined);
+      await this.registry
+        .markFailed({
+          tenantId: input.tenantId,
+          attemptId: reservation.attemptId,
+        })
+        .catch(() => undefined);
       throw error;
     }
 
@@ -57,7 +59,8 @@ export class RegisteredOutboundMessageSender {
     } catch (error) {
       let persisted = false;
       try {
-        if (!this.registry.markDeliveryUncertain) throw new Error("uncertainty persistence is unavailable");
+        if (!this.registry.markDeliveryUncertain)
+          throw new Error("uncertainty persistence is unavailable");
         await this.registry.markDeliveryUncertain({
           tenantId: input.tenantId,
           attemptId: reservation.attemptId,
@@ -87,7 +90,10 @@ export class OutboundMessageDeliveryUncertainError extends Error {
     cause: unknown,
     public readonly persisted: boolean,
   ) {
-    super(`Outbound provider accepted message ${providerMessageId}, but local delivery registration failed`, { cause });
+    super(
+      `Outbound provider accepted message ${providerMessageId}, but local delivery registration failed`,
+      { cause },
+    );
     this.name = "OutboundMessageDeliveryUncertainError";
   }
 }

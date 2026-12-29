@@ -17,11 +17,14 @@ export function metaTimestamp(value: unknown, milliseconds = false): string | un
   const number = Number(value);
   const time = milliseconds ? number : number * 1000;
   return Number.isFinite(time) && time > 946684800000 && time < Date.now() + 86400000
-    ? new Date(time).toISOString() : undefined;
+    ? new Date(time).toISOString()
+    : undefined;
 }
 
-const object = (value: unknown): Record<string, any> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, any> : {};
-const text = (value: unknown): string | undefined => typeof value === "string" && value.trim() ? value.trim() : undefined;
+const object = (value: unknown): Record<string, any> =>
+  value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, any>) : {};
+const text = (value: unknown): string | undefined =>
+  typeof value === "string" && value.trim() ? value.trim() : undefined;
 
 export function parseMetaDeliveryReceipts(payload: unknown): MetaDeliveryReceipt[] {
   const root = object(payload);
@@ -37,10 +40,24 @@ export function parseMetaDeliveryReceipts(payload: unknown): MetaDeliveryReceipt
           const messageId = text(event.id);
           const recipientId = text(event.recipient_id) ?? text(event.recipient_user_id);
           const occurredAt = metaTimestamp(event.timestamp);
-          if (!accountId || !messageId || !recipientId || !occurredAt || !["sent", "delivered", "read", "failed"].includes(event.status)) continue;
+          if (
+            !accountId ||
+            !messageId ||
+            !recipientId ||
+            !occurredAt ||
+            !["sent", "delivered", "read", "failed"].includes(event.status)
+          )
+            continue;
           const code = object(Array.isArray(event.errors) ? event.errors[0] : undefined).code;
-          receipts.push({ accountId, channel: "whatsapp", messageId, recipientId, status: event.status, occurredAt,
-            ...(typeof code === "number" ? { errorCode: String(code) } : {}) });
+          receipts.push({
+            accountId,
+            channel: "whatsapp",
+            messageId,
+            recipientId,
+            status: event.status,
+            occurredAt,
+            ...(typeof code === "number" ? { errorCode: String(code) } : {}),
+          });
         }
       }
     } else if ((root.object === "page" || root.object === "instagram") && text(entry.id)) {
@@ -56,13 +73,40 @@ export function parseMetaDeliveryReceipts(payload: unknown): MetaDeliveryReceipt
         // Instagram seen receipts identify a message; Messenger reads use a watermark.
         const readId = text(read.mid);
         const readWatermark = channel === "fb" ? metaTimestamp(read.watermark, true) : undefined;
-        if (readId || readWatermark) receipts.push({ accountId, channel, recipientId, status: "read", occurredAt,
-          ...(readId ? { messageId: readId } : { watermark: readWatermark }) });
+        if (readId || readWatermark)
+          receipts.push({
+            accountId,
+            channel,
+            recipientId,
+            status: "read",
+            occurredAt,
+            ...(readId ? { messageId: readId } : { watermark: readWatermark }),
+          });
         if (channel === "fb") {
-          const ids = Array.isArray(delivery.mids) ? delivery.mids.map(text).filter(Boolean) as string[] : [];
+          const ids = Array.isArray(delivery.mids)
+            ? (delivery.mids.map(text).filter(Boolean) as string[])
+            : [];
           const watermark = metaTimestamp(delivery.watermark, true);
-          if (ids.length) for (const messageId of ids) receipts.push({ accountId, channel, recipientId, messageId, ...(watermark ? { watermark } : {}), status: "delivered", occurredAt });
-          else if (watermark) receipts.push({ accountId, channel, recipientId, watermark, status: "delivered", occurredAt });
+          if (ids.length)
+            for (const messageId of ids)
+              receipts.push({
+                accountId,
+                channel,
+                recipientId,
+                messageId,
+                ...(watermark ? { watermark } : {}),
+                status: "delivered",
+                occurredAt,
+              });
+          else if (watermark)
+            receipts.push({
+              accountId,
+              channel,
+              recipientId,
+              watermark,
+              status: "delivered",
+              occurredAt,
+            });
         }
       }
     }

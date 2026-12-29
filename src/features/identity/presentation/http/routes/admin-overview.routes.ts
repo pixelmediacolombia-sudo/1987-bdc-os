@@ -4,7 +4,10 @@ import type { IdentityRouteOptions } from "./route-helpers";
 import { AdminOverviewController } from "./controllers/admin-overview.controller";
 import { AdminControlsController } from "./controllers/admin-controls.controller";
 
-export function createAdminOverviewRoutes(pool: Pool, options: IdentityRouteOptions): express.Router {
+export function createAdminOverviewRoutes(
+  pool: Pool,
+  options: IdentityRouteOptions,
+): express.Router {
   const router = express.Router();
   const controller = new AdminOverviewController(pool, options);
   const controls = new AdminControlsController(pool, options);

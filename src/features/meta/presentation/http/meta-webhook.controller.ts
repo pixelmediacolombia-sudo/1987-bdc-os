@@ -4,7 +4,10 @@ import type { ProcessInboundWebhookUseCase } from "@/modules/webhooks/applicatio
 import type { RawBodyRequest } from "@/modules/webhooks/presentation/http/raw-body.middleware";
 import { parseMetaWebhookPayload } from "@/features/meta/domain/meta-webhook.parser";
 
-import { parseMetaDeliveryReceipts, type MetaDeliveryReceiptPort } from "@/features/meta/domain/meta-delivery-receipt";
+import {
+  parseMetaDeliveryReceipts,
+  type MetaDeliveryReceiptPort,
+} from "@/features/meta/domain/meta-delivery-receipt";
 
 export class MetaWebhookController {
   constructor(
@@ -18,7 +21,12 @@ export class MetaWebhookController {
     const mode = request.query["hub.mode"];
     const token = request.query["hub.verify_token"];
     const challenge = request.query["hub.challenge"];
-    if (mode === "subscribe" && this.verifyToken && token === this.verifyToken && typeof challenge === "string") {
+    if (
+      mode === "subscribe" &&
+      this.verifyToken &&
+      token === this.verifyToken &&
+      typeof challenge === "string"
+    ) {
       response.status(200).type("text/plain").send(challenge);
       return;
     }

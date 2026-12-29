@@ -1,6 +1,7 @@
-import type { Pool } from 'pg';
-import { quotePostgresIdentifier } from '@/infrastructure/database/postgres-identifier';
-export async function ensureGhlImportTables(pool: Pool, runtimeRole = 'bdc') {
+import type { Pool } from "pg";
+import { quotePostgresIdentifier } from "@/infrastructure/database/postgres-identifier";
+
+export async function ensureGhlImportTables(pool: Pool, runtimeRole = "bdc") {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS public.ghl_import_batches (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id UUID NOT NULL, backup_id UUID NOT NULL,
@@ -19,7 +20,8 @@ export async function ensureGhlImportTables(pool: Pool, runtimeRole = 'bdc') {
     );
     CREATE INDEX IF NOT EXISTS ghl_import_records_batch ON public.ghl_import_records(tenant_id,batch_id);
   `);
-  for (const table of ['ghl_import_batches','ghl_import_records']) await pool.query(`
+  for (const table of ["ghl_import_batches", "ghl_import_records"])
+    await pool.query(`
     ALTER TABLE public.${table} ENABLE ROW LEVEL SECURITY;
     ALTER TABLE public.${table} FORCE ROW LEVEL SECURITY;
     DROP POLICY IF EXISTS ${table}_tenant ON public.${table};

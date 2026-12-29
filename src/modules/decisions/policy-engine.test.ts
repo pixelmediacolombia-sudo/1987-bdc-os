@@ -34,16 +34,25 @@ const AT_3_AM = new Date("2026-08-21T07:00:00.000Z");
 const engine = new PolicyEngine();
 
 test("compliance gate forces STOP for stop_ai, revoked consent, and opt-out", () => {
-  assert.deepEqual(engine.evaluate(QUIET_POLICY_CONTEXT, { controlTag: "stop_ai", now: AT_3_AM }).allowedActions, ["STOP"]);
+  assert.deepEqual(
+    engine.evaluate(QUIET_POLICY_CONTEXT, { controlTag: "stop_ai", now: AT_3_AM }).allowedActions,
+    ["STOP"],
+  );
   assert.equal(
-    engine.evaluate({
-      ...QUIET_POLICY_CONTEXT,
-      contact: { ...QUIET_POLICY_CONTEXT.contact, consentState: "revoked" },
-    }, { now: new Date("2026-08-21T15:00:00Z") }).selectedAction,
+    engine.evaluate(
+      {
+        ...QUIET_POLICY_CONTEXT,
+        contact: { ...QUIET_POLICY_CONTEXT.contact, consentState: "revoked" },
+      },
+      { now: new Date("2026-08-21T15:00:00Z") },
+    ).selectedAction,
     "STOP",
   );
   assert.equal(
-    engine.evaluate(QUIET_POLICY_CONTEXT, { inboundMessage: "CANCELAR por favor", now: new Date("2026-08-21T15:00:00Z") }).reason,
+    engine.evaluate(QUIET_POLICY_CONTEXT, {
+      inboundMessage: "CANCELAR por favor",
+      now: new Date("2026-08-21T15:00:00Z"),
+    }).reason,
     "AI stopped: opt-out keyword detected in latest inbound message",
   );
 });
@@ -65,27 +74,43 @@ test("financial gate handles zero and below-band down payments with a disclaimer
   assert.equal(zero.constraints?.replyDisclaimer?.code, "FINANCING_REVIEW_REQUIRED");
   assert.equal(zero.gate, "FINANCIAL");
 
-  const belowMinimum = engine.evaluate({
-    ...QUIET_POLICY_CONTEXT,
-    activeFacts: { down_payment: "2500" },
-  }, { now: new Date("2026-08-21T15:00:00Z") });
+  const belowMinimum = engine.evaluate(
+    {
+      ...QUIET_POLICY_CONTEXT,
+      activeFacts: { down_payment: "2500" },
+    },
+    { now: new Date("2026-08-21T15:00:00Z") },
+  );
   assert.match(belowMinimum.reason, /below the approved minimum/);
 });
 
 test("passed gates expose exactly the typed minimum action universe", () => {
-  const decision = engine.evaluate({
-    ...QUIET_POLICY_CONTEXT,
-    tenant: {
-      ...QUIET_POLICY_CONTEXT.tenant,
-      policies: {
-        ...QUIET_POLICY_CONTEXT.tenant.policies,
-        quietHours: { enabled: false, start: null, end: null },
+  const decision = engine.evaluate(
+    {
+      ...QUIET_POLICY_CONTEXT,
+      tenant: {
+        ...QUIET_POLICY_CONTEXT.tenant,
+        policies: {
+          ...QUIET_POLICY_CONTEXT.tenant.policies,
+          quietHours: { enabled: false, start: null, end: null },
+        },
       },
     },
-  }, { downPayment: 10_000, now: new Date("2026-08-21T15:00:00Z") });
+    { downPayment: 10_000, now: new Date("2026-08-21T15:00:00Z") },
+  );
   assert.deepEqual(decision.allowedActions, [
-    "REPLY", "WAIT", "ASK_OBJECTIVE", "SEARCH_INVENTORY", "OFFER_ALTERNATIVES",
-    "OFFER_APPOINTMENT", "BOOK_APPOINTMENT", "CREATE_TASK", "HANDOFF",
-    "SCHEDULE_FOLLOWUP", "CANCEL_FOLLOWUP", "UPDATE_CRM", "STOP",
+    "REPLY",
+    "WAIT",
+    "ASK_OBJECTIVE",
+    "SEARCH_INVENTORY",
+    "OFFER_ALTERNATIVES",
+    "OFFER_APPOINTMENT",
+    "BOOK_APPOINTMENT",
+    "CREATE_TASK",
+    "HANDOFF",
+    "SCHEDULE_FOLLOWUP",
+    "CANCEL_FOLLOWUP",
+    "UPDATE_CRM",
+    "STOP",
   ]);
 });

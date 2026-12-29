@@ -15,9 +15,17 @@ export class PostgresOutboundMessageRegistry implements OutboundMessageRegistryP
            (tenant_id, contact_id, semantic_hash, provider_message_id, content, correlation_id, status)
          VALUES ($1, $2, $3, $4, $5, $6, 'reserved')
          RETURNING attempt_id AS "attemptId", expires_at AS "expiresAt"`,
-        [entry.tenantId, entry.contactId, entry.semanticHash, entry.providerMessageId ?? null, entry.content, entry.correlationId ?? null],
+        [
+          entry.tenantId,
+          entry.contactId,
+          entry.semanticHash,
+          entry.providerMessageId ?? null,
+          entry.content,
+          entry.correlationId ?? null,
+        ],
       );
-      if (result.rowCount !== 1 || !result.rows[0]) throw new Error("Outbound registry reservation was not created");
+      if (result.rowCount !== 1 || !result.rows[0])
+        throw new Error("Outbound registry reservation was not created");
       return result.rows[0];
     });
   }
@@ -44,14 +52,18 @@ export class PostgresOutboundMessageRegistry implements OutboundMessageRegistryP
   }
 
   async markFailed(input: { tenantId: string; attemptId: string }): Promise<void> {
-    await this.withTenantContext(input.tenantId, (client) => client.query(
-      `UPDATE public.outbound_message_registry
+    await this.withTenantContext(input.tenantId, (client) =>
+      client
+        .query(
+          `UPDATE public.outbound_message_registry
           SET status = CASE WHEN expires_at <= now() THEN 'expired' ELSE 'failed' END
         WHERE tenant_id = $1
           AND attempt_id = $2
           AND status = 'reserved'`,
-      [input.tenantId, input.attemptId],
-    ).then(() => undefined));
+          [input.tenantId, input.attemptId],
+        )
+        .then(() => undefined),
+    );
   }
 
   async markDeliveryUncertain(input: {
@@ -108,7 +120,9 @@ export class PostgresOutboundMessageRegistry implements OutboundMessageRegistryP
         uncertaintyReason: row.uncertainty_reason,
         detectedAt: row.uncertainty_detected_at,
         reconciliationAttempts: row.reconciliation_attempts,
-        ...(row.last_reconciliation_error ? { lastReconciliationError: row.last_reconciliation_error } : {}),
+        ...(row.last_reconciliation_error
+          ? { lastReconciliationError: row.last_reconciliation_error }
+          : {}),
       }));
     });
   }
@@ -120,16 +134,26 @@ export class PostgresOutboundMessageRegistry implements OutboundMessageRegistryP
     providerStatus?: string;
     error?: string;
   }): Promise<void> {
-    await this.withTenantContext(input.tenantId, (client) => client.query(
-      `UPDATE public.outbound_message_registry
+    await this.withTenantContext(input.tenantId, (client) =>
+      client
+        .query(
+          `UPDATE public.outbound_message_registry
           SET reconciliation_attempts = reconciliation_attempts + 1,
               last_reconciliation_result = $3,
               last_provider_status = COALESCE($4, last_provider_status),
               last_reconciliation_error = left($5, 1000),
               updated_at = now()
         WHERE tenant_id = $1 AND attempt_id = $2 AND status = 'uncertain'`,
-      [input.tenantId, input.attemptId, input.result, input.providerStatus ?? null, input.error ?? null],
-    ).then(() => undefined));
+          [
+            input.tenantId,
+            input.attemptId,
+            input.result,
+            input.providerStatus ?? null,
+            input.error ?? null,
+          ],
+        )
+        .then(() => undefined),
+    );
   }
 
   async resolveDeliveryUncertainty(input: {
@@ -149,7 +173,13 @@ export class PostgresOutboundMessageRegistry implements OutboundMessageRegistryP
                 last_provider_status = COALESCE($5, last_provider_status),
                 updated_at = now()
           WHERE tenant_id = $1 AND attempt_id = $2 AND status = 'uncertain'`,
-        [input.tenantId, input.attemptId, input.resolution, input.reviewer, input.providerStatus ?? null],
+        [
+          input.tenantId,
+          input.attemptId,
+          input.resolution,
+          input.reviewer,
+          input.providerStatus ?? null,
+        ],
       );
       if (result.rowCount !== 1) throw new Error("Outbound uncertain delivery was not open");
     });
@@ -182,13 +212,22 @@ export class PostgresOutboundMessageRegistry implements OutboundMessageRegistryP
               )
             )
           LIMIT 1`,
-        [input.tenantId, input.contactId, input.providerMessageId ?? null, input.semanticHash ?? null, input.content ?? null],
+        [
+          input.tenantId,
+          input.contactId,
+          input.providerMessageId ?? null,
+          input.semanticHash ?? null,
+          input.content ?? null,
+        ],
       );
       return result.rowCount === 1;
     });
   }
 
-  private async withTenantContext<T>(tenantId: string, operation: (client: PoolClient) => Promise<T>): Promise<T> {
+  private async withTenantContext<T>(
+    tenantId: string,
+    operation: (client: PoolClient) => Promise<T>,
+  ): Promise<T> {
     const normalizedTenantId = tenantId.trim();
     if (!normalizedTenantId) throw new Error("Outbound registry tenantId cannot be empty");
     const client = await this.pool.connect();

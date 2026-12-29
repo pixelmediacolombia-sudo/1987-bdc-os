@@ -34,10 +34,7 @@ export interface OutboundMessageRegistryPort {
     attemptId: string;
     providerMessageId: string;
   }): Promise<void>;
-  markFailed(input: {
-    tenantId: string;
-    attemptId: string;
-  }): Promise<void>;
+  markFailed(input: { tenantId: string; attemptId: string }): Promise<void>;
   markDeliveryUncertain?(input: {
     tenantId: string;
     attemptId: string;

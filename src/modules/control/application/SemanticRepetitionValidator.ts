@@ -37,7 +37,9 @@ export class SemanticRepetitionValidator implements SemanticRepetitionGuard {
     private readonly options: { threshold?: number; fallbackAction?: "WAIT" | "HANDOFF" } = {},
   ) {}
 
-  async validate(input: SemanticRepetitionValidationInput): Promise<SemanticRepetitionValidationResult> {
+  async validate(
+    input: SemanticRepetitionValidationInput,
+  ): Promise<SemanticRepetitionValidationResult> {
     const tenantId = requiredIdentifier(input.tenantId, "tenantId");
     const contactId = requiredIdentifier(input.contactId, "contactId");
     const content = requiredIdentifier(input.content, "content");
@@ -194,7 +196,8 @@ function readThresholdFromEnvironment(): number {
   const raw = process.env.SEMANTIC_SIMILARITY_THRESHOLD?.trim();
   if (!raw) return 0.8;
   const value = Number(raw);
-  if (!Number.isFinite(value)) throw new Error("SEMANTIC_SIMILARITY_THRESHOLD must be a number between 0 and 1");
+  if (!Number.isFinite(value))
+    throw new Error("SEMANTIC_SIMILARITY_THRESHOLD must be a number between 0 and 1");
   return value;
 }
 

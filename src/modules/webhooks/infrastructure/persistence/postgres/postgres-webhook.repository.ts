@@ -1,4 +1,4 @@
-import { isExplicitOptOut } from '@/modules/conversation-agents/domain/sofia-assistance';
+import { isExplicitOptOut } from "@/modules/conversation-agents/domain/sofia-assistance";
 import { randomUUID } from "node:crypto";
 import { safeErrorLabel } from "@/infrastructure/logging/safe-error";
 import type { Pool, PoolClient } from "pg";
@@ -98,13 +98,14 @@ export class PostgresWebhookRepository implements WebhookRepository {
       const controlTag = event.humanInterruption?.controlTag?.trim().toLowerCase();
       // Keep inbound events in the existing durable `received` stage until
       // the Redis burst buffer acknowledges the downstream handoff.
-      const nextStage: WebhookStage = controlTag === "stop_ai" && event.contactId
-        ? "policy_pending"
-        : suppressAi
-          ? "policy_applied"
-          : event.inboundMessage
-            ? "received"
-            : "processed";
+      const nextStage: WebhookStage =
+        controlTag === "stop_ai" && event.contactId
+          ? "policy_pending"
+          : suppressAi
+            ? "policy_applied"
+            : event.inboundMessage
+              ? "received"
+              : "processed";
 
       await client.query(
         `UPDATE public.raw_webhooks
@@ -128,7 +129,9 @@ export class PostgresWebhookRepository implements WebhookRepository {
     }
   }
 
-  async claimStage(input: Omit<WebhookStageClaim, "token">): Promise<WebhookStageClaim | undefined> {
+  async claimStage(
+    input: Omit<WebhookStageClaim, "token">,
+  ): Promise<WebhookStageClaim | undefined> {
     const token = randomUUID();
     const client = await this.pool.connect();
     try {
@@ -173,7 +176,8 @@ export class PostgresWebhookRepository implements WebhookRepository {
             AND stage_claim = $4`,
         [input.tenantId, input.externalId, input.stage, input.token, nextStage],
       );
-      if (result.rowCount !== 1) throw new Error(`Webhook stage transition lost for ${input.externalId}`);
+      if (result.rowCount !== 1)
+        throw new Error(`Webhook stage transition lost for ${input.externalId}`);
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK").catch(() => undefined);
@@ -254,9 +258,17 @@ export class PostgresWebhookRepository implements WebhookRepository {
     }
 
     if (isExplicitOptOut(message.providerContent ?? message.content)) {
-      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [`sofia:${tenantId}:${contact.rows[0].id}`]);
-      await client.query("UPDATE public.contacts SET consent_state='denied' WHERE tenant_id=$1 AND id=$2", [tenantId,contact.rows[0].id]);
-      await client.query("UPDATE public.automation_message_deliveries SET status='suppressed',last_error='opt_out' WHERE tenant_id=$1 AND contact_id=$2 AND status='pending'", [tenantId,contact.rows[0].id]);
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [
+        `sofia:${tenantId}:${contact.rows[0].id}`,
+      ]);
+      await client.query(
+        "UPDATE public.contacts SET consent_state='denied' WHERE tenant_id=$1 AND id=$2",
+        [tenantId, contact.rows[0].id],
+      );
+      await client.query(
+        "UPDATE public.automation_message_deliveries SET status='suppressed',last_error='opt_out' WHERE tenant_id=$1 AND contact_id=$2 AND status='pending'",
+        [tenantId, contact.rows[0].id],
+      );
     }
 
     const conversation = await this.findOrCreateConversation(
@@ -276,16 +288,31 @@ export class PostgresWebhookRepository implements WebhookRepository {
          WHERE tenant_id=$1 AND conversation_id=$2 AND external_id=$3 AND direction='inbound'
        )
        ON CONFLICT DO NOTHING RETURNING id::text AS id`,
-      [tenantId, conversation.id, message.externalId, message.providerContent ?? message.content, message.semanticHash,message.providerMessageId ?? null,message.providerAccountId ?? null,message.contactId,JSON.stringify(message.attachments ?? []),message.providerOccurredAt ?? null],
+      [
+        tenantId,
+        conversation.id,
+        message.externalId,
+        message.providerContent ?? message.content,
+        message.semanticHash,
+        message.providerMessageId ?? null,
+        message.providerAccountId ?? null,
+        message.contactId,
+        JSON.stringify(message.attachments ?? []),
+        message.providerOccurredAt ?? null,
+      ],
     );
 
     if (message.ctwaClid || message.ctwaSourceId || message.ctwaCampaignId) {
-      const messageId = insertedMessage.rows[0]?.id ?? (await client.query<{ id: string }>(
-        `SELECT id::text AS id FROM public.messages
+      const messageId =
+        insertedMessage.rows[0]?.id ??
+        (
+          await client.query<{ id: string }>(
+            `SELECT id::text AS id FROM public.messages
          WHERE tenant_id=$1 AND conversation_id=$2 AND external_id=$3 AND direction='inbound'
          ORDER BY created_at,id LIMIT 1`,
-        [tenantId, conversation.id, message.externalId],
-      )).rows[0]?.id;
+            [tenantId, conversation.id, message.externalId],
+          )
+        ).rows[0]?.id;
       if (!messageId) throw new Error("Meta attribution source message was not persisted");
       await client.query(
         `INSERT INTO public.marketing_touchpoints
@@ -293,9 +320,18 @@ export class PostgresWebhookRepository implements WebhookRepository {
            ctwa_clid, ad_id, campaign_id, occurred_at)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
          ON CONFLICT DO NOTHING`,
-        [tenantId, contact.rows[0].id, conversation.id, messageId, message.externalId,
-          message.channel.toLowerCase(), message.ctwaClid ?? null, message.ctwaSourceId ?? null,
-          message.ctwaCampaignId ?? null, message.providerOccurredAt ?? null],
+        [
+          tenantId,
+          contact.rows[0].id,
+          conversation.id,
+          messageId,
+          message.externalId,
+          message.channel.toLowerCase(),
+          message.ctwaClid ?? null,
+          message.ctwaSourceId ?? null,
+          message.ctwaCampaignId ?? null,
+          message.providerOccurredAt ?? null,
+        ],
       );
     }
 
@@ -373,13 +409,14 @@ export class PostgresWebhookRepository implements WebhookRepository {
       interruption.trigger === "staff_message" &&
       interruption.staffMessage &&
       this.outboundRegistry &&
-      await this.outboundRegistry.wasIssuedBy1987({
+      (await this.outboundRegistry.wasIssuedBy1987({
         tenantId,
         contactId: interruption.contactId,
         semanticHash: interruption.staffMessage.semanticHash,
-        providerMessageId: interruption.staffMessage.providerMessageId ?? interruption.staffMessage.externalId,
+        providerMessageId:
+          interruption.staffMessage.providerMessageId ?? interruption.staffMessage.externalId,
         content: interruption.staffMessage.content,
-      }),
+      })),
     );
     const contact = await client.query<ContactRow>(
       `INSERT INTO public.contacts AS c
@@ -390,9 +427,15 @@ export class PostgresWebhookRepository implements WebhookRepository {
          email = COALESCE(EXCLUDED.email, c.email),
          updated_at = now()
        RETURNING id`,
-      [tenantId, interruption.contactId, interruption.staffMessage?.phone ?? null, interruption.staffMessage?.email ?? null],
+      [
+        tenantId,
+        interruption.contactId,
+        interruption.staffMessage?.phone ?? null,
+        interruption.staffMessage?.email ?? null,
+      ],
     );
-    if (contact.rowCount !== 1 || !contact.rows[0]) throw new Error("Human interruption contact was not persisted");
+    if (contact.rowCount !== 1 || !contact.rows[0])
+      throw new Error("Human interruption contact was not persisted");
 
     let conversation = await this.findHumanConversation(
       client,
@@ -417,7 +460,14 @@ export class PostgresWebhookRepository implements WebhookRepository {
            (tenant_id, conversation_id, external_id, direction, sender_type, content, semantic_hash, status)
          SELECT $1, $2, $3, 'outbound', $4, $5, $6, 'received' WHERE NOT EXISTS(SELECT 1 FROM public.messages WHERE tenant_id=$1 AND conversation_id=$2 AND direction='outbound' AND external_id=$3)
          ON CONFLICT DO NOTHING`,
-        [tenantId, conversation.id, interruption.staffMessage.externalId, automationOutbound ? "agent" : "staff", interruption.staffMessage.content, interruption.staffMessage.semanticHash],
+        [
+          tenantId,
+          conversation.id,
+          interruption.staffMessage.externalId,
+          automationOutbound ? "agent" : "staff",
+          interruption.staffMessage.content,
+          interruption.staffMessage.semanticHash,
+        ],
       );
     }
 
@@ -430,17 +480,22 @@ export class PostgresWebhookRepository implements WebhookRepository {
       );
     }
 
-    if (!automationOutbound) await client.query(
-      `INSERT INTO public.decision_logs
+    if (!automationOutbound)
+      await client.query(
+        `INSERT INTO public.decision_logs
          (tenant_id, contact_id, input_version, allowed_actions, selected_action, reason, model_trace)
        VALUES ($1, $2, 'control-v1', '[]'::jsonb, 'pause_ai', $3, $4::jsonb)`,
-      [
-        tenantId,
-        contact.rows[0].id,
-        `AI execution cancelled: Human operator took control (Trigger: ${interruption.trigger === "staff_message" ? "Staff Message" : "Control Tag"})`,
-        JSON.stringify({ trigger: interruption.trigger, controlTag: interruption.controlTag ?? null, conversationId: conversation?.id ?? null }),
-      ],
-    );
+        [
+          tenantId,
+          contact.rows[0].id,
+          `AI execution cancelled: Human operator took control (Trigger: ${interruption.trigger === "staff_message" ? "Staff Message" : "Control Tag"})`,
+          JSON.stringify({
+            trigger: interruption.trigger,
+            controlTag: interruption.controlTag ?? null,
+            conversationId: conversation?.id ?? null,
+          }),
+        ],
+      );
     return !automationOutbound;
   }
 
@@ -464,7 +519,11 @@ export class PostgresWebhookRepository implements WebhookRepository {
     return result.rows[0];
   }
 
-  private async recordFailedEvent(event: InboundWebhookEvent, tenantId: string, error: unknown): Promise<void> {
+  private async recordFailedEvent(
+    event: InboundWebhookEvent,
+    tenantId: string,
+    error: unknown,
+  ): Promise<void> {
     const failureClient = await this.pool.connect();
     try {
       await failureClient.query("BEGIN");
@@ -496,7 +555,11 @@ export class PostgresWebhookRepository implements WebhookRepository {
 }
 
 function normalizeConversationChannel(channel: string): string {
-  const normalized = channel.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+  const normalized = channel
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_|_$/g, "");
   const aliases: Record<string, string> = {
     whatsapp: "whatsapp",
     whatsapp_business: "whatsapp",
@@ -513,4 +576,3 @@ function normalizeConversationChannel(channel: string): string {
   };
   return aliases[normalized] ?? normalized;
 }
-

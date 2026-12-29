@@ -1,4 +1,4 @@
-import { ensureWorkflowMigrations } from '@/modules/automations/migration/workflow-migration.migration';
+import { ensureWorkflowMigrations } from "@/modules/automations/migration/workflow-migration.migration";
 import type { Pool } from "pg";
 import { quotePostgresIdentifier } from "@/infrastructure/database/postgres-identifier";
 
@@ -163,7 +163,10 @@ CREATE POLICY automation_run_steps_isolation ON public.automation_run_steps FOR 
 `;
 
 export function buildAutomationEngineSql(runtimeRole = "bdc"): string {
-  return AUTOMATION_ENGINE_SQL_TEMPLATE.replaceAll("__RUNTIME_ROLE__", quotePostgresIdentifier(runtimeRole));
+  return AUTOMATION_ENGINE_SQL_TEMPLATE.replaceAll(
+    "__RUNTIME_ROLE__",
+    quotePostgresIdentifier(runtimeRole),
+  );
 }
 
 export const AUTOMATION_ENGINE_SQL = buildAutomationEngineSql();

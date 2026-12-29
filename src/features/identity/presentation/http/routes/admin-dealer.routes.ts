@@ -8,10 +8,20 @@ export function createAdminDealerRoutes(pool: Pool, options: IdentityRouteOption
   const controller = new AdminDealerController(pool, options);
   router.get("/admin/dealers", controller.getAdminDealers.bind(controller));
 
-  router.get("/admin/dealers/:dealerId/meta/connect", controller.getAdminDealersByDealerIdMetaConnect.bind(controller));
+  router.get(
+    "/admin/dealers/:dealerId/meta/connect",
+    controller.getAdminDealersByDealerIdMetaConnect.bind(controller),
+  );
 
-  router.get("/admin/dealers/:dealerId/configuration", controller.getAdminDealersByDealerIdConfiguration.bind(controller));
-  router.put("/admin/dealers/:dealerId/meta/state", express.json(), controller.setAdminDealersByDealerIdMetaState.bind(controller));
+  router.get(
+    "/admin/dealers/:dealerId/configuration",
+    controller.getAdminDealersByDealerIdConfiguration.bind(controller),
+  );
+  router.put(
+    "/admin/dealers/:dealerId/meta/state",
+    express.json(),
+    controller.setAdminDealersByDealerIdMetaState.bind(controller),
+  );
 
   return router;
 }

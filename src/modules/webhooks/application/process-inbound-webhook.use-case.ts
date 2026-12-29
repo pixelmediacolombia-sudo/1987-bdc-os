@@ -32,11 +32,20 @@ export class ProcessInboundWebhookUseCase {
     private readonly inboundMediaResolver?: InboundMediaResolverPort,
   ) {}
 
-  async execute(parsedEvent: InboundWebhookEvent): Promise<{ duplicate: boolean; tenantId: string; externalId: string }> {
-    const event = await enrichInboundMedia(parsedEvent, this.mediaUnderstanding, this.logger, this.inboundMediaResolver);
+  async execute(
+    parsedEvent: InboundWebhookEvent,
+  ): Promise<{ duplicate: boolean; tenantId: string; externalId: string }> {
+    const event = await enrichInboundMedia(
+      parsedEvent,
+      this.mediaUnderstanding,
+      this.logger,
+      this.inboundMediaResolver,
+    );
     const correlation = safeCorrelationId(event.externalId);
     if (!event.inboundMessage && isInboundEventType(event.eventType)) {
-      this.logger.info(`Meta inbound ignored unsupported or incomplete channel correlation=${correlation} event=${event.eventType}`);
+      this.logger.info(
+        `Meta inbound ignored unsupported or incomplete channel correlation=${correlation} event=${event.eventType}`,
+      );
     }
     const result = await this.repository.process(event);
     const controlTag = event.humanInterruption?.controlTag?.trim().toLowerCase();
@@ -47,7 +56,13 @@ export class ProcessInboundWebhookUseCase {
       this.repository.completeStage &&
       this.repository.releaseStage
     ) {
-      await this.processRecoverableStages(event, result.tenantId, result.stage, result.suppressAi, controlTag);
+      await this.processRecoverableStages(
+        event,
+        result.tenantId,
+        result.stage,
+        result.suppressAi,
+        controlTag,
+      );
       return {
         duplicate: result.duplicate,
         tenantId: result.tenantId,
@@ -64,7 +79,12 @@ export class ProcessInboundWebhookUseCase {
         source: "meta-stop-ai",
       });
     }
-    if (!result.duplicate && result.suppressAi !== false && event.humanInterruption && this.humanSuppression) {
+    if (
+      !result.duplicate &&
+      result.suppressAi !== false &&
+      event.humanInterruption &&
+      this.humanSuppression
+    ) {
       await this.humanSuppression.suppress({
         tenantId: result.tenantId,
         contactId: event.humanInterruption.contactId,
@@ -98,22 +118,30 @@ export class ProcessInboundWebhookUseCase {
         stage,
       });
       if (!claim) {
-        this.logger.info(`Meta webhook buffer stage already claimed tenant=${tenantId} correlation=${safeCorrelationId(event.externalId)}`);
+        this.logger.info(
+          `Meta webhook buffer stage already claimed tenant=${tenantId} correlation=${safeCorrelationId(event.externalId)}`,
+        );
         return;
       }
 
       try {
         if (!event.inboundMessage) {
-          this.logger.info(`Meta webhook received stage completed without inbound message tenant=${tenantId} correlation=${safeCorrelationId(event.externalId)}`);
+          this.logger.info(
+            `Meta webhook received stage completed without inbound message tenant=${tenantId} correlation=${safeCorrelationId(event.externalId)}`,
+          );
         } else {
           if (!this.burstBuffer) throw new Error("Burst buffer is unavailable");
           await this.burstBuffer.add(event.inboundMessage, tenantId);
-          this.logger.info(`Meta webhook handed to burst buffer tenant=${tenantId} correlation=${safeCorrelationId(event.externalId)}`);
+          this.logger.info(
+            `Meta webhook handed to burst buffer tenant=${tenantId} correlation=${safeCorrelationId(event.externalId)}`,
+          );
         }
         await this.repository.completeStage!(claim, "processed");
       } catch (error) {
         await this.repository.releaseStage!(claim).catch(() => undefined);
-        this.logger.error(`Meta webhook buffer handoff failed tenant=${tenantId} correlation=${safeCorrelationId(event.externalId)} code=${safeErrorLabel(error)}`);
+        this.logger.error(
+          `Meta webhook buffer handoff failed tenant=${tenantId} correlation=${safeCorrelationId(event.externalId)} code=${safeErrorLabel(error)}`,
+        );
         throw error;
       }
       return;

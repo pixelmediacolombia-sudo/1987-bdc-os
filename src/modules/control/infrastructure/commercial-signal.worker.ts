@@ -1,7 +1,10 @@
 import type { SecretCryptor } from "@/modules/security/application/secret-cryptor.port";
 import { safeErrorLabel } from "@/infrastructure/logging/safe-error";
 import type { CommercialSignalDeliveryRepository } from "@/modules/control/infrastructure/persistence/postgres/postgres-commercial-signal-delivery.repository";
-import { MetaCapiProvider, QualificationDeliveryError } from "@/modules/control/infrastructure/meta-capi.provider";
+import {
+  MetaCapiProvider,
+  QualificationDeliveryError,
+} from "@/modules/control/infrastructure/meta-capi.provider";
 import { assertAllowedMetaPayload } from "@/modules/control/infrastructure/qualification-signal.worker";
 
 export class CommercialSignalWorker {
@@ -33,10 +36,13 @@ export class CommercialSignalWorker {
       for (const dealerId of await this.repository.listDealerIds()) {
         try {
           for (let processed = 0; processed < 25; processed += 1) {
-            if (!await this.processOne(dealerId)) break;
+            if (!(await this.processOne(dealerId))) break;
           }
         } catch (error) {
-          console.warn("[CommercialSignal] dealer cycle failed", { dealerId, error: safeErrorLabel(error) });
+          console.warn("[CommercialSignal] dealer cycle failed", {
+            dealerId,
+            error: safeErrorLabel(error),
+          });
         }
       }
     } catch (error) {
@@ -51,23 +57,38 @@ export class CommercialSignalWorker {
     if (!delivery) return false;
     try {
       if (this.nodeEnv === "production" && delivery.testEventCode) {
-        throw new QualificationDeliveryError("meta_test_event_code must be null in production", 400);
+        throw new QualificationDeliveryError(
+          "meta_test_event_code must be null in production",
+          400,
+        );
       }
       assertAllowedMetaPayload(delivery.payload as unknown as Record<string, unknown>);
       const result = await this.provider.send({
         datasetId: delivery.datasetId,
         accessToken: this.cryptor.decrypt(delivery.encryptedAccessToken),
         payload: delivery.payload,
-        ...(this.nodeEnv !== "production" && delivery.testEventCode ? { testEventCode: delivery.testEventCode } : {}),
+        ...(this.nodeEnv !== "production" && delivery.testEventCode
+          ? { testEventCode: delivery.testEventCode }
+          : {}),
       });
       const recorded = await this.repository.markSent(delivery, result.fbtraceId);
-      if (!recorded) console.warn("[CommercialSignal] stale delivery acknowledgment", { dealerId, eventId: delivery.id });
+      if (!recorded)
+        console.warn("[CommercialSignal] stale delivery acknowledgment", {
+          dealerId,
+          eventId: delivery.id,
+        });
     } catch (error) {
       const retryable = error instanceof QualificationDeliveryError ? error.retryable : true;
-      const errorCode = error instanceof QualificationDeliveryError
-        ? `meta_http_${error.status ?? "unknown"}` : safeErrorLabel(error);
+      const errorCode =
+        error instanceof QualificationDeliveryError
+          ? `meta_http_${error.status ?? "unknown"}`
+          : safeErrorLabel(error);
       const recorded = await this.repository.markFailure(delivery, errorCode, retryable);
-      if (!recorded) console.warn("[CommercialSignal] stale delivery failure", { dealerId, eventId: delivery.id });
+      if (!recorded)
+        console.warn("[CommercialSignal] stale delivery failure", {
+          dealerId,
+          eventId: delivery.id,
+        });
     }
     return true;
   }

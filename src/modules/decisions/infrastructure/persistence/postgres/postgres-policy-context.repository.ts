@@ -55,8 +55,12 @@ export class PostgresPolicyContextRepository implements PolicyContextRepositoryP
           providerContactId: contact.provider_contact_id,
           consentState: contact.consent_state,
         },
-        ...(latestInbound.rows[0]?.content ? { lastInboundMessage: latestInbound.rows[0].content } : {}),
-        activeFacts: Object.fromEntries(facts.rows.map((fact) => [fact.fact_key, fact.fact_value ?? ""])),
+        ...(latestInbound.rows[0]?.content
+          ? { lastInboundMessage: latestInbound.rows[0].content }
+          : {}),
+        activeFacts: Object.fromEntries(
+          facts.rows.map((fact) => [fact.fact_key, fact.fact_value ?? ""]),
+        ),
       };
     } catch (error) {
       await client.query("ROLLBACK").catch(() => undefined);
@@ -79,7 +83,11 @@ export class PostgresPolicyContextRepository implements PolicyContextRepositoryP
     return row;
   }
 
-  private async loadContact(client: PoolClient, tenantId: string, providerContactId: string): Promise<ContactRow> {
+  private async loadContact(
+    client: PoolClient,
+    tenantId: string,
+    providerContactId: string,
+  ): Promise<ContactRow> {
     const result = await client.query<ContactRow>(
       `SELECT id::text AS id, provider_contact_id, consent_state
          FROM public.contacts

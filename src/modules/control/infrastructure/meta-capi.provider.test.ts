@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import axios from "axios";
 import { test } from "node:test";
 import { buildMetaCapiPayload } from "@/modules/decisions/domain/meta-capi";
-import { MetaCapiProvider, QualificationDeliveryError } from "@/modules/control/infrastructure/meta-capi.provider";
+import {
+  MetaCapiProvider,
+  QualificationDeliveryError,
+} from "@/modules/control/infrastructure/meta-capi.provider";
 
 const payload = buildMetaCapiPayload({
   eventName: "LeadSubmitted",
@@ -72,15 +75,18 @@ for (const [name, responseData, accepted] of [
     axiosMutable.post = async () => ({ data: responseData });
     try {
       const send = new MetaCapiProvider().send({
-        datasetId: "synthetic-dataset", accessToken: "synthetic-secret-token", payload,
+        datasetId: "synthetic-dataset",
+        accessToken: "synthetic-secret-token",
+        payload,
       });
       if (accepted) assert.deepEqual(await send, { fbtraceId: "synthetic-trace" });
-      else await assert.rejects(send, (error: unknown) => {
-        assert.ok(error instanceof QualificationDeliveryError);
-        assert.equal(error.status, 502);
-        assert.equal(error.retryable, true);
-        return true;
-      });
+      else
+        await assert.rejects(send, (error: unknown) => {
+          assert.ok(error instanceof QualificationDeliveryError);
+          assert.equal(error.status, 502);
+          assert.equal(error.retryable, true);
+          return true;
+        });
     } finally {
       axiosMutable.post = originalPost as unknown as typeof axiosMutable.post;
     }

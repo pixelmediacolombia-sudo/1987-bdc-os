@@ -4,14 +4,19 @@ import { ConversationAttachmentController } from "./controllers/conversation-att
 import type { Pool } from "pg";
 import { ContactDetailController } from "./controllers/contact-detail.controller";
 
-export function createContactDetailRouter(pool: Pool, attachmentReader?: ConversationAttachmentReader): express.Router {
+export function createContactDetailRouter(
+  pool: Pool,
+  attachmentReader?: ConversationAttachmentReader,
+): express.Router {
   const router = express.Router();
   const controller = new ContactDetailController(pool);
-  router.get("/contacts/:contactId/messages/:messageId/attachments/:index", new ConversationAttachmentController(pool,attachmentReader).download);
+  router.get(
+    "/contacts/:contactId/messages/:messageId/attachments/:index",
+    new ConversationAttachmentController(pool, attachmentReader).download,
+  );
   router.patch("/contacts/:contactId", controller.updateContactsByContactId.bind(controller));
 
   router.get("/contacts/:contactId", controller.getContactsByContactId.bind(controller));
-
 
   return router;
 }

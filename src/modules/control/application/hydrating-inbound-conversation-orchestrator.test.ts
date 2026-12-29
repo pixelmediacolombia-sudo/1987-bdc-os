@@ -11,13 +11,29 @@ import { OutboundMessageRejectedError } from "@/modules/control/application/regi
 
 function context(state: string = "open"): HydratedContext {
   return {
-    tenant: { id: "tenant-1", timezone: "America/New_York", policyVersion: "v1", status: "active", flags: {
-      sofiaEnabled: true, qualificationFlowEnabled: true, qualificationSignalEnabled: false,
-    }, policies: {
-      version: "v1", downPayment: { min: null, max: null, currency: "USD" },
-      quietHours: { enabled: false, start: null, end: null }, humanHandoff: { enabled: true, triggers: [] },
-    } },
-    contact: { id: "contact-1", providerContactId: "contact-1", preferredLanguage: "es", consentState: "granted" },
+    tenant: {
+      id: "tenant-1",
+      timezone: "America/New_York",
+      policyVersion: "v1",
+      status: "active",
+      flags: {
+        sofiaEnabled: true,
+        qualificationFlowEnabled: true,
+        qualificationSignalEnabled: false,
+      },
+      policies: {
+        version: "v1",
+        downPayment: { min: null, max: null, currency: "USD" },
+        quietHours: { enabled: false, start: null, end: null },
+        humanHandoff: { enabled: true, triggers: [] },
+      },
+    },
+    contact: {
+      id: "contact-1",
+      providerContactId: "contact-1",
+      preferredLanguage: "es",
+      consentState: "granted",
+    },
     conversation: { id: "conversation-1", channel: "WhatsApp", state },
     transcript: [],
     activeFacts: {},
@@ -30,28 +46,37 @@ function inbound(): ConsolidatedInboundConversation {
     tenantId: "tenant-1",
     contactId: "contact-1",
     consolidatedText: "Hola, busco una SUV.",
-    messages: [{
-      externalId: "inbound-1",
-      contactId: "contact-1",
-      channel: "whatsapp",
-      content: "Hola, busco una SUV.",
-      semanticHash: "inbound-hash",
-      receivedAt: new Date().toISOString(),
-    }],
+    messages: [
+      {
+        externalId: "inbound-1",
+        contactId: "contact-1",
+        channel: "whatsapp",
+        content: "Hola, busco una SUV.",
+        semanticHash: "inbound-hash",
+        receivedAt: new Date().toISOString(),
+      },
+    ],
   };
 }
 
 test("Sofia response is sent to the connected dealer using the inbound channel", async () => {
   const sent: Array<Record<string, unknown>> = [];
   const flow = {
-    sendSofiaResponse: async (input: Record<string, unknown>) => { sent.push(input); return { providerMessageId: "meta-message-1" }; },
+    sendSofiaResponse: async (input: Record<string, unknown>) => {
+      sent.push(input);
+      return { providerMessageId: "meta-message-1" };
+    },
   } as unknown as QualificationFlowService;
   const repository: SofiaStateRepositoryPort = {
     load: async () => undefined,
     save: async () => undefined,
   };
   const hydrator = { hydrate: async () => context() } as unknown as ConversationHydrator;
-  const orchestrator = new HydratingInboundConversationOrchestrator(hydrator, flow, { engine: new SofiaConversationEngine(), repository, dealerName: "Test Dealer" });
+  const orchestrator = new HydratingInboundConversationOrchestrator(hydrator, flow, {
+    engine: new SofiaConversationEngine(),
+    repository,
+    dealerName: "Test Dealer",
+  });
 
   await orchestrator.process(inbound());
 
@@ -71,7 +96,10 @@ test("semantic repetition veto is terminal and does not requeue the inbound batc
       throw new OutboundMessageRejectedError("WAIT", "semantic repetition");
     },
   } as unknown as QualificationFlowService;
-  const repository: SofiaStateRepositoryPort = { load: async () => undefined, save: async () => undefined };
+  const repository: SofiaStateRepositoryPort = {
+    load: async () => undefined,
+    save: async () => undefined,
+  };
   const hydrator = { hydrate: async () => context() } as unknown as ConversationHydrator;
   const orchestrator = new HydratingInboundConversationOrchestrator(
     hydrator,
@@ -84,20 +112,41 @@ test("semantic repetition veto is terminal and does not requeue the inbound batc
 
   await orchestrator.process(inbound());
 
-  assert.equal(logs.some((message) => message.includes("Sofia outbound suppressed") && message.includes("action=WAIT")), true);
-  assert.equal(logs.some((message) => message.startsWith("error:")), false);
+  assert.equal(
+    logs.some(
+      (message) => message.includes("Sofia outbound suppressed") && message.includes("action=WAIT"),
+    ),
+    true,
+  );
+  assert.equal(
+    logs.some((message) => message.startsWith("error:")),
+    false,
+  );
 });
 
 test("Sofia routes Messenger and Instagram to the supported Meta channel types", async () => {
   const sent: Array<Record<string, unknown>> = [];
   const flow = {
-    sendSofiaResponse: async (input: Record<string, unknown>) => { sent.push(input); return { providerMessageId: "meta-message-1" }; },
+    sendSofiaResponse: async (input: Record<string, unknown>) => {
+      sent.push(input);
+      return { providerMessageId: "meta-message-1" };
+    },
   } as unknown as QualificationFlowService;
-  const repository: SofiaStateRepositoryPort = { load: async () => undefined, save: async () => undefined };
+  const repository: SofiaStateRepositoryPort = {
+    load: async () => undefined,
+    save: async () => undefined,
+  };
   const hydrator = { hydrate: async () => context() } as unknown as ConversationHydrator;
-  const orchestrator = new HydratingInboundConversationOrchestrator(hydrator, flow, { engine: new SofiaConversationEngine(), repository, dealerName: "Test Dealer" });
+  const orchestrator = new HydratingInboundConversationOrchestrator(hydrator, flow, {
+    engine: new SofiaConversationEngine(),
+    repository,
+    dealerName: "Test Dealer",
+  });
 
-  for (const [channel, expectedChannel] of [["messenger", "FB"], ["instagram", "IG"]] as const) {
+  for (const [channel, expectedChannel] of [
+    ["messenger", "FB"],
+    ["instagram", "IG"],
+  ] as const) {
     await orchestrator.process({
       ...inbound(),
       messages: [{ ...inbound().messages[0], externalId: `inbound-${channel}`, channel }],
@@ -108,10 +157,22 @@ test("Sofia routes Messenger and Instagram to the supported Meta channel types",
 
 test("Sofia does not send when human takeover has paused the conversation", async () => {
   let sendCount = 0;
-  const flow = { sendSofiaResponse: async () => { sendCount += 1; return { providerMessageId: "unused" }; } } as unknown as QualificationFlowService;
-  const repository: SofiaStateRepositoryPort = { load: async () => undefined, save: async () => undefined };
+  const flow = {
+    sendSofiaResponse: async () => {
+      sendCount += 1;
+      return { providerMessageId: "unused" };
+    },
+  } as unknown as QualificationFlowService;
+  const repository: SofiaStateRepositoryPort = {
+    load: async () => undefined,
+    save: async () => undefined,
+  };
   const hydrator = { hydrate: async () => context("paused") } as unknown as ConversationHydrator;
-  const orchestrator = new HydratingInboundConversationOrchestrator(hydrator, flow, { engine: new SofiaConversationEngine(), repository, dealerName: "Test Dealer" });
+  const orchestrator = new HydratingInboundConversationOrchestrator(hydrator, flow, {
+    engine: new SofiaConversationEngine(),
+    repository,
+    dealerName: "Test Dealer",
+  });
 
   await orchestrator.process(inbound());
 
@@ -121,17 +182,36 @@ test("Sofia does not send when human takeover has paused the conversation", asyn
 test("tenant Sofia flag disables state persistence and outbound delivery", async () => {
   let saveCount = 0;
   let sendCount = 0;
-  const flow = { sendSofiaResponse: async () => { sendCount += 1; return { providerMessageId: "unused" }; } } as unknown as QualificationFlowService;
+  const flow = {
+    sendSofiaResponse: async () => {
+      sendCount += 1;
+      return { providerMessageId: "unused" };
+    },
+  } as unknown as QualificationFlowService;
   const repository: SofiaStateRepositoryPort = {
     load: async () => undefined,
-    save: async () => { saveCount += 1; },
+    save: async () => {
+      saveCount += 1;
+    },
   };
   const hydrator = {
-    hydrate: async () => ({ ...context(), tenant: { ...context().tenant, flags: {
-      sofiaEnabled: false, qualificationFlowEnabled: true, qualificationSignalEnabled: false,
-    } } }),
+    hydrate: async () => ({
+      ...context(),
+      tenant: {
+        ...context().tenant,
+        flags: {
+          sofiaEnabled: false,
+          qualificationFlowEnabled: true,
+          qualificationSignalEnabled: false,
+        },
+      },
+    }),
   } as unknown as ConversationHydrator;
-  const orchestrator = new HydratingInboundConversationOrchestrator(hydrator, flow, { engine: new SofiaConversationEngine(), repository, dealerName: "Test Dealer" });
+  const orchestrator = new HydratingInboundConversationOrchestrator(hydrator, flow, {
+    engine: new SofiaConversationEngine(),
+    repository,
+    dealerName: "Test Dealer",
+  });
 
   await orchestrator.process(inbound());
 
@@ -142,18 +222,37 @@ test("tenant Sofia flag disables state persistence and outbound delivery", async
 test("tenant qualification-flow flag blocks Sofia outbound while allowing state persistence", async () => {
   let saveCount = 0;
   let sendCount = 0;
-  const flow = { sendSofiaResponse: async () => { sendCount += 1; return { providerMessageId: "unused" }; } } as unknown as QualificationFlowService;
+  const flow = {
+    sendSofiaResponse: async () => {
+      sendCount += 1;
+      return { providerMessageId: "unused" };
+    },
+  } as unknown as QualificationFlowService;
   const repository: SofiaStateRepositoryPort = {
     load: async () => undefined,
-    save: async () => { saveCount += 1; },
+    save: async () => {
+      saveCount += 1;
+    },
   };
   const base = context();
   const hydrator = {
-    hydrate: async () => ({ ...base, tenant: { ...base.tenant, flags: {
-      sofiaEnabled: true, qualificationFlowEnabled: false, qualificationSignalEnabled: false,
-    } } }),
+    hydrate: async () => ({
+      ...base,
+      tenant: {
+        ...base.tenant,
+        flags: {
+          sofiaEnabled: true,
+          qualificationFlowEnabled: false,
+          qualificationSignalEnabled: false,
+        },
+      },
+    }),
   } as unknown as ConversationHydrator;
-  const orchestrator = new HydratingInboundConversationOrchestrator(hydrator, flow, { engine: new SofiaConversationEngine(), repository, dealerName: "Test Dealer" });
+  const orchestrator = new HydratingInboundConversationOrchestrator(hydrator, flow, {
+    engine: new SofiaConversationEngine(),
+    repository,
+    dealerName: "Test Dealer",
+  });
 
   await orchestrator.process(inbound());
 
@@ -164,15 +263,28 @@ test("tenant qualification-flow flag blocks Sofia outbound while allowing state 
 test("unknown dealer identity stays silent instead of using a global dealer name", async () => {
   let saveCount = 0;
   let sendCount = 0;
-  const flow = { sendSofiaResponse: async () => { sendCount += 1; return { providerMessageId: "unused" }; } } as unknown as QualificationFlowService;
+  const flow = {
+    sendSofiaResponse: async () => {
+      sendCount += 1;
+      return { providerMessageId: "unused" };
+    },
+  } as unknown as QualificationFlowService;
   const repository: SofiaStateRepositoryPort = {
     load: async () => undefined,
-    save: async () => { saveCount += 1; },
+    save: async () => {
+      saveCount += 1;
+    },
   };
   const hydrator = {
-    hydrate: async () => ({ ...context(), tenant: { ...context().tenant, accountId: "unknown-account" } }),
+    hydrate: async () => ({
+      ...context(),
+      tenant: { ...context().tenant, accountId: "unknown-account" },
+    }),
   } as unknown as ConversationHydrator;
-  const orchestrator = new HydratingInboundConversationOrchestrator(hydrator, flow, { engine: new SofiaConversationEngine(), repository });
+  const orchestrator = new HydratingInboundConversationOrchestrator(hydrator, flow, {
+    engine: new SofiaConversationEngine(),
+    repository,
+  });
 
   await orchestrator.process(inbound());
 
@@ -182,23 +294,44 @@ test("unknown dealer identity stays silent instead of using a global dealer name
 
 test("accepted push is persisted with the selected one-step target", async () => {
   let savedState: Awaited<ReturnType<SofiaStateRepositoryPort["load"]>>;
-  const flow = { sendSofiaResponse: async () => ({ providerMessageId: "unused" }) } as unknown as QualificationFlowService;
+  const flow = {
+    sendSofiaResponse: async () => ({ providerMessageId: "unused" }),
+  } as unknown as QualificationFlowService;
   const repository: SofiaStateRepositoryPort = {
     load: async () => ({
       turnCount: 1,
-      facts: { vehicle_category: "suv", vehicle_use: "solo", down_payment_declared: 1500, down_payment_push_target: 2000, contact_channel: "whatsapp" },
+      facts: {
+        vehicle_category: "suv",
+        vehicle_use: "solo",
+        down_payment_declared: 1500,
+        down_payment_push_target: 2000,
+        contact_channel: "whatsapp",
+      },
       leadLevel: "B",
       hardRuleFailure: false,
     }),
-    save: async (_tenantId, _contactId, state) => { savedState = state; },
+    save: async (_tenantId, _contactId, state) => {
+      savedState = state;
+    },
   };
   const hydrator = { hydrate: async () => context() } as unknown as ConversationHydrator;
-  const orchestrator = new HydratingInboundConversationOrchestrator(hydrator, flow, { engine: new SofiaConversationEngine(), repository, dealerName: "Test Dealer" });
+  const orchestrator = new HydratingInboundConversationOrchestrator(hydrator, flow, {
+    engine: new SofiaConversationEngine(),
+    repository,
+    dealerName: "Test Dealer",
+  });
 
   await orchestrator.process({
     ...inbound(),
     consolidatedText: "Sí, puedo.",
-    messages: [{ ...inbound().messages[0], content: "Sí, puedo.", externalId: "push-accepted", channel: "whatsapp" }],
+    messages: [
+      {
+        ...inbound().messages[0],
+        content: "Sí, puedo.",
+        externalId: "push-accepted",
+        channel: "whatsapp",
+      },
+    ],
   });
 
   assert.equal(savedState?.pushAccepted, true);
@@ -221,14 +354,18 @@ test("active corrected facts take precedence over a stale Sofia snapshot", async
       leadLevel: "B",
       hardRuleFailure: false,
     }),
-    save: async (_tenantId, _contactId, state) => { savedState = state; },
+    save: async (_tenantId, _contactId, state) => {
+      savedState = state;
+    },
   };
-  const flow = { sendSofiaResponse: async () => ({ providerMessageId: "unused" }) } as unknown as QualificationFlowService;
-  const orchestrator = new HydratingInboundConversationOrchestrator(
-    hydrator,
-    flow,
-    { engine: new SofiaConversationEngine(), repository, dealerName: "Test Dealer" },
-  );
+  const flow = {
+    sendSofiaResponse: async () => ({ providerMessageId: "unused" }),
+  } as unknown as QualificationFlowService;
+  const orchestrator = new HydratingInboundConversationOrchestrator(hydrator, flow, {
+    engine: new SofiaConversationEngine(),
+    repository,
+    dealerName: "Test Dealer",
+  });
 
   await orchestrator.process(inbound());
 

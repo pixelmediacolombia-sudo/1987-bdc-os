@@ -43,7 +43,11 @@ export class QuestionLedgerService {
     try {
       await client.query("BEGIN");
       await this.setTenantContext(client, normalizedTenantId);
-      const internalContactId = await this.loadContactId(client, normalizedTenantId, normalizedContactId);
+      const internalContactId = await this.loadContactId(
+        client,
+        normalizedTenantId,
+        normalizedContactId,
+      );
       const result = await client.query<{
         objective_type: string;
         asked: boolean;
@@ -67,7 +71,9 @@ export class QuestionLedgerService {
             answered: row.answered,
             skipped: row.skipped,
             qualificationCompleted: row.qualification_completed,
-            ...(row.qualification_completed_at ? { qualificationCompletedAt: row.qualification_completed_at } : {}),
+            ...(row.qualification_completed_at
+              ? { qualificationCompletedAt: row.qualification_completed_at }
+              : {}),
           }
         : {
             objectiveType: normalizedObjectiveType,
@@ -99,7 +105,11 @@ export class QuestionLedgerService {
     try {
       await client.query("BEGIN");
       await this.setTenantContext(client, normalizedTenantId);
-      const internalContactId = await this.loadContactId(client, normalizedTenantId, normalizedContactId);
+      const internalContactId = await this.loadContactId(
+        client,
+        normalizedTenantId,
+        normalizedContactId,
+      );
       const ledgerWrite = await client.query<{ id: string }>(
         `INSERT INTO public.objectives AS objective
            (tenant_id, contact_id, objective_type, asked, answered, skipped, qualification_completed, qualification_completed_at)
@@ -129,9 +139,11 @@ export class QuestionLedgerService {
       );
       if (fields.qualificationCompleted === true) {
         const ledgerEntryId = ledgerWrite.rows[0]?.id;
-        if (!ledgerEntryId) throw new Error("Qualification completion did not return a ledger entry id");
+        if (!ledgerEntryId)
+          throw new Error("Qualification completion did not return a ledger entry id");
         if (fields.emitQualificationSignal !== false) {
-          if (!this.completionPort) throw new Error("Qualification completion signal is not configured");
+          if (!this.completionPort)
+            throw new Error("Qualification completion signal is not configured");
           await this.completionPort.enqueueWithinTransaction(client, {
             tenantId: normalizedTenantId,
             providerContactId: normalizedContactId,
@@ -168,7 +180,10 @@ export class QuestionLedgerService {
     };
   }
 
-  private async setTenantContext(client: { query: (sql: string, values?: unknown[]) => Promise<unknown> }, tenantId: string): Promise<void> {
+  private async setTenantContext(
+    client: { query: (sql: string, values?: unknown[]) => Promise<unknown> },
+    tenantId: string,
+  ): Promise<void> {
     await client.query("SELECT set_config('app.tenant_id', $1, true)", [tenantId]);
   }
 
@@ -201,7 +216,14 @@ function requiredIdentifier(value: string, name: string): string {
 }
 
 function validateBooleanPatch(fields: Partial<ObjectiveState>): void {
-  for (const key of ["asked", "answered", "skipped", "correctionRequested", "qualificationCompleted", "emitQualificationSignal"] as const) {
+  for (const key of [
+    "asked",
+    "answered",
+    "skipped",
+    "correctionRequested",
+    "qualificationCompleted",
+    "emitQualificationSignal",
+  ] as const) {
     const value = fields[key];
     if (value !== undefined && typeof value !== "boolean") {
       throw new Error(`Objective field ${key} must be boolean`);

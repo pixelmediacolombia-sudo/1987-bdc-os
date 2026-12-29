@@ -20,7 +20,9 @@ class RecoverableWebhookRepository implements WebhookRepository {
   suppressionRequired = true;
   tenantClaims: string[] = [];
 
-  async process(_event: Parameters<NonNullable<WebhookRepository["process"]>>[0]): Promise<WebhookProcessResult> {
+  async process(
+    _event: Parameters<NonNullable<WebhookRepository["process"]>>[0],
+  ): Promise<WebhookProcessResult> {
     const duplicate = this.stage !== "received";
     if (!duplicate) this.stage = "policy_pending";
     return {
@@ -31,7 +33,9 @@ class RecoverableWebhookRepository implements WebhookRepository {
     };
   }
 
-  async claimStage(input: Omit<WebhookStageClaim, "token">): Promise<WebhookStageClaim | undefined> {
+  async claimStage(
+    input: Omit<WebhookStageClaim, "token">,
+  ): Promise<WebhookStageClaim | undefined> {
     this.tenantClaims.push(input.tenantId);
     if (input.tenantId !== TENANT_ID || this.stage !== input.stage || this.claim) return undefined;
     this.claim = { ...input, token: `claim-${this.tenantClaims.length}` };
@@ -81,11 +85,16 @@ function createUseCase(
   evaluator: PolicyEvaluatorPort,
   suppressionCalls: { count: number },
 ) {
-  return new ProcessInboundWebhookUseCase(repository, undefined, {
-    suppress: async () => {
-      suppressionCalls.count += 1;
+  return new ProcessInboundWebhookUseCase(
+    repository,
+    undefined,
+    {
+      suppress: async () => {
+        suppressionCalls.count += 1;
+      },
     },
-  }, evaluator);
+    evaluator,
+  );
 }
 
 async function execute(useCase: ProcessInboundWebhookUseCase): Promise<void> {

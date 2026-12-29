@@ -8,7 +8,7 @@ export type CtwaAttribution = {
 
 function asObject(value: unknown): JsonObject | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? value as JsonObject
+    ? (value as JsonObject)
     : undefined;
 }
 
@@ -57,8 +57,12 @@ export function extractCtwaAttribution(payload: JsonObject): CtwaAttribution {
     "data.message.referral.sourceId",
   ]);
   const campaignId = stringAt(payload, [
-    "campaign_id", "campaignId", "referral.campaign_id", "referral.campaignId",
-    "message.referral.campaign_id", "data.message.referral.campaign_id",
+    "campaign_id",
+    "campaignId",
+    "referral.campaign_id",
+    "referral.campaignId",
+    "message.referral.campaign_id",
+    "data.message.referral.campaign_id",
   ]);
 
   return {

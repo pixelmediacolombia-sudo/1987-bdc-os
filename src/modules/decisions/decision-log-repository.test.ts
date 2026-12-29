@@ -41,8 +41,12 @@ test("decision log repository sets tenant context before inserting under RLS", a
     modelTrace: { llmInvoked: false },
   });
 
-  const setConfigIndex = pool.client.calls.findIndex((call) => call.startsWith("SELECT set_config"));
-  const insertIndex = pool.client.calls.findIndex((call) => call.startsWith("INSERT INTO public.decision_logs"));
+  const setConfigIndex = pool.client.calls.findIndex((call) =>
+    call.startsWith("SELECT set_config"),
+  );
+  const insertIndex = pool.client.calls.findIndex((call) =>
+    call.startsWith("INSERT INTO public.decision_logs"),
+  );
   assert.ok(setConfigIndex >= 0);
   assert.ok(insertIndex > setConfigIndex);
 });

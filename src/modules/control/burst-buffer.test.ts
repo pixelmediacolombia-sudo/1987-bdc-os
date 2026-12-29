@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ContactMutex } from "@/modules/control/application/contact-mutex";
-import { BurstBufferService, type BurstBufferLogger } from "@/modules/control/application/burst-buffer.service";
+import {
+  BurstBufferService,
+  type BurstBufferLogger,
+} from "@/modules/control/application/burst-buffer.service";
 import type {
   ConsolidatedInboundConversation,
   InboundConversationOrchestratorPort,
@@ -34,13 +37,33 @@ class FakeRedis implements RedisClientPort {
     return this.values.get(key) ?? null;
   }
 
-  async ttl(key: string): Promise<number> { return this.values.has(key) ? 90 : -2; }
-  async scan(match: string): Promise<string[]> { return [...this.values.keys()].filter((key) => key.startsWith(match.split("*")[0] ?? match)); }
-  async zadd(): Promise<number> { return 1; }
-  async zrangebyscore(): Promise<string[]> { return []; }
-  async zrem(): Promise<number> { return 1; }
-  async replaceSortedSetMember(): Promise<boolean> { return true; }
-  async moveSortedSetMember(): Promise<boolean> { return true; }
+  async ttl(key: string): Promise<number> {
+    return this.values.has(key) ? 90 : -2;
+  }
+
+  async scan(match: string): Promise<string[]> {
+    return [...this.values.keys()].filter((key) => key.startsWith(match.split("*")[0] ?? match));
+  }
+
+  async zadd(): Promise<number> {
+    return 1;
+  }
+
+  async zrangebyscore(): Promise<string[]> {
+    return [];
+  }
+
+  async zrem(): Promise<number> {
+    return 1;
+  }
+
+  async replaceSortedSetMember(): Promise<boolean> {
+    return true;
+  }
+
+  async moveSortedSetMember(): Promise<boolean> {
+    return true;
+  }
 
   async del(key: string): Promise<number> {
     let deleted = this.lists.delete(key) ? 1 : 0;
@@ -85,7 +108,9 @@ class FakeRedis implements RedisClientPort {
 }
 
 class RaceRedis extends FakeRedis {
-  constructor(private readonly lateMessage: string) { super(); }
+  constructor(private readonly lateMessage: string) {
+    super();
+  }
 
   async drainList(key: string): Promise<string[]> {
     const drained = await super.drainList(key);
@@ -146,8 +171,15 @@ test("consolida tres fragmentos después de un búfer exacto de 15 segundos", as
   await service.add(createMessage("message-3", "¿La tienen manual?"), "tenant-42");
 
   assert.equal(redis.lists.get("buffer:messages:tenant:tenant-42:contact:contact-42")?.length, 3);
-  assert.ok(scheduledDelayMs >= 14_900 && scheduledDelayMs <= 15_000, `buffer delay=${scheduledDelayMs}ms`);
-  assert.equal(redis.setCalls.find((call) => call.key === "buffer:timer:tenant:tenant-42:contact:contact-42")?.ttl, 90);
+  assert.ok(
+    scheduledDelayMs >= 14_900 && scheduledDelayMs <= 15_000,
+    `buffer delay=${scheduledDelayMs}ms`,
+  );
+  assert.equal(
+    redis.setCalls.find((call) => call.key === "buffer:timer:tenant:tenant-42:contact:contact-42")
+      ?.ttl,
+    90,
+  );
   assert.match(logs.join("\n"), /count=3/);
   assert.match(logs.join("\n"), /delay=15s/);
 
@@ -159,13 +191,15 @@ test("consolida tres fragmentos después de un búfer exacto de 15 segundos", as
   await flushed;
   await new Promise<void>((resolve) => setImmediate(resolve));
 
-  assert.deepEqual(orchestrator.result?.messages.map((message) => message.content), [
-    "Hola",
-    "Me interesa la Tacoma",
-    "¿La tienen manual?",
-  ]);
+  assert.deepEqual(
+    orchestrator.result?.messages.map((message) => message.content),
+    ["Hola", "Me interesa la Tacoma", "¿La tienen manual?"],
+  );
   assert.equal(orchestrator.result?.tenantId, "tenant-42");
-  assert.equal(orchestrator.result?.consolidatedText, "Hola\nMe interesa la Tacoma\n¿La tienen manual?");
+  assert.equal(
+    orchestrator.result?.consolidatedText,
+    "Hola\nMe interesa la Tacoma\n¿La tienen manual?",
+  );
   assert.match(logs.join("\n"), /mutex acquired/);
   assert.match(logs.join("\n"), /consolidated 3 messages/);
 });
@@ -181,11 +215,16 @@ test("reintentar el mismo webhook no duplica el mensaje y repara el timer durabl
     bufferSeconds: 15,
     controlTtlSeconds: 90,
     durableQueue: {
-      schedule: async (job) => { durableJobs.push(job); },
+      schedule: async (job) => {
+        durableJobs.push(job);
+      },
       start: async () => undefined,
       stop: async () => undefined,
     },
-    logger: { info: (message) => logs.push(message), error: (message) => logs.push(`ERROR ${message}`) },
+    logger: {
+      info: (message) => logs.push(message),
+      error: (message) => logs.push(`ERROR ${message}`),
+    },
     timerScheduler: (callback, delayMs) => {
       scheduled.push({ callback, delayMs });
       return setTimeout(() => undefined, 60_000).unref();
@@ -225,9 +264,14 @@ test("conserva un mensaje que llega después del vaciado atómico para el siguie
   scheduled[0]?.();
   await new Promise<void>((resolve) => setImmediate(resolve));
 
-  assert.deepEqual(orchestrator.result?.messages.map((message) => message.content), ["Primer lote"]);
   assert.deepEqual(
-    redis.lists.get("buffer:messages:tenant:tenant-42:contact:contact-42")?.map((value) => JSON.parse(value).content),
+    orchestrator.result?.messages.map((message) => message.content),
+    ["Primer lote"],
+  );
+  assert.deepEqual(
+    redis.lists
+      .get("buffer:messages:tenant:tenant-42:contact:contact-42")
+      ?.map((value) => JSON.parse(value).content),
     ["Llego mientras se procesaba"],
   );
   assert.equal(scheduled.length, 2);
@@ -242,9 +286,17 @@ test("webhooks con delivery distinto pero el mismo providerMessageId o semanticH
     controlTtlSeconds: 90,
     timerScheduler: () => setTimeout(() => undefined, 60_000).unref(),
   });
-  const first = { ...createMessage("delivery-1", "Busco una SUV"), providerMessageId: "provider-message-1", semanticHash: "semantic-1" };
+  const first = {
+    ...createMessage("delivery-1", "Busco una SUV"),
+    providerMessageId: "provider-message-1",
+    semanticHash: "semantic-1",
+  };
   const duplicateByProvider = { ...first, externalId: "delivery-2" };
-  const duplicateBySemantic = { ...first, externalId: "delivery-3", providerMessageId: "provider-message-3" };
+  const duplicateBySemantic = {
+    ...first,
+    externalId: "delivery-3",
+    providerMessageId: "provider-message-3",
+  };
 
   await service.add(first, "tenant-42");
   await service.add(duplicateByProvider, "tenant-42");
@@ -303,7 +355,10 @@ test("recupera runAt tras reinicio y hace un único flush al segundo 15", async 
   recoveredTimers[0]?.callback();
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(orchestrator.calls, 1);
-  assert.equal(redis.lists.get("buffer:messages:tenant:tenant-42:contact:contact-42")?.length ?? 0, 0);
+  assert.equal(
+    redis.lists.get("buffer:messages:tenant:tenant-42:contact:contact-42")?.length ?? 0,
+    0,
+  );
 });
 
 test("al fallar el orquestador reemplaza el token y permite el retry", async () => {
@@ -332,5 +387,8 @@ test("al fallar el orquestador reemplaza el token y permite el retry", async () 
   timers[1]?.();
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(failures, 2);
-  assert.equal(redis.lists.get("buffer:messages:tenant:tenant-42:contact:contact-42")?.length ?? 0, 0);
+  assert.equal(
+    redis.lists.get("buffer:messages:tenant:tenant-42:contact:contact-42")?.length ?? 0,
+    0,
+  );
 });

@@ -139,5 +139,3 @@ CREATE TRIGGER appointments_automation_events AFTER INSERT OR UPDATE ON public.a
 export async function ensureAutomationEventOutbox(pool: Pool): Promise<void> {
   await pool.query(AUTOMATION_EVENT_OUTBOX_SQL);
 }
-
-

@@ -1,5 +1,8 @@
 import Redis from "ioredis";
-import type { RedisClientPort, RedisSetResult } from "@/modules/control/application/ports/redis-client.port";
+import type {
+  RedisClientPort,
+  RedisSetResult,
+} from "@/modules/control/application/ports/redis-client.port";
 
 const DELETE_IF_VALUE_SCRIPT = `
 if redis.call('GET', KEYS[1]) == ARGV[1] then
@@ -98,10 +101,15 @@ export class IoredisClient implements RedisClientPort {
     return this.client.zrangebyscore(key, min, max);
   }
 
-  async zrangeWithScores(key: string, start: number, stop: number): Promise<Array<{ member: string; score: number }>> {
+  async zrangeWithScores(
+    key: string,
+    start: number,
+    stop: number,
+  ): Promise<Array<{ member: string; score: number }>> {
     const values = await this.client.zrange(key, String(start), String(stop), "WITHSCORES");
     const result: Array<{ member: string; score: number }> = [];
-    for (let index = 0; index + 1 < values.length; index += 2) result.push({ member: values[index]!, score: Number(values[index + 1]) });
+    for (let index = 0; index + 1 < values.length; index += 2)
+      result.push({ member: values[index]!, score: Number(values[index + 1]) });
     return result;
   }
 
@@ -109,13 +117,39 @@ export class IoredisClient implements RedisClientPort {
     return this.client.zrem(key, member);
   }
 
-  async replaceSortedSetMember(key: string, member: string, score: number, replacement: string): Promise<boolean> {
-    const replaced = await this.client.eval(REPLACE_SORTED_SET_MEMBER_SCRIPT, 1, key, member, score, replacement);
+  async replaceSortedSetMember(
+    key: string,
+    member: string,
+    score: number,
+    replacement: string,
+  ): Promise<boolean> {
+    const replaced = await this.client.eval(
+      REPLACE_SORTED_SET_MEMBER_SCRIPT,
+      1,
+      key,
+      member,
+      score,
+      replacement,
+    );
     return Number(replaced) === 1;
   }
 
-  async moveSortedSetMember(sourceKey: string, destinationKey: string, member: string, score: number, replacement: string): Promise<boolean> {
-    const moved = await this.client.eval(MOVE_SORTED_SET_MEMBER_SCRIPT, 2, sourceKey, destinationKey, member, score, replacement);
+  async moveSortedSetMember(
+    sourceKey: string,
+    destinationKey: string,
+    member: string,
+    score: number,
+    replacement: string,
+  ): Promise<boolean> {
+    const moved = await this.client.eval(
+      MOVE_SORTED_SET_MEMBER_SCRIPT,
+      2,
+      sourceKey,
+      destinationKey,
+      member,
+      score,
+      replacement,
+    );
     return Number(moved) === 1;
   }
 

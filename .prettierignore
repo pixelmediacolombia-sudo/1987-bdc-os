@@ -1,0 +1,17 @@
+node_modules/
+dist/
+output/
+tmp/
+docs/
+coverage/
+dashboard/public/
+dashboard/compiled/
+.ticket8-dist/
+dist-ticket8/
+.agents/
+.codex/
+.git/
+.env*
+package-lock.json
+*.min.js
+*.min.css

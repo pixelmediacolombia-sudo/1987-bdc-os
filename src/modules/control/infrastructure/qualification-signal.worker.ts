@@ -4,7 +4,10 @@ import type {
   CapiDeliveryEvent,
   QualificationSignalRepository,
 } from "@/modules/control/application/ports/qualification-signal.port";
-import { MetaCapiProvider, QualificationDeliveryError } from "@/modules/control/infrastructure/meta-capi.provider";
+import {
+  MetaCapiProvider,
+  QualificationDeliveryError,
+} from "@/modules/control/infrastructure/meta-capi.provider";
 import type { MetaCapiPayload } from "@/modules/decisions/domain/meta-capi";
 
 const DIAGNOSTIC_LOG_INTERVAL_MS = 60_000;
@@ -44,10 +47,7 @@ export class QualificationSignalWorker {
         if (await this.processCapi(dealerId)) capiClaims += 1;
       }
       const now = Date.now();
-      if (
-        capiClaims > 0 ||
-        now - this.lastDiagnosticLogAt >= DIAGNOSTIC_LOG_INTERVAL_MS
-      ) {
+      if (capiClaims > 0 || now - this.lastDiagnosticLogAt >= DIAGNOSTIC_LOG_INTERVAL_MS) {
         console.info(
           `[Ticket8.5] Qualification signal worker cycle dealers_found=${dealerIds.length} capi_claims=${capiClaims}`,
         );
@@ -73,14 +73,21 @@ export class QualificationSignalWorker {
 
     try {
       if (this.nodeEnv === "production" && event.testEventCode) {
-        throw new QualificationDeliveryError("meta_test_event_code must be null in production", 400);
+        throw new QualificationDeliveryError(
+          "meta_test_event_code must be null in production",
+          400,
+        );
       }
       assertAllowedMetaPayload(event.payloadSent);
       const result = await this.metaProvider.send({
         datasetId: event.datasetId,
         accessToken: event.accessToken ?? this.cryptor.decrypt(event.encryptedAccessToken!),
         payload: event.payloadSent as unknown as MetaCapiPayload,
-        ...(this.nodeEnv === "production" ? {} : event.testEventCode ? { testEventCode: event.testEventCode } : {}),
+        ...(this.nodeEnv === "production"
+          ? {}
+          : event.testEventCode
+            ? { testEventCode: event.testEventCode }
+            : {}),
       });
       await this.repository.markCapiSent(event.eventId, dealerId, result.fbtraceId);
       console.info(`[Ticket8.5] Meta CAPI sent dealer=${dealerId} event=${event.eventId}`);
@@ -92,11 +99,12 @@ export class QualificationSignalWorker {
         retryable: isRetryable(error),
         rateLimited: isRateLimited(error),
       });
-      console.warn(`[Ticket8.5] Meta CAPI delivery failed dealer=${dealerId} event=${event.eventId}`);
+      console.warn(
+        `[Ticket8.5] Meta CAPI delivery failed dealer=${dealerId} event=${event.eventId}`,
+      );
     }
     return true;
   }
-
 }
 
 export function assertAllowedMetaPayload(payload: Record<string, unknown>): void {
@@ -105,13 +113,23 @@ export function assertAllowedMetaPayload(payload: Record<string, unknown>): void
     throw new QualificationDeliveryError("Meta CAPI payload is invalid", 400);
   }
   const custom = (data as Record<string, unknown>).custom_data;
-  if (!custom || typeof custom !== "object" || Array.isArray(custom)
-      || Object.keys(custom).some((key) => !["dealer", "objectives_answered", "lead_source"].includes(key))) {
+  if (
+    !custom ||
+    typeof custom !== "object" ||
+    Array.isArray(custom) ||
+    Object.keys(custom).some(
+      (key) => !["dealer", "objectives_answered", "lead_source"].includes(key),
+    )
+  ) {
     throw new QualificationDeliveryError("Meta CAPI payload includes unsupported custom data", 400);
   }
   const user = (data as Record<string, unknown>).user_data;
-  if (!user || typeof user !== "object" || Array.isArray(user)
-      || Object.keys(user).some((key) => !["external_id", "ph", "em", "ctwa_clid"].includes(key))) {
+  if (
+    !user ||
+    typeof user !== "object" ||
+    Array.isArray(user) ||
+    Object.keys(user).some((key) => !["external_id", "ph", "em", "ctwa_clid"].includes(key))
+  ) {
     throw new QualificationDeliveryError("Meta CAPI payload includes unsupported user data", 400);
   }
 }

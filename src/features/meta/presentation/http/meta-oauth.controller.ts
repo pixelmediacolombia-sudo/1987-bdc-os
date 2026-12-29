@@ -6,9 +6,15 @@ import type { MetaOAuthClient } from "@/features/meta/application/oauth/meta-oau
 import type { PostgresMetaMessagingConnectionRepository } from "@/features/meta/infrastructure/persistence/postgres/postgres-meta-messaging-connection.repository";
 
 const DEFAULT_SCOPES = [
-  "pages_show_list", "pages_manage_metadata", "pages_read_engagement", "pages_messaging",
-  "instagram_basic", "instagram_manage_messages", "business_management",
-  "whatsapp_business_management", "whatsapp_business_messaging",
+  "pages_show_list",
+  "pages_manage_metadata",
+  "pages_read_engagement",
+  "pages_messaging",
+  "instagram_basic",
+  "instagram_manage_messages",
+  "business_management",
+  "whatsapp_business_management",
+  "whatsapp_business_messaging",
 ];
 
 export class MetaOAuthController {
@@ -43,7 +49,8 @@ export class MetaOAuthController {
     let tenantId: string;
     try {
       const claims = this.stateService.verify(state);
-      if (!claims.tenantId || !/^[0-9a-f-]{36}$/i.test(claims.tenantId)) throw new Error("Invalid tenant state");
+      if (!claims.tenantId || !/^[0-9a-f-]{36}$/i.test(claims.tenantId))
+        throw new Error("Invalid tenant state");
       tenantId = claims.tenantId;
     } catch {
       response.status(400).json({ error: "Meta OAuth state is invalid or expired" });
@@ -57,14 +64,17 @@ export class MetaOAuthController {
         await tenantClient.query("BEGIN");
         await tenantClient.query("SELECT set_config('app.tenant_id', $1, true)", [tenantId]);
         const result = await tenantClient.query<{ facebook_page_id: string | null }>(
-          "SELECT facebook_page_id FROM public.tenants WHERE dealer_id = $1 LIMIT 1", [tenantId],
+          "SELECT facebook_page_id FROM public.tenants WHERE dealer_id = $1 LIMIT 1",
+          [tenantId],
         );
         tenant = result.rows[0];
         await tenantClient.query("COMMIT");
       } catch (error) {
         await tenantClient.query("ROLLBACK").catch(() => undefined);
         throw error;
-      } finally { tenantClient.release(); }
+      } finally {
+        tenantClient.release();
+      }
       if (!tenant) {
         this.redirectResult(response, tenantId, "dealer_not_found");
         return;
@@ -74,16 +84,20 @@ export class MetaOAuthController {
       const assets = await this.client.listAssets(userToken.accessToken);
       const page = tenant.facebook_page_id
         ? assets.pages.find((asset) => asset.id === tenant?.facebook_page_id)
-        : assets.pages.length === 1 ? assets.pages[0] : undefined;
+        : assets.pages.length === 1
+          ? assets.pages[0]
+          : undefined;
       if (!page && assets.pages.length > 0) {
         this.redirectResult(response, tenantId, "assets_ambiguous");
         return;
       }
-      const whatsappPhoneNumberId = assets.whatsappPhoneNumberIds.length === 1 ? assets.whatsappPhoneNumberIds[0] : undefined;
+      const whatsappPhoneNumberId =
+        assets.whatsappPhoneNumberIds.length === 1 ? assets.whatsappPhoneNumberIds[0] : undefined;
       const channels = new Set(assets.grantedScopes);
-      const hasUsableMessagingChannel = channels.has("pages_messaging")
-        || channels.has("instagram_manage_messages")
-        || Boolean(whatsappPhoneNumberId && channels.has("whatsapp_business_messaging"));
+      const hasUsableMessagingChannel =
+        channels.has("pages_messaging") ||
+        channels.has("instagram_manage_messages") ||
+        Boolean(whatsappPhoneNumberId && channels.has("whatsapp_business_messaging"));
       if (!hasUsableMessagingChannel) {
         this.redirectResult(response, tenantId, "permissions_missing");
         return;
@@ -91,8 +105,12 @@ export class MetaOAuthController {
       await this.connections.save({
         tenantId,
         ...(page ? { facebookPageId: page.id } : {}),
-        ...(page?.instagramBusinessId && channels.has("instagram_manage_messages") ? { instagramBusinessId: page.instagramBusinessId } : {}),
-        ...(whatsappPhoneNumberId && channels.has("whatsapp_business_messaging") ? { whatsappPhoneNumberId } : {}),
+        ...(page?.instagramBusinessId && channels.has("instagram_manage_messages")
+          ? { instagramBusinessId: page.instagramBusinessId }
+          : {}),
+        ...(whatsappPhoneNumberId && channels.has("whatsapp_business_messaging")
+          ? { whatsappPhoneNumberId }
+          : {}),
         ...(page ? { pageAccessToken: page.accessToken } : {}),
         ...(whatsappPhoneNumberId ? { whatsappAccessToken: userToken.accessToken } : {}),
         grantedScopes: assets.grantedScopes,
@@ -102,13 +120,22 @@ export class MetaOAuthController {
         try {
           await updateClient.query("BEGIN");
           await updateClient.query("SELECT set_config('app.tenant_id', $1, true)", [tenantId]);
-          if (page) await updateClient.query("UPDATE public.tenants SET facebook_page_id = $2 WHERE dealer_id = $1", [tenantId, page.id]);
-          await updateClient.query("DELETE FROM public.dealer_meta_connection_modes WHERE tenant_id=$1::uuid", [tenantId]);
+          if (page)
+            await updateClient.query(
+              "UPDATE public.tenants SET facebook_page_id = $2 WHERE dealer_id = $1",
+              [tenantId, page.id],
+            );
+          await updateClient.query(
+            "DELETE FROM public.dealer_meta_connection_modes WHERE tenant_id=$1::uuid",
+            [tenantId],
+          );
           await updateClient.query("COMMIT");
         } catch (error) {
           await updateClient.query("ROLLBACK").catch(() => undefined);
           throw error;
-        } finally { updateClient.release(); }
+        } finally {
+          updateClient.release();
+        }
       }
       this.redirectResult(response, tenantId, "connected");
     } catch {
