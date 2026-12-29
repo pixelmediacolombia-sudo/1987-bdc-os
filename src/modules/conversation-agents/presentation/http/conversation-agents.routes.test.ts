@@ -36,15 +36,16 @@ function harness(options: { member?: boolean; role?: "manager" | "advisor"; assi
             promotionalTerms: null, status: "available", sourceUpdatedAt: now, listingUrl: null,
             photoUrls: [], rowVersion: 1, confirmedVersion: 1, sourceState: "active", lastConfirmedAt: now,
           });
-          return { rows: [row("RAV4-VIN", "Toyota", "RAV4", "2600000"),
-            row("CX5-VIN", "Mazda", "CX-5", "2100000"), row("CRV-VIN", "Honda", "CR-V", "2150000")], rowCount: 3 };
+          const units = [row("RAV4-VIN", "Toyota", "RAV4", "2600000"),
+            row("CX5-VIN", "Mazda", "CX-5", "2100000"), row("CRV-VIN", "Honda", "CR-V", "2150000")];
+          return {rows: sql.includes("u.vin=$2") ? units.filter(unit=>unit.vin===values?.[1]) : units, rowCount: 3};
         }
         if (/FROM public\.tenants/.test(sql)) return { rows: [{ dealerName: "Dealer de prueba", policyVersion: "shared_dealer_v1" }], rowCount: 1 };
         if (/FROM public\.conversation_agents/.test(sql) && /SELECT id::text AS id,name/.test(sql)) return { rows: [{ id: AGENT_ID, name: "Agente QA", instructions: options.role === "advisor" ? "" : "Reglas internas", model: "gpt-6-luna", knowledgeBase: options.role === "advisor" ? "" : "Conocimiento interno", enabled: true }], rowCount: 1 };
         if (/FROM public\.sofia_conversation_state/.test(sql)) return { rows: [{ leadLevel: "B" }], rowCount: 1 };
         if (/SELECT instructions,knowledge_base/.test(sql)) return { rows: [{ instructions: "Responde con amabilidad.", knowledgeBase: "Horario comercial: 9 a 5.", model: "gpt-6-luna", enabled: options.agentEnabled ?? true }], rowCount: 1 };
         if (/FROM public\.conversations/.test(sql)) return options.role === "advisor" && options.assigned === false && values?.[2] === USER_ID
-          ? { rows: [], rowCount: 0 } : { rows: [{ contactId: CONTACT_ID }], rowCount: 1 };
+          ? { rows: [], rowCount: 0 } : { rows: [{ contactId: CONTACT_ID, conversationId: CONVERSATION_ID, state: "open", mode: "assisted", revision: 0, consentState: "unknown", policyVersion: "shared_dealer_v1", latestInboundId: "inbound-1" }], rowCount: 1 };
         if (/FROM public\.messages/.test(sql)) return { rows: [{ direction: "inbound", senderType: "client", content: options.transcriptContent ?? "¿Puedo ir mañana?", createdAt: new Date("2026-12-03T12:00:00.000Z") }], rowCount: 1 };
         if (/FROM public\.contacts/.test(sql)) return { rows: [{ preferredLanguage: "en" }], rowCount: 1 };
         if (/FROM public\.facts/.test(sql)) return { rows: [{ key: "purchase_timeline", value: "esta semana" }], rowCount: 1 };

@@ -42,7 +42,7 @@ export class HydratingInboundConversationOrchestrator implements InboundConversa
   async process(input: ConsolidatedInboundConversation): Promise<void> {
     const contactCorrelation = safeCorrelationId(input.tenantId + ":" + input.contactId);
     const context = await this.hydrator.hydrate(input.tenantId, input.contactId);
-    if (context.conversation.state === "paused") {
+    if (context.conversation.state !== "open" || context.conversation.assistanceMode === "human" || context.contact.consentState === "denied") {
       this.logger.info(`Sofia inbound skipped tenant=${input.tenantId} correlation=${contactCorrelation} reason=conversation_paused`);
       return;
     }
@@ -168,6 +168,7 @@ export class HydratingInboundConversationOrchestrator implements InboundConversa
       if (response && outboundChannel && qualificationFlowEnabledForTenant && this.qualificationFlow) {
         try {
           await this.qualificationFlow.sendSofiaResponse({
+            conversationId: context.conversation.id,
             tenantId: input.tenantId,
             contactId: input.contactId,
             content: response,
@@ -213,6 +214,7 @@ export class HydratingInboundConversationOrchestrator implements InboundConversa
       });
       if (input.outboundCandidate && decision.selectedAction === input.requestedAction) {
         await this.qualificationFlow.sendCandidate({
+          conversationId: context.conversation.id,
           tenantId: input.tenantId,
           contactId: input.contactId,
           content: input.outboundCandidate.content,

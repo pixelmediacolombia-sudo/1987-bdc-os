@@ -58,6 +58,7 @@ import { AutomationEngineWorker } from "@/modules/automations/application/automa
 import { AutomationMessageDeliveryWorker } from "@/modules/automations/application/automation-message-delivery.worker";
 import { LocalAutomationMessageOutboxProvider } from "@/modules/automations/infrastructure/local-automation-message-outbox.provider";
 import { AutomationWebhookDeliveryWorker } from "@/modules/automations/application/automation-webhook-delivery.worker";
+import { SofiaOutboundGuard } from '@/modules/conversation-agents/application/sofia-outbound-guard';
 import { ConversationAgentOpenAiAdapter } from "@/modules/conversation-agents/infrastructure/conversation-agent-openai.adapter";
 import { AppointmentReminderWorker } from "@/features/appointments/application/appointment-reminder.worker";
 
@@ -80,6 +81,8 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
     metaMessagingConnections,
     new MetaGraphApiClient(config.metaGraphApiBaseUrl, config.metaGraphApiVersion),
   );
+  const automaticProvider = new SofiaOutboundGuard(pool, metaOutboundProvider);
+  const manualProvider = new SofiaOutboundGuard(pool, metaOutboundProvider, true);
   const mediaRepository = new ConversationMediaRepository(pool);
   const attachmentReader = new ArchivedConversationAttachmentReader(mediaRepository,new MetaAttachmentReader(metaMessagingConnections,config.mediaRemoteAllowedHosts,config.metaGraphApiBaseUrl,config.metaGraphApiVersion));
   const mediaArchiveWorker = new ConversationMediaArchiveWorker(mediaRepository,attachmentReader);
@@ -128,7 +131,7 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
   const qualificationFlow = config.qualificationFlowEnabled
     ? createQualificationFlow({
         pool,
-        outboundProvider: metaOutboundProvider,
+        outboundProvider: automaticProvider,
         outboundRegistry,
         policyEvaluator,
       })
@@ -223,12 +226,13 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
   const dashboardRouter = createDashboardRouter({
     pool,
     publicDirectory: resolve(process.cwd(), "dashboard/public"),
-    outboundSender: new RegisteredOutboundMessageSender(outboundRegistry, metaOutboundProvider),
+    outboundSender: new RegisteredOutboundMessageSender(outboundRegistry, manualProvider),
   });
   const automationMessageDeliveryEnabled = config.automationMessageDeliveryEnabled || config.automationLocalMessageOutboxEnabled;
   const automationMessageDeliveryProvider = config.automationLocalMessageOutboxEnabled
     ? new LocalAutomationMessageOutboxProvider()
     : metaOutboundProvider;
+  const guardedAutomationProvider = new SofiaOutboundGuard(pool, automationMessageDeliveryProvider);
   const automationAiModel = config.automationAiClassificationEnabled || config.automationAiWorkflowBuilderEnabled
     ? new OpenAICompatibleConversationalModel(
         config.conversationalModelBaseUrl,
@@ -270,8 +274,8 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
       },
       conversationAttachmentReader: attachmentReader,
       conversationReplySender: {
-        send: (input) => metaOutboundProvider.send({
-          tenantId: input.tenantId, contactId: input.contactId, content: input.content,
+        send: (input) => manualProvider.send({
+          tenantId: input.tenantId, conversationId: input.conversationId, contactId: input.contactId, content: input.content,
           semanticHash: `human-reply:${input.clientMessageId}`, channel: input.channel, attachment: input.attachment,
         }),
       },
@@ -308,7 +312,7 @@ export async function createBackendRuntime(config: AppConfig, pool: Pool, redis:
     ? new AppointmentReminderWorker(pool, config.appointmentReminderPollMs)
     : undefined;
   const automationMessageDeliveryWorker = config.automationEngineEnabled && automationMessageDeliveryEnabled
-    ? new AutomationMessageDeliveryWorker(pool, automationMessageDeliveryProvider, config.automationEnginePollMs)
+    ? new AutomationMessageDeliveryWorker(pool, guardedAutomationProvider, config.automationEnginePollMs)
     : undefined;
   const automationWebhookDeliveryWorker = config.automationEngineEnabled && config.automationLocalWebhookDeliveryEnabled
     ? new AutomationWebhookDeliveryWorker(pool, config.automationLocalWebhookReceiverUrl!, config.automationLocalWebhookSecret!, cryptor, config.automationEnginePollMs)

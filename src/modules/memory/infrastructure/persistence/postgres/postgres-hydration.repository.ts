@@ -31,6 +31,7 @@ type ContactConversationRow = {
   conversation_id: string;
   channel: string;
   state: string;
+  assistance_mode?: "assisted" | "human";
 };
 type TranscriptRow = {
   direction: RecentTranscriptMessage["direction"];
@@ -75,11 +76,12 @@ export class PostgresHydrationRepository implements HydrationRepositoryPort {
   async loadContactConversation(tenantId: string, providerContactId: string): Promise<ContactConversation> {
     const rows = await this.readWithTenant<ContactConversationRow>(tenantId, `
       SELECT c.id::text AS contact_id, c.provider_contact_id, c.preferred_language, c.consent_state,
-             conversation.id::text AS conversation_id, conversation.channel, conversation.state
+             conversation.id::text AS conversation_id, conversation.channel, conversation.state, conversation.assistance_mode
         FROM public.contacts AS c
         JOIN LATERAL (
-          SELECT cv.id, cv.channel, cv.state
+          SELECT cv.id, cv.channel, cv.state, COALESCE(a.mode,'assisted') AS assistance_mode
             FROM public.conversations AS cv
+            LEFT JOIN public.conversation_assistance a ON a.tenant_id=cv.tenant_id AND a.conversation_id=cv.id
            WHERE cv.tenant_id = c.tenant_id AND cv.contact_id = c.id
            ORDER BY cv.last_activity DESC NULLS LAST, cv.id DESC
            LIMIT 1
@@ -90,7 +92,7 @@ export class PostgresHydrationRepository implements HydrationRepositoryPort {
     if (!row) throw new HydrationNotFoundError("contact", providerContactId);
     return {
       contact: { id: row.contact_id, providerContactId: row.provider_contact_id, preferredLanguage: row.preferred_language, consentState: row.consent_state },
-      conversation: { id: row.conversation_id, channel: row.channel, state: row.state },
+      conversation: { id: row.conversation_id, channel: row.channel, state: row.state, assistanceMode: row.assistance_mode },
     };
   }
 

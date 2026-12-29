@@ -24,6 +24,7 @@ import { ensureAutomationWorkflows } from "@/modules/automations/infrastructure/
 import { ensureAutomationEngine } from "@/modules/automations/infrastructure/persistence/postgres/automation-engine.migration";
 import { ensureAutomationWebhookDeliveries } from "@/modules/automations/infrastructure/persistence/postgres/automation-webhook-deliveries.migration";
 import { ensureCrmInboundWebhookTables } from "@/modules/webhooks/infrastructure/persistence/postgres/crm-inbound-webhooks.migration";
+import { ensureSofiaAssistance } from '@/modules/conversation-agents/infrastructure/persistence/postgres/sofia-assistance.migration';
 import { ensureConversationAgents } from "@/modules/conversation-agents/infrastructure/persistence/postgres/conversation-agents.migration";
 import { ensureMarketingAttribution } from "@/modules/webhooks/infrastructure/persistence/postgres/marketing-attribution.migration";
 import { ensureCommercialQualification } from "@/modules/control/infrastructure/persistence/postgres/commercial-qualification.migration";
@@ -52,6 +53,7 @@ async function main(): Promise<void> {
     await ensureAutomationWebhookDeliveries(pool);
     await ensureCrmInboundWebhookTables(pool);
     await ensureConversationAgents(pool);
+  await ensureSofiaAssistance(pool);
     await ensureTenantFeatureFlags(pool);
     await ensureMemoryTables(pool);
     await ensureDecisionLogsTable(pool);

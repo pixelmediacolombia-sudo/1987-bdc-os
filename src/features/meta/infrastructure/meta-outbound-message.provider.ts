@@ -5,6 +5,7 @@ import type {
   OutboundMessageProviderPort,
   OutboundMessageRequest,
   ProviderOutboundMessage,
+  PreparedOutboundMessage,
 } from "@/modules/control/application/ports/outbound-message-sender.port";
 import type { OutboundDeliveryReconciliationProviderPort } from "@/modules/control/application/ports/outbound-delivery-reconciliation.port";
 
@@ -15,6 +16,11 @@ export class MetaOutboundMessageProvider implements OutboundMessageProviderPort,
   ) {}
 
   async send(input: OutboundMessageRequest): Promise<ProviderOutboundMessage> {
+    const prepared = await this.prepareSend(input);
+    try { return await prepared.send(); } catch(error) { await prepared.onFailure(error); throw error; }
+  }
+
+  async prepareSend(input: OutboundMessageRequest): Promise<PreparedOutboundMessage> {
     const channel: MetaMessagingChannel | undefined = input.channel === "FB"
       ? "messenger"
       : input.channel === "IG" ? "instagram"
@@ -32,18 +38,19 @@ export class MetaOutboundMessageProvider implements OutboundMessageProviderPort,
     const accessToken = accessTokenForChannel(channel, connection);
     if (!accessToken) throw new Error(`Meta ${channel} credentials are not configured for this dealer`);
 
-    let result: Awaited<ReturnType<MetaGraphApiClient["sendText"]>>;
-    try {
-      result = input.attachment
-        ? await this.graph.sendMedia({channel,senderId,uploadSenderId:channel==="instagram"?connection.pageId:senderId,recipientId:input.contactId,accessToken,file:input.attachment})
-        : await this.graph.sendText({ channel, senderId, recipientId: input.contactId, accessToken, text: input.content });
-    } catch (error) {
-      if (error instanceof MetaGraphApiError && (error.status === 401 || error.status === 403)) {
-        await this.connections.updateHealthState(input.tenantId, error.status === 401 ? "revoked" : "degraded").catch(() => undefined);
-      }
-      throw error;
-    }
-    return { providerMessageId: result.messageId, providerAccountId: senderId };
+    return {
+      send: async () => {
+        const result = input.attachment
+          ? await this.graph.sendMedia({channel,senderId,uploadSenderId:channel==="instagram"?connection.pageId:senderId,recipientId:input.contactId,accessToken,file:input.attachment})
+          : await this.graph.sendText({channel,senderId,recipientId:input.contactId,accessToken,text:input.content});
+        return {providerMessageId:result.messageId,providerAccountId:senderId};
+      },
+      onFailure: async error => {
+        if(error instanceof MetaGraphApiError && (error.status===401 || error.status===403)) {
+          await this.connections.updateHealthState(input.tenantId,error.status===401?'revoked':'degraded').catch(()=>undefined);
+        }
+      },
+    };
   }
 
   async lookup(): Promise<{ result: "unknown"; error: string }> {

@@ -1,3 +1,4 @@
+import { isExplicitOptOut } from '@/modules/conversation-agents/domain/sofia-assistance';
 import { randomUUID } from "node:crypto";
 import { safeErrorLabel } from "@/infrastructure/logging/safe-error";
 import type { Pool, PoolClient } from "pg";
@@ -250,6 +251,12 @@ export class PostgresWebhookRepository implements WebhookRepository {
 
     if (contact.rowCount !== 1 || !contact.rows[0]) {
       throw new Error("Meta contact was not persisted");
+    }
+
+    if (isExplicitOptOut(message.providerContent ?? message.content)) {
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [`sofia:${tenantId}:${contact.rows[0].id}`]);
+      await client.query("UPDATE public.contacts SET consent_state='denied' WHERE tenant_id=$1 AND id=$2", [tenantId,contact.rows[0].id]);
+      await client.query("UPDATE public.automation_message_deliveries SET status='suppressed',last_error='opt_out' WHERE tenant_id=$1 AND contact_id=$2 AND status='pending'", [tenantId,contact.rows[0].id]);
     }
 
     const conversation = await this.findOrCreateConversation(

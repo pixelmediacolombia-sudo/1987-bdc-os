@@ -5,6 +5,7 @@ export type OutboundMessageChannel = "SMS" | "Email" | "WhatsApp" | "IG" | "FB" 
 import type { MediaFile } from "@/modules/media/domain/conversation-media";
 
 export type OutboundMessageRequest = Omit<OutboundMessageRegistryEntry, "providerMessageId"> & {
+  conversationId?: string;
   attachment?: MediaFile;
   providerMessageId?: string;
   externalId?: string;
@@ -17,7 +18,10 @@ export type ProviderOutboundMessage = {
   providerStatus?: string;
 };
 
+export type PreparedOutboundMessage = { send: () => Promise<ProviderOutboundMessage>; onFailure: (error: unknown) => Promise<void> };
+
 export interface OutboundMessageProviderPort {
+  prepareSend?(input: OutboundMessageRequest): Promise<PreparedOutboundMessage>;
   send(input: OutboundMessageRequest): Promise<ProviderOutboundMessage>;
 }
 

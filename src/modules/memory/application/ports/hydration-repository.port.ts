@@ -22,6 +22,7 @@ export type ContactConversation = {
     id: string;
     channel: string;
     state: string;
+    assistanceMode?: "assisted" | "human";
   };
 };
 

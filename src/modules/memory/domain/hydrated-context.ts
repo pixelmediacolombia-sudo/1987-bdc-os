@@ -59,6 +59,7 @@ export interface HydratedContext {
     id: string;
     channel: string;
     state: string;
+    assistanceMode?: "assisted" | "human";
   };
   transcript: Array<{
     direction: MessageDirection;

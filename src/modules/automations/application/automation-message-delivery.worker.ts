@@ -1,3 +1,4 @@
+import { AssistanceSuppressed } from '@/modules/conversation-agents/domain/sofia-assistance';
 import type { Pool, PoolClient } from "pg";
 import { safeErrorLabel } from "@/infrastructure/logging/safe-error";
 import { MetaGraphApiError } from "@/features/meta/infrastructure/meta-graph-api.client";
@@ -108,6 +109,7 @@ export class AutomationMessageDeliveryWorker {
     try {
       result = await this.provider.send({
         tenantId: delivery.tenant_id,
+        conversationId: delivery.conversation_id,
         contactId: context!.provider_contact_id!,
         content: delivery.body,
         channel,
@@ -115,6 +117,7 @@ export class AutomationMessageDeliveryWorker {
         externalId: delivery.reference_key,
       });
     } catch (error) {
+      if (error instanceof AssistanceSuppressed) { await this.finish(delivery, 'suppressed', { error: error.reason }); return; }
       const status = error instanceof MetaGraphApiError ? error.status : undefined;
       const retryable = status === 429 || error instanceof RetryableOutboundMessageError;
       if (retryable && delivery.attempts < 5) {

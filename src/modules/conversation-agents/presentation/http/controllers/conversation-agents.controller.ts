@@ -1,3 +1,5 @@
+import { SofiaAssistanceRepository, sameAssistanceContext } from '@/modules/conversation-agents/infrastructure/persistence/postgres/sofia-assistance.repository';
+import { revalidateInventoryOffer } from '@/features/inventory/application/inventory-availability.service';
 import express, { type Request, type Response } from "express";
 import { listAvailableInventory, type AvailableInventoryUnit } from "@/features/inventory/application/inventory-availability.service";
 import type { Pool } from "pg";
@@ -121,6 +123,10 @@ export class ConversationAgentsController {
       const agentId = typeof request.params.agentId === "string" ? request.params.agentId : "";
       if (!UUID.test(agentId) || !UUID.test(conversationId)) { response.status(400).json({ error: "El asistente o la conversación no son válidos." }); return; }
       if (!this.draftGenerator) { response.status(503).json({ error: "La conexión con OpenAI no está configurada." }); return; }
+      const assistance = new SofiaAssistanceRepository(this.pool);
+      const guard = await assistance.load(dealerId, conversationId, access.role === 'advisor' ? access.userId : null);
+      if (!guard) { response.status(404).json({ error: 'No encontramos esa conversación.' }); return; }
+      if (guard.blockReason) { response.status(409).json({ error: 'SofIA está detenida por baja, atención humana o conversación cerrada.', reasonCode: guard.blockReason }); return; }
       const context = await withTenant(this.pool, dealerId, async (client) => {
         const agent = (await client.query<{ instructions: string; knowledgeBase: string; model: string; enabled: boolean }>(
           `SELECT instructions,knowledge_base AS "knowledgeBase",model,enabled FROM public.conversation_agents WHERE tenant_id=$1::uuid AND id=$2::uuid`, [dealerId, agentId],
@@ -156,6 +162,7 @@ export class ConversationAgentsController {
         )).rows;
         return {
           kind: "ready" as const,
+          agentSnapshot: agent,
           model: agent.model,
           policyVersion: tenant.policyVersion,
           dealerName: tenant.dealerName ?? "",
@@ -181,6 +188,10 @@ export class ConversationAgentsController {
       if (!reserveDraftAttempt(`${dealerId}:${access.userId}`)) { response.status(429).json({ error: "Alcanzaste el límite local de borradores. Espera un minuto e inténtalo de nuevo." }); return; }
       const policyPack = await this.policyPackProvider.load(context.policyVersion, dealerId);
       const sofiaPolicy = sofiaPolicyFromPolicyPack(policyPack);
+      const agentStillCurrent = () => withTenant(this.pool, dealerId, async client => {
+        const current = (await client.query(`SELECT instructions,knowledge_base AS "knowledgeBase",model,enabled FROM public.conversation_agents WHERE tenant_id=$1::uuid AND id=$2::uuid`,[dealerId,agentId])).rows[0];
+        return Boolean(current?.enabled && JSON.stringify(current)===JSON.stringify(context.agentSnapshot));
+      });
       if (criteria) {
         const candidates = filterInventoryProposalCandidates(await listAvailableInventory(this.pool, dealerId), criteria);
         if (!candidates.length) { response.json({ options: [], model: context.model }); return; }
@@ -190,11 +201,16 @@ export class ConversationAgentsController {
         });
         const selected = parseInventoryProposalSelection(selection, candidates);
         if (!selected) { response.status(502).json({ error: "SofIA no devolvió una selección válida. Inténtalo de nuevo." }); return; }
+        const latest = await assistance.load(dealerId, conversationId, access.role === 'advisor' ? access.userId : null);
+        const valid = selected && await Promise.all(selected.map(option => revalidateInventoryOffer(this.pool, dealerId, option.unit.proof)));
+        if (!latest || latest.blockReason || !sameAssistanceContext(guard, latest) || !await agentStillCurrent() || !valid || valid.some(check => !check.valid)) { response.status(409).json({ error: 'El contexto o el inventario cambió. Revisa el caso antes de preparar una respuesta.' }); return; }
         response.json({ options: selected, model: context.model });
         return;
       }
       const draft = (await this.draftGenerator(context.model, { ...context.input, sofiaPolicy })).trim();
       if (!draft || draft.length > 2000) { response.status(502).json({ error: "OpenAI devolvió un borrador vacío o demasiado largo." }); return; }
+      const latest = await assistance.load(dealerId, conversationId, access.role === 'advisor' ? access.userId : null);
+      if (!latest || latest.blockReason || !sameAssistanceContext(guard, latest) || !await agentStillCurrent()) { response.status(409).json({ error: 'La atención cambió mientras se generaba el borrador. Actualiza el caso.' }); return; }
       response.json({ draft, model: context.model });
     } catch (error) {
       if (!response.headersSent) response.status(502).json({ error: error instanceof Error && error.message.includes("status ") ? "OpenAI no pudo generar el borrador. Inténtalo de nuevo." : "No pudimos generar el borrador." });

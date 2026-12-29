@@ -130,6 +130,8 @@ export class GhlImportRepository {
       const items=await itemsFor(c,dealerId,batchId), byTable:Record<string,string[]>={};
       const mediaDependency=await c.query("SELECT 1 FROM public.conversation_media_files WHERE tenant_id=$1 AND conversation_id=ANY($2::uuid[]) LIMIT 1",[dealerId,items.filter(item=>item.kind==='conversations').map(item=>item.destination_id)]);
       if(mediaDependency.rowCount)throw new BackupError('Reversión bloqueada: hay archivos conservados o cargas nuevas en las conversaciones del lote.',409);
+      const assistanceDependency=await c.query("SELECT 1 FROM public.conversation_assistance WHERE tenant_id=$1 AND conversation_id=ANY($2::uuid[]) LIMIT 1",[dealerId,items.filter(item=>item.kind==='conversations').map(item=>item.destination_id)]);
+      if(assistanceDependency.rowCount)throw new BackupError('Reversión bloqueada: hay cambios de atención posteriores a la importación.',409);
       for(const item of items){const table=tables[item.kind];if(!table)continue;(byTable[table]??=[]).push(item.destination_id);
         const row=(await c.query(`SELECT to_jsonb(r) AS snapshot FROM public.${table} r WHERE tenant_id=$1 AND id=$2 FOR UPDATE`,[dealerId,item.destination_id])).rows[0];
         if(!row||!matchesImportSnapshot(item.kind,row.snapshot,item.destination_snapshot))throw new BackupError('Reversión bloqueada: hay registros modificados o ausentes. Se conserva todo el lote.',409);

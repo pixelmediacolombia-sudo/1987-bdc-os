@@ -1,3 +1,4 @@
+import { isExplicitOptOut } from '@/modules/conversation-agents/domain/sofia-assistance';
 import express, { type Request, type Response } from "express";
 import type { Pool } from "pg";
 import type { ConversationReplySender, ConversationReplyChannel } from "@/features/contacts/application/conversation-reply-sender.port";
@@ -36,13 +37,15 @@ export class ConversationMessageController {
 
       const reservation = await withTenant(this.pool, dealerId, async (client) => {
         await client.query("SELECT set_config('app.user_id', $1, true)", [user.id]);
-        const conversation = await client.query<{ contactId: string; providerContactId: string; channel: string; state: string }>(
-          `SELECT cv.contact_id::text AS "contactId", c.provider_contact_id AS "providerContactId", cv.channel, cv.state
+        const conversation = await client.query<{ contactId: string; providerContactId: string; channel: string; state: string; consentState: string; latestInbound: string | null }>(
+          `SELECT cv.contact_id::text AS "contactId", c.provider_contact_id AS "providerContactId", cv.channel, cv.state, c.consent_state AS "consentState",
+              (SELECT content FROM public.messages WHERE tenant_id=cv.tenant_id AND conversation_id=cv.id AND direction='inbound' ORDER BY created_at DESC,id DESC LIMIT 1) AS "latestInbound"
              FROM public.conversations AS cv JOIN public.contacts AS c ON c.id = cv.contact_id AND c.tenant_id = cv.tenant_id
             WHERE cv.id = $1::uuid AND cv.tenant_id = $2::uuid AND ($3::uuid IS NULL OR cv.assigned_user_id=$3::uuid) FOR UPDATE OF cv`, [conversationId, dealerId, advisorId],
         );
         const current = conversation.rows[0];
         if (!current) return { kind: "missing" as const };
+        if (current.consentState === 'denied' || isExplicitOptOut(current.latestInbound ?? '')) return { kind: 'opt_out' as const };
         if (current.state !== "open") return { kind: "closed" as const };
         const media=attachmentId ? (await client.query(`SELECT id::text,kind,mime_type,filename,byte_length,data,message_id::text FROM public.conversation_media_files
           WHERE tenant_id=$1 AND conversation_id=$2 AND id=$3 AND uploaded_by=$4 AND origin='outbound' FOR UPDATE`,[dealerId,conversationId,attachmentId,user.id])).rows[0] : undefined;
@@ -93,6 +96,7 @@ export class ConversationMessageController {
       });
 
       if(reservation.kind==="media_missing"){response.status(404).json({error:"El adjunto no pertenece a esta conversación o usuario."});return;}
+      if (reservation.kind === 'opt_out') { response.status(409).json({error:'El contacto solicitó la baja. No se envió ningún mensaje.',reasonCode:'opt_out'}); return; }
       if (reservation.kind === "missing") { response.status(404).json({ error: "No encontramos la conversación en este dealer." }); return; }
       if (reservation.kind === "closed") { response.status(409).json({ error: "La conversación está cerrada." }); return; }
       if (reservation.kind === "unsupported") { response.status(422).json({ error: "Este canal no admite respuestas desde la bandeja." }); return; }
@@ -125,7 +129,7 @@ export class ConversationMessageController {
 
       let delivered: { providerMessageId: string; providerAccountId?: string };
       try {
-        delivered = await this.replySender.send({ tenantId: dealerId, contactId: reservation.contactId, content, channel: reservation.providerChannel, attachment:reservation.attachment, clientMessageId });
+        delivered = await this.replySender.send({ conversationId, tenantId: dealerId, contactId: reservation.contactId, content, channel: reservation.providerChannel, attachment:reservation.attachment, clientMessageId });
       } catch (error) {
         const knownRejection = error instanceof MetaGraphApiError && (!error.deliveryAttempted || (typeof error.status === "number" && error.status >= 400 && error.status < 500));
         const status = knownRejection ? "failed" : error instanceof MetaGraphApiError ? "uncertain" : "failed";
