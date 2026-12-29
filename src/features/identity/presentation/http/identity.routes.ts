@@ -1,5 +1,6 @@
-import { createWorkflowMigrationRouter } from '@/modules/automations/migration/workflow-migration.routes';
-import { createGhlBackupRouter } from '@/features/ghl-backups/backup.routes';
+import { createWorkflowMigrationRouter } from "@/modules/automations/migration/workflow-migration.routes";
+import { createOperationMigrationRouter } from "@/features/operation-migrations/operation-routes";
+import { createGhlBackupRouter } from "@/features/ghl-backups/backup.routes";
 import express from "express";
 import type { Pool } from "pg";
 import { createSessionRoutes } from "./routes/session.routes";
@@ -40,26 +41,44 @@ export function createIdentityRouter(pool: Pool, options: IdentityRouteOptions):
   router.use(createDealerPolicyRoutes(pool));
   router.use(createDealerProfileRouter(pool, options.metaOAuthConfigured ?? false));
   router.use(createInvitationRoutes(pool, options));
-  router.use(createContactsRouter(pool, options.conversationReplySender, options.conversationAttachmentReader));
+  router.use(
+    createContactsRouter(
+      pool,
+      options.conversationReplySender,
+      options.conversationAttachmentReader,
+    ),
+  );
   router.use(createContactReportsRouter(pool));
   router.use(createOpportunitiesRouter(pool));
   router.use(createInventoryRouter(pool));
   router.use(createGhlBackupRouter(pool));
+  router.use(createOperationMigrationRouter(pool));
   router.use(createWorkflowMigrationRouter(pool));
   router.use(createAppointmentsRouter(pool));
   router.use(createTasksRouter(pool));
   router.use(createNotificationsRouter(pool));
-  router.use(createCrmInboundWebhookSettingsRouter(pool, options.crmLocalInboundWebhookEnabled ?? false));
-  router.use(createConversationAgentsRouter(pool, options.conversationAgentsEnabled ?? false, options.conversationAgentModels ?? [], options.conversationAgentDraftGenerator, options.conversationAgentPolicyProvider));
-  router.use(createAutomationWorkflowsRouter(
-    pool,
-    options.automationAiClassificationEnabled ?? false,
-    options.automationMessageDeliveryEnabled ?? false,
-    options.automationLocalWebhookDeliveryEnabled ?? false,
-    options.automationWebhookCryptor,
-    options.automationAiWorkflowBuilderEnabled ?? false,
-    options.automationWorkflowGenerator,
-  ));
+  router.use(
+    createCrmInboundWebhookSettingsRouter(pool, options.crmLocalInboundWebhookEnabled ?? false),
+  );
+  router.use(
+    createConversationAgentsRouter(
+      pool,
+      options.conversationAgentsEnabled ?? false,
+      options.conversationAgentModels ?? [],
+      options.conversationAgentDraftGenerator,
+      options.conversationAgentPolicyProvider,
+    ),
+  );
+  router.use(
+    createAutomationWorkflowsRouter(
+      pool,
+      options.automationAiClassificationEnabled ?? false,
+      options.automationMessageDeliveryEnabled ?? false,
+      options.automationLocalWebhookDeliveryEnabled ?? false,
+      options.automationWebhookCryptor,
+      options.automationAiWorkflowBuilderEnabled ?? false,
+      options.automationWorkflowGenerator,
+    ),
+  );
   return router;
 }
-

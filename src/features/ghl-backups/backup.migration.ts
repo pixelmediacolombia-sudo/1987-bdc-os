@@ -1,7 +1,9 @@
-import { ensureGhlImportTables } from './import.migration';
-import type { Pool } from 'pg';
-import { quotePostgresIdentifier } from '@/infrastructure/database/postgres-identifier';
-export async function ensureGhlBackupTables(pool: Pool, runtimeRole = 'bdc'): Promise<void> {
+import { ensureGhlImportTables } from "./import.migration";
+import { ensureOperationMigrations } from "../operation-migrations/operation-migration";
+import type { Pool } from "pg";
+import { quotePostgresIdentifier } from "@/infrastructure/database/postgres-identifier";
+
+export async function ensureGhlBackupTables(pool: Pool, runtimeRole = "bdc"): Promise<void> {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS public.ghl_backup_sources (
       tenant_id UUID PRIMARY KEY REFERENCES public.tenants(dealer_id) ON DELETE CASCADE,
@@ -20,7 +22,8 @@ export async function ensureGhlBackupTables(pool: Pool, runtimeRole = 'bdc'): Pr
     );
     CREATE INDEX IF NOT EXISTS ghl_backups_tenant_created ON public.ghl_backups (tenant_id,created_at DESC,id);
   `);
-  for (const table of ['ghl_backup_sources', 'ghl_backups', 'ghl_backup_restore_checks']) await pool.query(`
+  for (const table of ["ghl_backup_sources", "ghl_backups", "ghl_backup_restore_checks"])
+    await pool.query(`
     ALTER TABLE public.${table} ENABLE ROW LEVEL SECURITY;
     ALTER TABLE public.${table} FORCE ROW LEVEL SECURITY;
     DROP POLICY IF EXISTS ${table}_tenant ON public.${table};
@@ -29,5 +32,6 @@ export async function ensureGhlBackupTables(pool: Pool, runtimeRole = 'bdc'): Pr
       WITH CHECK (tenant_id=NULLIF(current_setting('app.tenant_id',true),'')::uuid);
     GRANT SELECT,INSERT ON public.${table} TO ${quotePostgresIdentifier(runtimeRole)};
   `);
-  await ensureGhlImportTables(pool,runtimeRole);
+  await ensureGhlImportTables(pool, runtimeRole);
+  await ensureOperationMigrations(pool, runtimeRole);
 }
