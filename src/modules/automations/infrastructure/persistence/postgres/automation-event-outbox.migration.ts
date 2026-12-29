@@ -36,6 +36,7 @@ DECLARE
   v_actor_type TEXT;
   v_event_id UUID;
 BEGIN
+  IF current_setting('app.history_import',true)='true' THEN RETURN NULL; END IF;
   IF v_origin NOT IN ('crm','meta_webhook','generic_webhook','scheduler','system') THEN v_origin := 'system'; END IF;
   v_actor_type := CASE WHEN v_actor_id IS NOT NULL THEN 'user' WHEN v_origin IN ('meta_webhook','generic_webhook') THEN 'provider' ELSE 'system' END;
   INSERT INTO public.automation_event_outbox(tenant_id,event_type,origin,actor_type,actor_id,entity_type,entity_id,payload)

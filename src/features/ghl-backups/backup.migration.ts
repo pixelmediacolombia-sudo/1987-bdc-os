@@ -1,3 +1,4 @@
+import { ensureGhlImportTables } from './import.migration';
 import type { Pool } from 'pg';
 import { quotePostgresIdentifier } from '@/infrastructure/database/postgres-identifier';
 export async function ensureGhlBackupTables(pool: Pool, runtimeRole = 'bdc'): Promise<void> {
@@ -28,4 +29,5 @@ export async function ensureGhlBackupTables(pool: Pool, runtimeRole = 'bdc'): Pr
       WITH CHECK (tenant_id=NULLIF(current_setting('app.tenant_id',true),'')::uuid);
     GRANT SELECT,INSERT ON public.${table} TO ${quotePostgresIdentifier(runtimeRole)};
   `);
+  await ensureGhlImportTables(pool,runtimeRole);
 }

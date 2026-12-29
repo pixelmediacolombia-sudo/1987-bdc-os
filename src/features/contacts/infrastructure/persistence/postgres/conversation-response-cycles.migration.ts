@@ -2,6 +2,7 @@ import type { Pool } from "pg";
 
 export async function ensureConversationResponseCycles(pool: Pool): Promise<void> {
   await pool.query(`
+    ALTER TABLE public.conversations ADD COLUMN IF NOT EXISTS history_imported BOOLEAN NOT NULL DEFAULT false;
     CREATE TABLE IF NOT EXISTS public.conversation_response_cycles (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       tenant_id UUID NOT NULL REFERENCES public.tenants(dealer_id) ON DELETE CASCADE,
@@ -30,6 +31,7 @@ export async function ensureConversationResponseCycles(pool: Pool): Promise<void
     CREATE OR REPLACE FUNCTION public.sync_conversation_response_cycle()
     RETURNS TRIGGER LANGUAGE plpgsql SET search_path = pg_catalog, public AS $cycle$
     BEGIN
+      IF current_setting('app.history_import',true)='true' THEN RETURN NEW; END IF;
       IF TG_OP = 'UPDATE' AND NEW.status IS NOT DISTINCT FROM OLD.status THEN
         RETURN NEW;
       END IF;
@@ -95,7 +97,7 @@ export async function ensureConversationResponseCycles(pool: Pool): Promise<void
         AND (reply.id IS NULL OR (m.created_at,m.id) > (reply.created_at,reply.id))
       ORDER BY m.created_at DESC, m.id DESC LIMIT 1
     ) last_inbound ON true
-    WHERE NOT EXISTS (
+    WHERE NOT cv.history_imported AND NOT EXISTS (
       SELECT 1 FROM public.conversation_response_cycles existing
       WHERE existing.tenant_id=cv.tenant_id AND existing.conversation_id=cv.id
     )
