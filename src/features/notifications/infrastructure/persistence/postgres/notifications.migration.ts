@@ -24,6 +24,9 @@ DROP POLICY IF EXISTS crm_notifications_tenant_isolation ON public.crm_notificat
 CREATE POLICY crm_notifications_tenant_isolation ON public.crm_notifications FOR ALL TO PUBLIC
   USING (tenant_id = NULLIF(current_setting('app.tenant_id',true),'')::uuid)
   WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id',true),'')::uuid);
+DROP POLICY IF EXISTS crm_notifications_recipient_read ON public.crm_notifications;
+CREATE POLICY crm_notifications_recipient_read ON public.crm_notifications FOR SELECT TO PUBLIC
+  USING (recipient_user_id = NULLIF(current_setting('app.user_id',true),'')::uuid);
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.crm_notifications TO bdc;
 `;
 

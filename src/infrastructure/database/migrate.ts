@@ -1,3 +1,4 @@
+import { ensurePilotRehearsals } from "@/features/pilot-rehearsals/pilot-migration";
 import { ensureCaptureMigrations } from "@/features/capture-migrations/capture-migration";
 import { ensureCommercialSignalReconciliation } from "@/modules/control/infrastructure/persistence/postgres/commercial-signal-reconciliation.migration";
 import { ensureGhlBackupTables } from "@/features/ghl-backups/backup.migration";
@@ -69,6 +70,7 @@ async function main(): Promise<void> {
     await ensureInventoryDemandTables(pool);
     await ensureGhlBackupTables(pool);
     await ensureCaptureMigrations(pool);
+    await ensurePilotRehearsals(pool);
     await ensureConversationAiShadowTables(pool);
     await ensureInternalDiagnosticAuditTable(pool);
     const sharedDealerActivated = await ensureSharedDealerPolicy(pool);
