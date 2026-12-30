@@ -98,11 +98,6 @@ test(
               "INSERT INTO public.user_tenant_memberships (user_id,tenant_id,role) VALUES ($1,$2,'advisor'),($3,$2,'manager')",
               [otherAdvisor, tenant, manager],
             );
-          } else {
-            await client.query(
-              "INSERT INTO public.user_tenant_memberships (user_id,tenant_id,role) VALUES ($1,$2,'manager')",
-              [manager, dealer],
-            );
           }
           await client.query("COMMIT");
         } catch (error) {
@@ -190,12 +185,7 @@ test(
         "stale version cannot switch emitter",
       );
       const foreignRoute = await routeCall(foreignTenant, "hgs_direct", 0, "PUT");
-      assert.equal(foreignRoute.status, 200);
-      assert.equal(
-        ((await foreignRoute.json()) as { route: { deliveryEnabled: boolean } }).route
-          .deliveryEnabled,
-        false,
-      );
+      assert.equal(foreignRoute.status, 403, "A manager has one dealer");
       const dealerRoutes = await getAs(
         `/commercial-signal-routes?dealerId=${tenant}`,
         managerToken,
@@ -210,12 +200,7 @@ test(
         `/commercial-signal-routes?dealerId=${foreignTenant}`,
         managerToken,
       );
-      assert.deepEqual(
-        ((await otherRoutes.json()) as { routes: Array<{ selectedEmitter: string }> }).routes.map(
-          (route) => route.selectedEmitter,
-        ),
-        ["hgs_direct"],
-      );
+      assert.equal(otherRoutes.status, 403);
       const hiddenChannel = await getAs(`/contacts?dealerId=${tenant}&channel=instagram`);
       assert.equal(hiddenChannel.status, 200);
       assert.equal(
@@ -346,7 +331,7 @@ test(
         200,
         "a reviewed source change is a new revision, not a CAPI event",
       );
-      const compare = (opportunityId: string, session = token, dealer = tenant) =>
+      const compare = (opportunityId: string, session = managerToken, dealer = tenant) =>
         fetch(
           `http://127.0.0.1:${address.port}/auth/conversations/${conversation}/commercial-signals/compare?dealerId=${dealer}`,
           {
@@ -355,6 +340,11 @@ test(
             body: JSON.stringify({ opportunityId }),
           },
         );
+      assert.equal(
+        (await compare(opportunityOne, token)).status,
+        403,
+        "The assigned advisor cannot compare signals",
+      );
       const noConsent = await compare(opportunityOne);
       assert.equal(noConsent.status, 200);
       const noConsentBody = (await noConsent.json()) as {
@@ -440,8 +430,8 @@ test(
       );
       assert.equal(
         (await compare(opportunityOne, otherToken)).status,
-        404,
-        "another advisor cannot compare an unassigned conversation",
+        403,
+        "advisors cannot compare commercial signals",
       );
       assert.equal((await compare(opportunityOne, token, foreignTenant)).status, 403);
       const detail = await request();

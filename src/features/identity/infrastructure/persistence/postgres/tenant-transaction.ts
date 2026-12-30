@@ -8,6 +8,14 @@ export async function withTenant<T>(
   return withTransaction(pool, "app.tenant_id", tenantId, action);
 }
 
+export async function withTenantSnapshot<T>(
+  pool: Pool,
+  tenantId: string,
+  action: (client: PoolClient) => Promise<T>,
+): Promise<T> {
+  return withTransaction(pool, "app.tenant_id", tenantId, action, true);
+}
+
 export async function withUser<T>(
   pool: Pool,
   userId: string,
@@ -21,10 +29,11 @@ async function withTransaction<T>(
   setting: "app.tenant_id" | "app.user_id",
   value: string,
   action: (client: PoolClient) => Promise<T>,
+  snapshot = false,
 ): Promise<T> {
   const client = await pool.connect();
   try {
-    await client.query("BEGIN");
+    await client.query(snapshot ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY" : "BEGIN");
     const contextQuery =
       setting === "app.tenant_id"
         ? "SELECT set_config('app.tenant_id', $1, true)"

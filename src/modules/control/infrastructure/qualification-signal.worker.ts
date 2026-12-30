@@ -135,7 +135,7 @@ export function assertAllowedMetaPayload(payload: Record<string, unknown>): void
 }
 
 function isRetryable(error: unknown): boolean {
-  return error instanceof QualificationDeliveryError ? error.retryable : true;
+  return error instanceof QualificationDeliveryError && error.status === 429;
 }
 
 function isRateLimited(error: unknown): boolean {
@@ -143,5 +143,11 @@ function isRateLimited(error: unknown): boolean {
 }
 
 function deliveryMessage(error: unknown): string {
+  if (
+    !(error instanceof QualificationDeliveryError) ||
+    error.status === undefined ||
+    error.status >= 500
+  )
+    return "delivery_outcome_unknown";
   return safeErrorLabel(error);
 }

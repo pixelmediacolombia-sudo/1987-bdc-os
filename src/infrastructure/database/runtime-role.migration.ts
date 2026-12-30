@@ -33,6 +33,17 @@ export async function ensureRuntimeRolePrivileges(pool: Pool, runtimeRole = "bdc
           EXECUTE format('REVOKE ALL ON TABLE public.%I FROM %I', relation_name, ${runtimeRoleLiteral});
         END IF;
       END LOOP;
+      FOREACH relation_name IN ARRAY ARRAY[
+        'commercial_signal_reconciliations',
+        'commercial_signal_route_history'
+      ] LOOP
+        IF to_regclass(format('public.%I', relation_name)) IS NOT NULL THEN
+          EXECUTE format('REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.%I FROM %I', relation_name, ${runtimeRoleLiteral});
+        END IF;
+      END LOOP;
+      IF to_regclass('public.commercial_signal_reconciliations_revision_seq') IS NOT NULL THEN
+        EXECUTE format('REVOKE UPDATE ON SEQUENCE public.commercial_signal_reconciliations_revision_seq FROM %I', ${runtimeRoleLiteral});
+      END IF;
     END;
     $route_privileges$;
   `);

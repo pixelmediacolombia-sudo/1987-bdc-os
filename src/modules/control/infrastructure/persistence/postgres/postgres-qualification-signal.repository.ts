@@ -47,6 +47,9 @@ export class PostgresQualificationSignalRepository
     client: PoolClient,
     input: QualificationCompletion,
   ): Promise<void> {
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [
+      `commercial-signal-dealer:${input.tenantId}`,
+    ]);
     const contact = await client.query<ContactSignalRow>(
       `SELECT id::text AS id, phone, email
          FROM public.contacts
@@ -175,12 +178,22 @@ export class PostgresQualificationSignalRepository
     try {
       await client.query("BEGIN");
       await this.setTenantContext(client, dealerId);
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [
+        `commercial-signal-dealer:${dealerId}`,
+      ]);
       await client.query(
         `UPDATE public.capi_events SET status='needs_attribution_review',
           attribution_status='legacy_unverified', attribution_review_reason='legacy_event_without_message_link',
           updated_at=now()
          WHERE dealer_id=$1 AND status='pending'
            AND (source_message_id IS NULL OR touchpoint_id IS NULL)`,
+        [dealerId],
+      );
+      await client.query(
+        `UPDATE public.capi_events SET status='needs_attribution_review',
+          last_error='delivery_outcome_unknown',attribution_review_reason='delivery_outcome_unknown',
+          claim_token=NULL,claimed_at=NULL,updated_at=now()
+         WHERE dealer_id=$1 AND status='pending' AND claimed_at<now()-interval '60 seconds'`,
         [dealerId],
       );
       const envConfig = findMetaCapiEnvConfig(dealerId, this.metaCapiDealers);
@@ -205,9 +218,14 @@ export class PostgresQualificationSignalRepository
               AND cq.status='ready_to_advance' AND cq.source_message_id=e.source_message_id
             WHERE e.dealer_id = $1
               AND t.qualification_signal_enabled = true
-              AND e.status = 'pending'
+              AND e.status = 'pending' AND e.delivery_review_required=false
               AND e.source_message_id IS NOT NULL AND e.touchpoint_id IS NOT NULL
               AND e.attribution_status IN ('verified_click','human_reviewed_click')
+              AND NOT EXISTS (
+                SELECT 1 FROM public.commercial_signal_ledger direct
+                WHERE direct.tenant_id=e.dealer_id AND direct.source_message_id=e.source_message_id
+                  AND direct.event_name='LeadSubmitted' AND direct.delivery_attempts>0
+              )
               AND e.next_attempt_at <= now()
               AND NOT EXISTS (
                 SELECT 1 FROM public.commercial_signal_routes r
@@ -218,7 +236,7 @@ export class PostgresQualificationSignalRepository
                   AND r.channel=CASE WHEN lower(sc.channel) IN ('facebook','fb','messenger') THEN 'messenger'
                     WHEN lower(sc.channel) IN ('instagram','ig') THEN 'instagram' ELSE lower(sc.channel) END
               )
-               AND (e.claimed_at IS NULL OR e.claimed_at < now() - interval '60 seconds')
+               AND e.claimed_at IS NULL
             ORDER BY e.created_at
             LIMIT 100
             FOR UPDATE OF e SKIP LOCKED`,
@@ -312,7 +330,7 @@ export class PostgresQualificationSignalRepository
           `UPDATE public.${table}
               SET status = 'sent', fbtrace_id = COALESCE($3, fbtrace_id),
                   claim_token = NULL, claimed_at = NULL, updated_at = now()
-            WHERE dealer_id = $1 AND event_id = $2`,
+            WHERE dealer_id = $1 AND event_id = $2 AND status='pending' AND claim_token IS NOT NULL`,
           [dealerId, eventId, fbtraceId ?? null],
         );
       } else if (failure) {
@@ -333,7 +351,7 @@ export class PostgresQualificationSignalRepository
                     ELSE now() + interval '6 hours'
                   END,
                   claim_token = NULL, claimed_at = NULL, updated_at = now()
-            WHERE dealer_id = $1 AND event_id = $2`,
+            WHERE dealer_id = $1 AND event_id = $2 AND status='pending' AND claim_token IS NOT NULL`,
           [
             dealerId,
             eventId,

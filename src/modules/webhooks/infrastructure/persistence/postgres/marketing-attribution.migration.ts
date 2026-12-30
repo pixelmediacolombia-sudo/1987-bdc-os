@@ -22,6 +22,10 @@ export async function ensureMarketingAttribution(pool: Pool, runtimeRole = "bdc"
       CONSTRAINT marketing_touchpoint_message_uq UNIQUE (tenant_id, message_id),
       CONSTRAINT marketing_touchpoint_provider_uq UNIQUE (tenant_id, channel, provider_message_id)
     );
+    ALTER TABLE public.marketing_touchpoints
+      ADD COLUMN IF NOT EXISTS advertised_vehicle_vin TEXT,
+      ADD COLUMN IF NOT EXISTS advertised_vehicle_reference TEXT,
+      ADD COLUMN IF NOT EXISTS advertised_vehicle_evidence_kind TEXT;
     CREATE INDEX IF NOT EXISTS marketing_touchpoints_contact_order_idx
       ON public.marketing_touchpoints (tenant_id, contact_id, recorded_at, id);
     CREATE OR REPLACE FUNCTION public.validate_marketing_touchpoint_scope()

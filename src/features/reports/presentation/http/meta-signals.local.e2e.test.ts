@@ -50,6 +50,18 @@ test(
     try {
       const manager = await get();
       assert.equal(manager.status, 200);
+      assert.ok(manager.body.summary.totalSignals >= 3);
+      assert.ok(manager.body.summary.qaSignals >= 3);
+      assert.deepEqual((await get({ offset: "25" })).body.summary, manager.body.summary);
+      const failedSummary = (await get({ status: "failed" })).body.summary;
+      assert.ok(failedSummary.unresolvedSignals >= 1);
+      assert.equal(failedSummary.acknowledgedSignals, 0);
+      const instagram = await get({ channel: "instagram" });
+      assert.equal(instagram.status, 200);
+      assert.equal(
+        instagram.body.items.some((item: any) => fixture.signals.includes(item.id)),
+        false,
+      );
       assert.equal(
         manager.body.items.filter((item: any) => fixture.signals.includes(item.id)).length,
         3,
@@ -78,7 +90,7 @@ test(
         ).deliveryError,
         "meta_http_503",
       );
-      assert.equal((await get({ channel: "instagram" })).body.items.length, 0);
+
       assert.equal((await get({ dealerId: fixture.dealers[1]! })).status, 403);
       assert.equal((await get({}, "")).status, 401);
       const invalidFilters: Array<Record<string, string>> = [

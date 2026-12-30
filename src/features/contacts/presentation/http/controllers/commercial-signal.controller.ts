@@ -1,14 +1,14 @@
 import type { Request, Response } from "express";
 import type { Pool } from "pg";
 import {
-  isTenantAdvisor,
-  isTenantManager,
-} from "@/features/identity/application/tenant-membership.service";
+  reportingUser,
+  canViewDealerReports,
+} from "@/features/reports/presentation/http/report-access";
 import {
   COMMERCIAL_SIGNAL_RULE_VERSION,
   evaluateCommercialSignal,
 } from "@/modules/control/domain/commercial-signal-eligibility";
-import { UUID, auditContact, dealerUser, isMember, withTenant } from "../contacts.route-helpers";
+import { UUID, auditContact, withTenant } from "../contacts.route-helpers";
 
 type Scope = {
   contactId: string;
@@ -48,7 +48,7 @@ export class CommercialSignalController {
 
   async list(request: Request, response: Response): Promise<void> {
     try {
-      const user = await dealerUser(this.pool, request, response);
+      const user = await reportingUser(this.pool, request, response);
       if (!user) return;
       const dealerId = typeof request.query.dealerId === "string" ? request.query.dealerId : "";
       const conversationId =
@@ -57,21 +57,15 @@ export class CommercialSignalController {
         response.status(400).json({ error: "Selecciona una conversación válida." });
         return;
       }
-      if (!(await isMember(this.pool, user.id, dealerId))) {
+      if (!(await canViewDealerReports(this.pool, user, dealerId))) {
         response.status(403).json({ error: "No tienes acceso a este dealer." });
-        return;
-      }
-      const manager = await isTenantManager(this.pool, user.id, dealerId);
-      const advisor = !manager && (await isTenantAdvisor(this.pool, user.id, dealerId));
-      if (!manager && !advisor) {
-        response.status(403).json({ error: "No tienes acceso a estas señales." });
         return;
       }
       const result = await withTenant(this.pool, dealerId, async (client) => {
         const conversation = await client.query<{ contactId: string }>(
           `SELECT contact_id::text AS "contactId" FROM public.conversations
              WHERE tenant_id=$1 AND id=$2 AND ($3::uuid IS NULL OR assigned_user_id=$3::uuid)`,
-          [dealerId, conversationId, advisor ? user.id : null],
+          [dealerId, conversationId, null],
         );
         const contactId = conversation.rows[0]?.contactId;
         if (!contactId) return undefined;
@@ -84,7 +78,7 @@ export class CommercialSignalController {
               AND ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM public.messages m
                 WHERE m.id=l.source_message_id AND m.tenant_id=l.tenant_id AND m.conversation_id=$4))
             ORDER BY l.created_at DESC LIMIT 100`,
-          [dealerId, contactId, advisor ? user.id : null, conversationId],
+          [dealerId, contactId, null, conversationId],
         );
         return signals.rows;
       });
@@ -101,7 +95,7 @@ export class CommercialSignalController {
 
   async compare(request: Request, response: Response): Promise<void> {
     try {
-      const user = await dealerUser(this.pool, request, response);
+      const user = await reportingUser(this.pool, request, response);
       if (!user) return;
       const dealerId = typeof request.query.dealerId === "string" ? request.query.dealerId : "";
       const conversationId =
@@ -120,19 +114,14 @@ export class CommercialSignalController {
           .json({ error: "Selecciona una oportunidad válida de esta conversación." });
         return;
       }
-      if (!(await isMember(this.pool, user.id, dealerId))) {
+      if (!(await canViewDealerReports(this.pool, user, dealerId))) {
         response.status(403).json({ error: "No tienes acceso a este dealer." });
         return;
       }
-      const manager = await isTenantManager(this.pool, user.id, dealerId);
-      const advisor = !manager && (await isTenantAdvisor(this.pool, user.id, dealerId));
-      if (!manager && !advisor) {
-        response
-          .status(403)
-          .json({ error: "Esta comparación requiere un asesor asignado o gestor." });
-        return;
-      }
       const result = await withTenant(this.pool, dealerId, async (client) => {
+        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [
+          `commercial-signal-dealer:${dealerId}`,
+        ]);
         const scope = await client.query<Scope>(
           `SELECT cv.contact_id::text AS "contactId",cv.assigned_user_id::text AS "assignedUserId",
                   o.assigned_user_id::text AS "opportunityAssigneeId",o.stage AS "opportunityStage",
@@ -148,13 +137,7 @@ export class CommercialSignalController {
           [dealerId, conversationId, opportunityId],
         );
         const item = scope.rows[0];
-        if (
-          !item ||
-          (advisor &&
-            (item.assignedUserId !== user.id ||
-              (item.opportunityAssigneeId !== null && item.opportunityAssigneeId !== user.id)))
-        )
-          return undefined;
+        if (!item) return undefined;
         await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [
           `commercial-route:${dealerId}:${item.channel}:LeadSubmitted`,
         ]);

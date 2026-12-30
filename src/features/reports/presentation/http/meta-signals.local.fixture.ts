@@ -69,6 +69,7 @@ export async function createMetaFixture(pool: Pool) {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    await client.query("SELECT set_config('app.history_import','true',true)");
     for (const dealer of dealers.slice(1))
       await client.query(
         "INSERT INTO public.tenants (dealer_id,dealer_name,timezone,policy_version,status) VALUES ($1,'APX07 Meta QA','America/Bogota','shared_dealer_v1','active')",

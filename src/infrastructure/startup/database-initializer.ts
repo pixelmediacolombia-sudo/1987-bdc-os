@@ -1,3 +1,4 @@
+import { ensureCommercialSignalReconciliation } from "@/modules/control/infrastructure/persistence/postgres/commercial-signal-reconciliation.migration";
 import { ensureGhlBackupTables } from "@/features/ghl-backups/backup.migration";
 import type { Pool } from "pg";
 import { ensureWebhookTables } from "@/modules/webhooks/infrastructure/persistence/postgres/webhooks.migration";
@@ -70,6 +71,7 @@ export async function initializeDatabase(pool: Pool, runtimeRole = "bdc"): Promi
   await ensureCommercialQualification(pool, runtimeRole);
   await ensureCommercialSignalLedger(pool, runtimeRole);
   await ensureCommercialSignalRoutes(pool, runtimeRole);
+  await ensureCommercialSignalReconciliation(pool, runtimeRole);
   await ensureInventoryTables(pool, runtimeRole);
   await ensureInventoryDemandTables(pool, runtimeRole);
   await ensureGhlBackupTables(pool);

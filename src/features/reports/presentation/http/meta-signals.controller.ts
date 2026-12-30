@@ -1,7 +1,9 @@
+import { withTenantSnapshot } from "@/features/identity/infrastructure/persistence/postgres/tenant-transaction";
 import { reportingUser, canViewDealerReports } from "./report-access";
+import { metaSignalSummary } from "./meta-signal-summary.repository";
 import type { Request, Response } from "express";
 import type { Pool } from "pg";
-import { UUID, withTenant } from "@/features/contacts/presentation/http/contacts.route-helpers";
+import { UUID } from "@/features/contacts/presentation/http/contacts.route-helpers";
 
 const CHANNELS = new Set(["", "whatsapp", "messenger", "instagram"]);
 const STATES = new Set(["", "excluded", "pending", "compared", "sent", "confirmed", "failed"]);
@@ -48,10 +50,10 @@ export class MetaSignalsController {
       }
       const advisorId: string | null = null;
       const offset = Number(offsetText);
-      const result = await withTenant(this.pool, dealerId, async (client) => {
+      const result = await withTenantSnapshot(this.pool, dealerId, async (client) => {
         const tenant = (
-          await client.query<{ timeZone: string }>(
-            `SELECT timezone AS "timeZone" FROM public.tenants WHERE dealer_id=$1 AND status='active'`,
+          await client.query<{ timeZone: string; generatedAt: Date }>(
+            `SELECT timezone AS "timeZone",transaction_timestamp() AS "generatedAt" FROM public.tenants WHERE dealer_id=$1 AND status='active'`,
             [dealerId],
           )
         ).rows[0];
@@ -72,10 +74,16 @@ export class MetaSignalsController {
           SELECT l.id::text,l.status,l.reason_code AS "reasonCode",l.compared_at AS "comparedAt",
             l.channel,l.emitter,l.route_version AS "routeVersion",l.provider_ack_id AS "providerAckId",
             l.delivered_at AS "deliveredAt",l.delivery_error AS "deliveryError",
+            COALESCE(l.reason_code IN ('local_qa_fixture','apx_g08_qa') OR tp.provenance='qa_local' OR tp.advertised_vehicle_evidence_kind='qa',false) AS "isQa",
             jsonb_build_object('id',c.id,'name',COALESCE(NULLIF(trim(c.display_name),''),'Contacto sin nombre')) AS contact,
             jsonb_build_object('id',o.id,'title',o.title,'stage',o.stage) AS opportunity,
             CASE WHEN cv.id IS NOT NULL THEN jsonb_build_object('messageId',m.id,'conversationId',cv.id,
-              'receivedAt',m.created_at,'adId',tp.ad_id,'campaignId',tp.campaign_id,'provenance',tp.provenance) END AS origin,
+              'receivedAt',m.created_at,'adId',tp.ad_id,'campaignId',tp.campaign_id,'provenance',tp.provenance,
+              'advertisedVehicle',CASE WHEN NULLIF(trim(tp.advertised_vehicle_vin),'') IS NOT NULL
+                AND NULLIF(trim(tp.advertised_vehicle_reference),'') IS NOT NULL
+                AND tp.advertised_vehicle_evidence_kind IN ('qa','provider_reference')
+                THEN jsonb_build_object('vin',tp.advertised_vehicle_vin,
+                  'reference',tp.advertised_vehicle_reference,'evidenceKind',tp.advertised_vehicle_evidence_kind) END) END AS origin,
             COALESCE(visits.items,'[]'::jsonb) AS appointments,
             COALESCE(visits.total,0)>10 AS "appointmentsTruncated"
           FROM public.commercial_signal_ledger l
@@ -105,6 +113,8 @@ export class MetaSignalsController {
           )
         ).rows;
         return {
+          summary: await metaSignalSummary(client, dealerId, channel, status),
+          generatedAt: tenant.generatedAt,
           timeZone: tenant.timeZone,
           routes,
           items: rows.slice(0, PAGE_SIZE),
@@ -117,7 +127,6 @@ export class MetaSignalsController {
       }
       response.json({
         ...result,
-        generatedAt: new Date().toISOString(),
         filters: { dealerId, channel, status, offset },
         limit: PAGE_SIZE,
         canViewRoutes: manager,

@@ -1,3 +1,4 @@
+import { ensureCommercialSignalReconciliation } from "@/modules/control/infrastructure/persistence/postgres/commercial-signal-reconciliation.migration";
 import { ensureGhlBackupTables } from "@/features/ghl-backups/backup.migration";
 import { loadAppConfig } from "@/infrastructure/config/env.config";
 import { createPostgresPool } from "@/infrastructure/database/postgres-pool";
@@ -62,6 +63,7 @@ async function main(): Promise<void> {
     await ensureCommercialQualification(pool);
     await ensureCommercialSignalLedger(pool);
     await ensureCommercialSignalRoutes(pool);
+    await ensureCommercialSignalReconciliation(pool);
     await ensureInventoryTables(pool);
     await ensureInventoryDemandTables(pool);
     await ensureGhlBackupTables(pool);

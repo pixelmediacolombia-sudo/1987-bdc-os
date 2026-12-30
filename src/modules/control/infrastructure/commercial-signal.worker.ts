@@ -78,9 +78,16 @@ export class CommercialSignalWorker {
           eventId: delivery.id,
         });
     } catch (error) {
-      const retryable = error instanceof QualificationDeliveryError ? error.retryable : true;
-      const errorCode =
-        error instanceof QualificationDeliveryError
+      // Only an explicit rate-limit rejection is safe to retry automatically.
+      // A transport error, server error or failed acknowledgment write needs reconciliation.
+      const retryable = error instanceof QualificationDeliveryError && error.status === 429;
+      const uncertain =
+        !(error instanceof QualificationDeliveryError) ||
+        error.status === undefined ||
+        error.status >= 500;
+      const errorCode = uncertain
+        ? "delivery_outcome_unknown"
+        : error instanceof QualificationDeliveryError
           ? `meta_http_${error.status ?? "unknown"}`
           : safeErrorLabel(error);
       const recorded = await this.repository.markFailure(delivery, errorCode, retryable);

@@ -54,8 +54,7 @@ test(
           eventId: input.payload.data[0]!.event_id,
           payload: input.payload,
         });
-        if (calls.length === 1)
-          throw new QualificationDeliveryError("synthetic temporary failure", 503);
+        if (calls.length === 1) throw new QualificationDeliveryError("synthetic rate limit", 429);
         return { fbtraceId: "qa-meta-ack" };
       },
     } as unknown as MetaCapiProvider;
@@ -258,6 +257,64 @@ test(
       } finally {
         verify.release();
       }
+      const duplicateOpportunity = randomUUID();
+      await owner.query(
+        `INSERT INTO public.opportunities (id,tenant_id,contact_id,title,contact_name,stage)
+         VALUES ($1,$2,$3,'QA duplicate source','QA buyer','working')`,
+        [duplicateOpportunity, tenants[1], contacts[1]],
+      );
+      await owner.query(
+        `INSERT INTO public.commercial_signal_ledger
+          (tenant_id,opportunity_id,contact_id,source_message_id,touchpoint_id,status,
+           reason_code,rule_version,qualification_revision,channel)
+         VALUES ($1,$2,$3,$4,$5,'compared','eligible_for_comparison','commercial_signal_v1',1,'whatsapp')`,
+        [tenants[1], duplicateOpportunity, contacts[1], messages[1], touchpoints[1]],
+      );
+      assert.deepEqual(
+        await Promise.all([direct.claimNext(tenants[1]!), direct.claimNext(tenants[1]!)]),
+        [undefined, undefined],
+        "A second opportunity cannot resend the same source conversion",
+      );
+      const staleToken = randomUUID();
+      await owner.query(
+        `UPDATE public.commercial_signal_ledger SET status='compared',
+          claim_token=$2,claimed_at=now()-interval '2 minutes',provider_ack_id=NULL,delivered_at=NULL
+         WHERE id=$1`,
+        [signals[1], staleToken],
+      );
+      assert.equal(
+        await direct.claimNext(tenants[1]!),
+        undefined,
+        "An expired claim never resends",
+      );
+      const quarantined = (
+        await owner.query(
+          "SELECT status,delivery_error,delivery_attempts FROM public.commercial_signal_ledger WHERE id=$1",
+          [signals[1]],
+        )
+      ).rows[0];
+      assert.deepEqual(quarantined, {
+        status: "failed",
+        delivery_error: "delivery_outcome_unknown",
+        delivery_attempts: 2,
+      });
+      await worker.runOnce();
+      assert.equal(calls.length, 2, "Quarantined outcome cannot create a third conversion");
+      assert.equal(
+        await direct.markSent(
+          {
+            id: signals[1]!,
+            dealerId: tenants[1]!,
+            claimToken: staleToken,
+            datasetId: "qa-dataset-1",
+            encryptedAccessToken: "unused",
+            payload: calls[1]!.payload as any,
+          },
+          "late-ack",
+        ),
+        false,
+        "Late acknowledgments do not overwrite reconciliation state",
+      );
     } finally {
       await runtime.end();
       await owner.end();

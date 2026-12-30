@@ -51,6 +51,20 @@ export class PostgresCommercialSignalDeliveryRepository implements CommercialSig
 
   async claimNext(dealerId: string): Promise<CommercialDelivery | undefined> {
     return withTenant(this.pool, dealerId, async (client) => {
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [
+        `commercial-signal-dealer:${dealerId}`,
+      ]);
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [
+        `commercial-route:${dealerId}:whatsapp:LeadSubmitted`,
+      ]);
+      // An expired claim may already have reached the provider. Never reclaim it for delivery.
+      await client.query(
+        `UPDATE public.commercial_signal_ledger SET status='failed',
+           delivery_error='delivery_outcome_unknown',claim_token=NULL,claimed_at=NULL
+         WHERE tenant_id=$1 AND emitter='hgs_direct' AND status='compared'
+           AND claimed_at<now()-interval '90 seconds'`,
+        [dealerId],
+      );
       const candidate = (
         await client.query<Candidate>(
           `SELECT l.id::text, l.contact_id::text AS "contactId", q.updated_at AS "eventTime",
@@ -69,12 +83,16 @@ export class PostgresCommercialSignalDeliveryRepository implements CommercialSig
              AND q.status='ready_to_advance' AND q.source_message_id=l.source_message_id
            JOIN public.marketing_touchpoints tp ON tp.id=l.touchpoint_id AND tp.tenant_id=l.tenant_id
              AND tp.contact_id=l.contact_id AND tp.message_id=l.source_message_id
-             AND tp.channel='whatsapp' AND NULLIF(trim(tp.ctwa_clid),'') IS NOT NULL
+             AND tp.channel='whatsapp' AND tp.provenance<>'qa_local' AND NULLIF(trim(tp.ctwa_clid),'') IS NOT NULL
           WHERE l.tenant_id=$1 AND l.event_name='LeadSubmitted' AND l.channel='whatsapp'
-            AND l.status='compared' AND l.reason_code='eligible_for_comparison'
+            AND l.status='compared' AND l.delivery_review_required=false AND l.reason_code='eligible_for_comparison'
             AND (l.emitter IS NULL OR l.emitter='hgs_direct')
+            AND NOT EXISTS (SELECT 1 FROM public.commercial_signal_ledger prior
+              WHERE prior.tenant_id=l.tenant_id AND prior.source_message_id=l.source_message_id
+                AND prior.event_name=l.event_name AND prior.id<>l.id
+                AND (prior.delivery_attempts>0 OR prior.status IN ('sent','confirmed') OR prior.emitter='ghl'))
             AND l.next_attempt_at<=now()
-            AND (l.claimed_at IS NULL OR l.claimed_at<now()-interval '90 seconds')
+            AND l.claimed_at IS NULL
             AND NULLIF(t.meta_dataset_id,'') IS NOT NULL
             AND NULLIF(t.encrypted_meta_access_token,'') IS NOT NULL
             AND (l.dataset_id_snapshot IS NULL OR l.dataset_id_snapshot=t.meta_dataset_id)
