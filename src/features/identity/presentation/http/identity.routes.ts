@@ -1,4 +1,5 @@
 import { createWorkflowMigrationRouter } from "@/modules/automations/migration/workflow-migration.routes";
+import { createCaptureMigrationRouter } from "@/features/capture-migrations/capture-routes";
 import { createOperationMigrationRouter } from "@/features/operation-migrations/operation-routes";
 import { createGhlBackupRouter } from "@/features/ghl-backups/backup.routes";
 import express from "express";
@@ -53,6 +54,7 @@ export function createIdentityRouter(pool: Pool, options: IdentityRouteOptions):
   router.use(createInventoryRouter(pool));
   router.use(createGhlBackupRouter(pool));
   router.use(createOperationMigrationRouter(pool));
+  router.use(createCaptureMigrationRouter(pool));
   router.use(createWorkflowMigrationRouter(pool));
   router.use(createAppointmentsRouter(pool));
   router.use(createTasksRouter(pool));

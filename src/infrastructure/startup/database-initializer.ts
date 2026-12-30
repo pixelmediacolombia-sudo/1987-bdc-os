@@ -1,3 +1,4 @@
+import { ensureCaptureMigrations } from "@/features/capture-migrations/capture-migration";
 import { ensureCommercialSignalReconciliation } from "@/modules/control/infrastructure/persistence/postgres/commercial-signal-reconciliation.migration";
 import { ensureGhlBackupTables } from "@/features/ghl-backups/backup.migration";
 import type { Pool } from "pg";
@@ -75,6 +76,7 @@ export async function initializeDatabase(pool: Pool, runtimeRole = "bdc"): Promi
   await ensureInventoryTables(pool, runtimeRole);
   await ensureInventoryDemandTables(pool, runtimeRole);
   await ensureGhlBackupTables(pool);
+  await ensureCaptureMigrations(pool, runtimeRole);
   await ensureMetaMessagingTables(pool, runtimeRole);
   await ensureConversationAiShadowTables(pool);
   await ensureInternalDiagnosticAuditTable(pool);
