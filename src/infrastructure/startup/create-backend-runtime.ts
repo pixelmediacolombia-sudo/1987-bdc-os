@@ -285,6 +285,9 @@ export async function createBackendRuntime(
       )
     : undefined;
   const app = createHttpApp({
+    apexFrontend: config.hgsApexFrontendOrigin
+      ? { origin: config.hgsApexFrontendOrigin, production: config.nodeEnv === "production" }
+      : undefined,
     policyDiagnosticController,
     redisDiagnosticController,
     outboundDeliveryReconciliationController,

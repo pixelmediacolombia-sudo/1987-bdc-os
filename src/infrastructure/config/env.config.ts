@@ -9,6 +9,7 @@ export type AppConfig = {
   port: number;
   databaseUrl: string;
   migrationDatabaseUrl?: string;
+  hgsApexFrontendOrigin?: string;
   pgSsl: boolean;
   redisUrl: string;
   burstBufferSeconds: number;
@@ -215,6 +216,7 @@ export function loadAppConfig(): AppConfig {
     port: Number.parseInt(process.env.PORT ?? "3000", 10),
     databaseUrl: required("DATABASE_URL"),
     migrationDatabaseUrl,
+    hgsApexFrontendOrigin: process.env.HGS_APEX_FRONTEND_ORIGIN?.trim() || undefined,
     pgSsl: booleanEnv("PGSSL", false),
     redisUrl: required("REDIS_URL"),
     burstBufferSeconds: positiveNumberEnv("BURST_BUFFER_SECONDS", 15),

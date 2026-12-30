@@ -1,4 +1,6 @@
 import express, { type Express } from "express";
+import { ApexFrontendController } from "@/features/apex-frontend/apex-frontend.controller";
+import { createApexFrontendRouter } from "@/features/apex-frontend/apex-frontend.routes";
 import type { Pool } from "pg";
 import type { PolicyDiagnosticController } from "@/modules/decisions/presentation/http/policy-diagnostic.controller";
 import { createPolicyDiagnosticRouter } from "@/modules/decisions/presentation/http/policy-diagnostic.routes";
@@ -24,6 +26,7 @@ export type InternalDiagnosticsOptions = {
 };
 
 export type HttpAppOptions = {
+  apexFrontend?: { origin: string; production: boolean };
   policyDiagnosticController?: PolicyDiagnosticController;
   redisDiagnosticController?: RedisDiagnosticController;
   outboundDeliveryReconciliationController?: OutboundDeliveryReconciliationController;
@@ -39,6 +42,14 @@ export type HttpAppOptions = {
 export function createHttpApp(options: HttpAppOptions = {}): Express {
   const app = express();
   app.disable("x-powered-by");
+  if (options.apexFrontend) {
+    app.use(
+      "/hgs-apex",
+      createApexFrontendRouter(
+        new ApexFrontendController(options.apexFrontend.origin, options.apexFrontend.production),
+      ),
+    );
+  }
   if (options.dashboardRouter) app.use("/mi-dia", options.dashboardRouter);
   app.get("/health", (_req, res) => res.status(200).json({ ok: true }));
   if (options.identityRouter) {
